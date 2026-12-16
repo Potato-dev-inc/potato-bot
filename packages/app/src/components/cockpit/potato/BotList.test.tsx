@@ -62,7 +62,7 @@ describe('BotList', () => {
   it('says there are no bots yet and offers New bot', () => {
     act(() => root.render(<BotList {...props()} />));
     expect(host.textContent).toContain('No bots yet. Make one to start chatting.');
-    expect(button('New bot')).toBeDefined();
+    expect(button('New helper')).toBeDefined();
   });
 
   it('shows the name, the App tag, the last line, the time, the unread dot and the mood word', () => {
@@ -76,7 +76,7 @@ describe('BotList', () => {
     expect(row.querySelector('.ck-potato-mood-word')?.textContent).toBe('Genki');
     expect(row.querySelector('[aria-label="2 unread"]')).not.toBeNull();
     expect(row.getAttribute('aria-current')).toBe('true');
-    expect(row.querySelector('svg[role="img"]')).not.toBeNull();
+    expect(row.querySelector('svg.pf')).not.toBeNull();
   });
 
   it('shows a tool line as a short summary, never the raw JSON', () => {
@@ -116,19 +116,19 @@ describe('BotList', () => {
     expect(host.querySelector('.ck-row-title')).toBeNull();
     expect(host.querySelector('.ck-potato-conv')?.getAttribute('aria-label')).toBe('Fish');
     expect(host.querySelector('[aria-label="1 unread"]')).not.toBeNull();
-    expect(host.querySelector('button[aria-label="New bot"]')).not.toBeNull();
-    expect(host.querySelector('button[aria-label="Make Mochi a bot"]')).not.toBeNull();
-    act(() => (host.querySelector('button[aria-label="Show the bot list"]') as HTMLButtonElement).click());
+    expect(host.querySelector('button[aria-label="New helper"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label="Make Mochi a helper"]')).not.toBeNull();
+    act(() => (host.querySelector('button[aria-label="Show the helper list"]') as HTMLButtonElement).click());
     expect(onToggleMini).toHaveBeenCalled();
   });
 
   it('has a button that makes the list small, only when the page gave it the way to', () => {
     const onToggleMini = vi.fn();
     act(() => root.render(<BotList {...props({ onToggleMini })} />));
-    act(() => (host.querySelector('button[aria-label="Make the bot list smaller"]') as HTMLButtonElement).click());
+    act(() => (host.querySelector('button[aria-label="Make the helper list smaller"]') as HTMLButtonElement).click());
     expect(onToggleMini).toHaveBeenCalled();
     act(() => root.render(<BotList {...props()} />));
-    expect(host.querySelector('button[aria-label="Make the bot list smaller"]')).toBeNull();
+    expect(host.querySelector('button[aria-label="Make the helper list smaller"]')).toBeNull();
   });
 
   it('opens the companion sheet from New bot and turns a companion into a bot with one click', () => {
@@ -136,8 +136,8 @@ describe('BotList', () => {
     const onUseCompanion = vi.fn();
     const mochi = { id: 'mochi', name: 'Mochi' } as CompanionView;
     act(() => root.render(<BotList {...props({ onNew, onUseCompanion, candidates: [mochi] })} />));
-    act(() => button('New bot')!.click());
-    act(() => button('Make Mochi a bot')!.click());
+    act(() => button('New helper')!.click());
+    act(() => button('Make Mochi a helper')!.click());
     expect(onNew).toHaveBeenCalled();
     expect(onUseCompanion).toHaveBeenCalledWith('mochi');
   });
@@ -166,9 +166,22 @@ describe('BotList search', () => {
     act(() => root.render(<BotList {...props({ bots })} />));
     typeSearch('zzz');
     expect(names()).toEqual([]);
-    expect(host.textContent).toContain('No bots match "zzz".');
+    expect(host.textContent).toContain('No helpers match "zzz".');
     act(() => (host.querySelector('button[aria-label="Clear search"]') as HTMLButtonElement).click());
     expect(names()).toEqual(['Bee', 'Fish']);
+  });
+
+  it('the empty result has a Clear search button that brings every bot back', () => {
+    act(() => root.render(<BotList {...props({ bots })} />));
+    typeSearch('zzz');
+    act(() => button('Clear search')!.parentElement!.querySelector<HTMLButtonElement>('.ck-btn')!.click());
+    expect(names()).toEqual(['Bee', 'Fish']);
+    expect(host.textContent).not.toContain('No helpers match');
+  });
+
+  it('New bot says its key in the tooltip', () => {
+    act(() => root.render(<BotList {...props({ bots })} />));
+    expect(host.querySelector<HTMLButtonElement>('.ck-potato-new')!.title).toBe('New helper (Ctrl+N)');
   });
 
   it('Escape clears the search', () => {
@@ -179,6 +192,24 @@ describe('BotList search', () => {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     });
     expect(names()).toEqual(['Bee', 'Fish']);
+  });
+
+  it('moves through the row menu with the arrow keys, Home and End, and Tab closes it', () => {
+    const both: BotListActions = { pause: vi.fn(), resume: vi.fn(), markRead: vi.fn(), archive: vi.fn(), restore: vi.fn() };
+    act(() => root.render(<BotList {...props({ bots: [bot()], actions: both })} />));
+    const opener = rowOf('Fish')!;
+    opener.focus();
+    rightClick(opener);
+    const items = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(document.activeElement).toBe(items[0]);
+    const press = (k: string) => act(() => void menu()!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
+    press('End');
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    press('Home');
+    expect(document.activeElement).toBe(items[0]);
+    press('Tab');
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(opener);
   });
 
   it('archives a chat out of the list, keeps it under Archived, and Restore brings it back', () => {
@@ -201,9 +232,122 @@ describe('BotList search', () => {
     expect(restore).toHaveBeenCalledWith('bee');
   });
 
+  it('has Delete bot… (danger) in the menu of an active and of an archived bot, and asks the page', () => {
+    const del = vi.fn();
+    const acts: BotListActions = { pause: vi.fn(), archive: vi.fn(), restore: vi.fn(), delete: del };
+    act(() => root.render(<BotList {...props({ bots: [bot(), bot({ id: 'bee', name: 'Bee', archived: true })], actions: acts })} />));
+    rightClick(rowOf('Fish')!);
+    expect(menuItem('Delete helper…')!.className).toContain('is-danger');
+    act(() => menuItem('Delete helper…')!.click());
+    expect(del).toHaveBeenCalledWith('fish');
+    act(() => host.querySelector<HTMLButtonElement>('button.ck-potato-archived-toggle')!.click());
+    rightClick(rowOf('Bee')!);
+    expect([...host.querySelectorAll('[role="menuitem"]')].map((n) => n.textContent)).toEqual(['Restore', 'Delete helper…']);
+    act(() => menuItem('Delete helper…')!.click());
+    expect(del).toHaveBeenLastCalledWith('bee');
+  });
+
   it('is not in the strip', () => {
     act(() => root.render(<BotList {...props({ bots, mini: true })} />));
     expect(host.querySelector('input.ck-potato-search-input')).toBeNull();
+  });
+});
+
+describe('BotList keys and a steady order', () => {
+  const three = [bot({ id: 'a', name: 'Anna', lastAt: 3 }), bot({ id: 'b', name: 'Ben', lastAt: 2 }), bot({ id: 'c', name: 'Cy', lastAt: 1 })];
+  const key = (init: KeyboardEventInit, target: EventTarget = window) =>
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+    });
+
+  it('Ctrl+2 opens the second bot from the top', () => {
+    const onOpen = vi.fn();
+    act(() => root.render(<BotList {...props({ bots: three, onOpen })} />));
+    key({ key: '2', ctrlKey: true });
+    expect(onOpen).toHaveBeenCalledWith('b');
+    key({ key: '9', ctrlKey: true });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('scrolls the open bot into view when it changes', () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    act(() => root.render(<BotList {...props({ bots: three, openId: 'a' })} />));
+    scroll.mockClear();
+    act(() => root.render(<BotList {...props({ bots: three, openId: 'c' })} />));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.instances[0]).toBe(rowOf('Cy'));
+  });
+
+  it('Enter in the search opens the first match', () => {
+    const onOpen = vi.fn();
+    act(() => root.render(<BotList {...props({ bots: three, onOpen })} />));
+    typeSearch('cy');
+    key({ key: 'Enter' }, host.querySelector('input.ck-potato-search-input')!);
+    expect(onOpen).toHaveBeenCalledWith('c');
+  });
+
+  it('Down in the search, then Down on a row, walks the rows', () => {
+    act(() => root.render(<BotList {...props({ bots: three })} />));
+    const input = host.querySelector('input.ck-potato-search-input')!;
+    key({ key: 'ArrowDown' }, input);
+    expect(document.activeElement).toBe(rowOf('Anna'));
+    key({ key: 'ArrowDown' }, rowOf('Anna')!);
+    expect(document.activeElement).toBe(rowOf('Ben'));
+  });
+
+  it('keeps the rows where they are while the pointer is over the list, then sorts them', () => {
+    act(() => root.render(<BotList {...props({ bots: three })} />));
+    const scroll = host.querySelector('.ck-potato-list-scroll')!;
+    // React's onMouseEnter listens to mouseover/mouseout.
+    act(() => {
+      scroll.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+    });
+    const replied = [three[0], three[1], { ...three[2], lastAt: 10 }];
+    act(() => root.render(<BotList {...props({ bots: replied })} />));
+    expect(names()).toEqual(['Anna', 'Ben', 'Cy']);
+    act(() => {
+      scroll.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+    });
+    expect(names()).toEqual(['Cy', 'Anna', 'Ben']);
+  });
+});
+
+describe('BotList tiles', () => {
+  const bots = [
+    bot({ id: 'a', name: 'Ann' }),
+    bot({ id: 'b', name: 'Bo', openCards: 1 }),
+    bot({ id: 'c', name: 'Cy' }),
+    bot({ id: 'd', name: 'Di' }),
+    bot({ id: 'e', name: 'Ed' }),
+  ];
+  const tileNames = () => [...host.querySelectorAll('.ck-potato-tiles .ck-potato-tile-name')].map((n) => n.textContent);
+  const rowNames = () => [...host.querySelectorAll('.ck-potato-group .ck-row-title')].map((n) => n.textContent);
+
+  it('draws the first bots as tiles (a bot that needs you keeps its tile), once, and opens one on a click', () => {
+    const onOpen = vi.fn();
+    act(() => root.render(<BotList {...props({ bots, favourites: 3, onOpen })} />));
+    expect(tileNames()).toEqual(['Ann', 'Bo', 'Cy']);
+    // Bo needs you but keeps its tile, so tiles never swap; nobody is listed twice.
+    expect(rowNames()).toEqual(['Di', 'Ed']);
+    act(() => host.querySelector<HTMLButtonElement>('.ck-potato-tile')!.click());
+    expect(onOpen).toHaveBeenCalledWith('a');
+  });
+
+  it('goes back to plain rows while a search is typed, so nothing is filtered out of sight', () => {
+    act(() => root.render(<BotList {...props({ bots, favourites: 3 })} />));
+    // The round search button is a label around the box, so a click on it puts the keyboard in the box.
+    expect(host.querySelector('label.ck-potato-search input.ck-potato-search-input')).not.toBeNull();
+    typeSearch('cy');
+    expect(host.querySelector('.ck-potato-tiles')).toBeNull();
+    expect(rowNames()).toEqual(['Cy']);
+  });
+
+  it('opens Settings from the gear button of the bottom row, in the strip too', () => {
+    const onSettings = vi.fn();
+    act(() => root.render(<BotList {...props({ bots, onSettings, mini: true })} />));
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click());
+    expect(onSettings).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -216,7 +360,7 @@ describe('BotList sections', () => {
       bot({ id: 'd', name: 'Di', brainState: 'missing_program', lastAt: at(2026, 10, 1, 12, 0) }),
     ];
     act(() => root.render(<BotList {...props({ bots })} />));
-    expect([...host.querySelectorAll('.ck-potato-section-title')].map((t) => t.textContent)).toEqual(['Needs you', 'Recent']);
+    expect([...host.querySelectorAll('.ck-potato-section-title')].map((t) => t.textContent)).toEqual(['Today', 'Recent']);
     expect(sectionNames()).toEqual([
       ['Di', 'Bo'],
       ['Cy', 'Ann'],
@@ -308,7 +452,7 @@ describe('BotList Activity view', () => {
   it('has a Bots | Activity switch, and Activity lists the events across the bots, newest first', () => {
     act(() => root.render(<BotList {...props({ bots })} />));
     const tabs = [...host.querySelectorAll<HTMLButtonElement>('.ck-potato-views .ck-seg-btn')];
-    expect(tabs.map((t) => t.textContent)).toEqual(['Bots', 'Activity']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Helpers', 'Activity']);
     expect(tabs[0].getAttribute('aria-pressed')).toBe('true');
     act(() => tabs[1].click());
     expect(host.querySelector('.ck-potato-section-title')).toBeNull();
@@ -341,5 +485,19 @@ describe('BotList strip with the needs-you dot', () => {
     expect(host.querySelector('.ck-potato-dot--needs[aria-label="Needs you"]')).not.toBeNull();
     expect(host.querySelector('.ck-potato-alert-dot')?.textContent).toBe('!');
     expect(host.querySelector('[aria-label="Error"]')).not.toBeNull();
+  });
+
+  it('the bottom row shows Settings as a gear with its word, first in the row; the strip keeps the gear', () => {
+    const onSettings = vi.fn();
+    act(() => root.render(<BotList {...props({ bots: [bot({})], onSettings, onToggleMini: () => {} })} />));
+    const first = host.querySelector<HTMLButtonElement>('.ck-potato-me > button')!;
+    expect(first.textContent).toBe('Settings');
+    expect(first.title).toContain('Ctrl+,');
+    act(() => first.click());
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    act(() => root.render(<BotList {...props({ bots: [bot({})], onSettings, mini: true, onToggleMini: () => {} })} />));
+    const strip = host.querySelector<HTMLButtonElement>('.ck-potato-me > button')!;
+    expect(strip.getAttribute('aria-label')).toBe('Settings');
+    expect(strip.querySelector('svg')).not.toBeNull();
   });
 });

@@ -1473,13 +1473,33 @@ impl SpacesService {
     }
 
     /// Deletes this PC's copy of a space I left or was removed from, and forgets its keys.
-    pub fn forget(&self, space: &str) -> Result<(), String> {
+    pub fn forget(&self, space: &str) -> Result<(), String> { self.forget_inner(space, false) }
+
+    /// Owner deletes the space: every other member is removed first (the same signed RemoveMember + Rotate as any
+    /// removal, so online members see "removed"), then this PC's copy, files, bots and keys are wiped.
+    /// shortcut: no new close message; members who are offline now never hear of it and just can't reach the space.
+    pub async fn delete_space(&self, space: &str) -> Result<(), String> {
+        let id = space_of(space)?;
+        let others: Vec<MemberKey> = self
+            .with_open(&id, |sp| {
+                if !sp.is_owner() { return Err("Only the owner can delete the space.".to_string()); }
+                Ok(sp.roster.members.keys().filter(|m| **m != sp.me.member_key()).copied().collect())
+            })
+            .ok_or("That space is not known.")??;
+        for m in others { self.remove_locked(&id, &m, RemoveReason::Removed)?; }
+        self.forget_inner(space, true)
+    }
+
+    fn forget_inner(&self, space: &str, owner_delete: bool) -> Result<(), String> {
         let id = space_of(space)?;
         let epoch = {
             let mut spaces = lock(&self.spaces);
             let sp = spaces.get(&id).ok_or("That space is not known.")?;
-            if space_state(sp) == "active" { return Err("Leave the space first.".into()); }
+            if owner_delete && !sp.is_owner() { return Err("Only the owner can delete the space.".into()); }
+            if !owner_delete && space_state(sp) == "active" { return Err("Leave the space first.".into()); }
             self.wipe_diaries(sp);
+            // Open invite codes live in the keystore, not the space folder: drop them too.
+            for inv in sp.store.invites().unwrap_or_default() { let _ = self.keystore.forget_invite(&space_tag(&id), &inv.id.to_hex()); }
             let epoch = sp.roster.epoch;
             spaces.remove(&id);
             epoch

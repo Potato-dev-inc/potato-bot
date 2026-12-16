@@ -31,6 +31,10 @@
 # server side). The CONTROL password gives mouse and keyboard (take-over). Bot actions do not use VNC; they go through
 # the control service. The service is started here and nowhere else.
 # stop also stops Chrome (everything the browser launcher started for this user), then the services, then the display.
+#
+# Session panacea (the Arch computer, its own distro) is the same script with another display: labwc + two wayvnc on private unix
+# sockets behind a token-gated websockify each, in pm-sbx-start-wayland.sh (sourced at the bottom, only for that session). The secrets
+# the app pushes are the same files; the passwords become the tokens. Every X11 path above is unchanged.
 
 set -u
 
@@ -70,7 +74,7 @@ die() { log "ERROR $1"; exit "${2:-1}"; }
 SESSION=$(sed -n 's/^PM_SBX_SESSION=//p' /etc/pm-sbx/desktop.conf 2>/dev/null | head -1)
 SESSION="${SESSION:-fluxbox}"
 if [ "$ACTION" = start ]; then
-  case "$SESSION" in fluxbox|xfce4|cinnamon) ;; *) die "unknown session '$SESSION' in /etc/pm-sbx/desktop.conf" 2 ;; esac
+  case "$SESSION" in fluxbox|xfce4|cinnamon|panacea) ;; *) die "unknown session '$SESSION' in /etc/pm-sbx/desktop.conf" 2 ;; esac
 fi
 session_bin() { case "$SESSION" in xfce4) echo xfce4-session ;; cinnamon) echo cinnamon-session ;; *) echo fluxbox ;; esac; }
 
@@ -339,9 +343,10 @@ start_vnc() {
   if [ "$VNC_CHANGED" = 1 ]; then stop_one x11vnc x11vnc; fi
   if ! alive_key x11vnc; then
     # -localhost binds loopback only. (-listen 127.0.0.1 still opened [::]:5900 on the spike.) No -viewonly: the password
-    # typed decides view or control (see make_vnc_passwords).
+    # typed decides view or control (see make_vnc_passwords). -novncconnect -noremote: no program of pm can make it connect out
+    # to a viewer or change its settings (pm-sbx-quiet refuses a Vault fill while an x11vnc without them runs).
     setsid nohup x11vnc -display "$DISPLAY_NAME" -auth "$XAUTHORITY" -localhost -rfbport "$VNC_PORT" -passwdfile "$VNCDIR/passwd" \
-      -forever -shared -noxdamage -wait 66 -defer 66 -nap -quiet -o "$LOGS/x11vnc.log" >/dev/null 2>&1 </dev/null &
+      -forever -shared -novncconnect -noremote -noxdamage -wait 66 -defer 66 -nap -quiet -o "$LOGS/x11vnc.log" >/dev/null 2>&1 </dev/null &
     echo $! >"$(pidfile x11vnc)"
   fi
   wait_port "$VNC_PORT" x11vnc
@@ -379,6 +384,8 @@ start_control() {
   if ! alive_key control; then
     LAUNCHERS=""
     [ -f /etc/pm-sbx/launchers.json ] && LAUNCHERS=/etc/pm-sbx/launchers.json
+    # Panacea brings its own app table (set by pm-sbx-start-wayland.sh): the image's file lists the X11 apps.
+    [ -n "${PM_SBX_LAUNCHERS_OVERRIDE:-}" ] && [ -f "$PM_SBX_LAUNCHERS_OVERRIDE" ] && LAUNCHERS="$PM_SBX_LAUNCHERS_OVERRIDE"
     setsid nohup env PM_SBX_CONTROL_TOKEN_FILE="$TOKEN_FILE" PM_SBX_CONTROL_PORT="$CONTROL_PORT" \
       PM_SBX_DISPLAY="$DISPLAY_NAME" ${LAUNCHERS:+PM_SBX_LAUNCHERS_FILE="$LAUNCHERS"} \
       ${DBUS:+DBUS_SESSION_BUS_ADDRESS="$DBUS"} \
@@ -441,6 +448,21 @@ do_status() {
     w=$(wide_listener "$pt"); [ -z "$w" ] || echo "WARNING: non-loopback listener $w"
   done
 }
+
+# Panacea (labwc + wayvnc behind a token) has its own start, stop and status; the file is read only for that session, so the
+# X11 desktops above run exactly as before. It lives in the guest share, not in /usr/local/bin, so a new build's copy is used at once.
+if [ "$SESSION" = panacea ]; then
+  WAYLAND_LIB="${PM_SBX_WAYLAND_LIB:-/usr/local/share/pm-sbx/desktop/pm-sbx-start-wayland.sh}"
+  [ -r "$WAYLAND_LIB" ] || die "the Panacea start file is missing ($WAYLAND_LIB)" 1
+  # shellcheck disable=SC1090
+  . "$WAYLAND_LIB"
+  case "$ACTION" in
+    start) wl_do_start ;;
+    stop) wl_do_stop ;;
+    status) wl_do_status ;;
+  esac
+  exit 0
+fi
 
 case "$ACTION" in
   start) do_start ;;

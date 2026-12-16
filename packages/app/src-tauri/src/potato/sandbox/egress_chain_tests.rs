@@ -93,3 +93,23 @@ fn what_the_walls_do_not_do_is_written_down_and_the_site_list_does_not_claim_to_
     let readme = guest("guest/egress/README.md");
     assert!(readme.contains("Everything on the public internet"), "the README says what stays open");
 }
+
+#[test]
+fn the_key_relay_program_ships_installs_refreshes_and_listens_on_the_address_the_app_opens_for_the_agent() {
+    // the whole `control` folder is shipped (`GUEST_FOLDERS`), so the program travels with the guest files
+    let install = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/potato/sandbox/install.rs")).unwrap();
+    assert!(install.contains("const GUEST_FOLDERS: [&str; 4] = [\"desktop\", \"control\", \"egress\", \"page-browser\"]"));
+    let program = guest("guest/control/pm-sbx-key-relay");
+    assert!(program.contains("HOST = \"127.0.0.2\"") && program.contains(&format!("PORT = {}", crate::potato::key_relay::RELAY_PORT)), "the program and the app name the same address");
+    assert_eq!(crate::potato::key_relay::RELAY_IP, "127.0.0.2");
+    // installed at the path the host starts it from, by the recipe and by the refresh of an older sandbox
+    let path = super::relay_pipe::RELAY_PATH;
+    assert_eq!(path, "/usr/local/sbin/pm-sbx-key-relay");
+    assert!(guest("recipes/base.json").contains(&format!("> {path} && chmod 0750 {path}")));
+    let lifecycle = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/potato/sandbox/lifecycle.rs")).unwrap();
+    assert!(lifecycle.contains(&format!("> {path} && chmod 0750 {path}")));
+    assert!(guest("tools/build-panacea-image.sh").contains(&format!("put \"$g/control/pm-sbx-key-relay\" {path} 0750")));
+    // the program holds no key and the walls still keep the PC's gateway and 127.0.0.1 out of the guest's reach
+    assert!(!program.contains("api_key") && !program.contains("sk-"));
+    assert!(guest("guest/egress/pm-sbx-egress.sh").contains("127.0.0.0/8"));
+}

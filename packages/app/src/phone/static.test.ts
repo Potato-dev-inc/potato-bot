@@ -3,10 +3,28 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-ignore plain JS module
-import { en, zh, pickLang, setLang, t, fmtMoney, fmtTime } from '../../phone/i18n.js';
+import { en, zh, pickLang, setLang, t, fmtMoney, fmtTime, NOTES, noteText, replyText } from '../../phone/i18n.js';
+import { ZH_TW_POTATO_NOTES } from '../locales/zh-TW.potato-notes';
 
 const dir = join(__dirname, '..', '..', 'phone');
 const read = (f: string) => readFileSync(join(dir, f), 'utf8');
+
+describe('i18n notes', () => {
+  it('the phone knows the same notes as the desktop', () => {
+    expect(Object.fromEntries(NOTES)).toEqual(ZH_TW_POTATO_NOTES);
+  });
+  it('a Traditional Chinese phone shows notes in Chinese and leaves English and unknown lines alone', () => {
+    setLang('zh');
+    expect(noteText("Mochi's brain stopped before it answered.")).toBe('Mochi 的大腦在回答之前就停了。');
+    expect(noteText("Mochi's job stopped: it reached the time limit of 2 hours. 3 steps were finished.")).toBe('Mochi 的工作停了：已達到時間上限（2 小時）。已完成 3 步。');
+    expect(noteText('Some line nobody translated.')).toBe('Some line nobody translated.');
+    expect(replyText('Half\n\n(Stopped before it finished.)')).toBe('Half\n\n（還沒做完就停了。）');
+    expect(replyText('Skipped while paused: x')).toBe('Skipped while paused: x');
+    setLang('en');
+    expect(noteText("Mochi's brain stopped before it answered.")).toBe("Mochi's brain stopped before it answered.");
+    expect(replyText('Half\n\n(Stopped before it finished.)')).toBe('Half\n\n(Stopped before it finished.)');
+  });
+});
 
 describe('i18n', () => {
   it('both tables have exactly the same keys', () => {
@@ -52,7 +70,7 @@ describe('manifest, shell and icons', () => {
     for (const i of m.icons) expect(existsSync(join(dir, i.src)), i.src).toBe(true);
   });
   it('icons are real PNGs of the right size', () => {
-    for (const [f, size] of [['icon-192.png', 192], ['icon-512.png', 512], ['apple-touch-icon.png', 180]] as const) {
+    for (const [f, size] of [['icon-192.png', 192], ['icon-512.png', 512], ['icon-maskable-512.png', 512], ['apple-touch-icon.png', 180]] as const) {
       const b = readFileSync(join(dir, f));
       expect(b.subarray(1, 4).toString()).toBe('PNG');
       expect(b.readUInt32BE(16)).toBe(size);
@@ -65,23 +83,27 @@ describe('manifest, shell and icons', () => {
     expect(html).toContain('interactive-widget=resizes-content');
     expect(html).toContain('rel="manifest"');
     expect(html).toContain('apple-touch-icon');
+    expect(html.indexOf('themes.css')).toBeGreaterThan(-1);
+    expect(html.indexOf('themes.css')).toBeLessThan(html.indexOf('style.css'));
     expect(html).toContain('type="module" src="app.js"');
   });
-  it('style.css uses safe-area insets, dark mode and no colours', () => {
+  it('style.css uses safe-area insets, dark mode and takes its colours from the theme tokens', () => {
     const css = read('style.css');
     expect(css).toContain('env(safe-area-inset-bottom');
     expect(css).toContain('100dvh');
     expect(css).toContain('var(--vvh');
     expect(css).toContain('prefers-color-scheme: dark');
-    // only grayscale hex colours: r=g=b
-    for (const m of css.matchAll(/#([0-9a-fA-F]{6})\b/g)) {
-      const [r, g, b] = [m[1].slice(0, 2), m[1].slice(2, 4), m[1].slice(4, 6)];
-      expect(r === g && g === b, '#' + m[1]).toBe(true);
-    }
+    // Colour comes from themes.css (the palette tokens). Here only near-greys (the Light and Dark bases), the Default accent as the fallback of
+    // var(--accent) and the red of Sign out.
+    const offenders = [...css.matchAll(/#([0-9a-fA-F]{6})/g)].map((m) => m[1]!.toLowerCase()).filter((hex) => {
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+      return Math.max(r!, g!, b!) - Math.min(r!, g!, b!) > 8 && !['f29a3c', '1b1409', 'c4261d', 'ff7a70'].includes(hex);
+    });
+    expect(offenders).toEqual([]);
     expect(css).not.toMatch(/hsl\(|rgb\(\s*\d+\s*,\s*\d+\s*,\s*\d+/);
   });
   it('app source never uses innerHTML / outerHTML / insertAdjacentHTML / document.write', () => {
-    for (const f of ['app.js', 'net.js', 'i18n.js']) {
+    for (const f of ['app.js', 'net.js', 'i18n.js', 'md.js', 'theme.js', 'life.js', 'workflows.js', 'today.js']) {
       expect(read(f), f).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
     }
   });
@@ -148,13 +170,27 @@ describe('service worker', () => {
     const waits: Promise<any>[] = [];
     listeners.push({ data: { json: () => ({ title: 'Scout', body: 'Needs you', botId: 'b1' }) }, waitUntil: (p: any) => waits.push(p) });
     await Promise.all(waits);
-    expect(self.registration.showNotification).toHaveBeenCalledWith('Scout', expect.objectContaining({ body: 'Needs you', data: { botId: 'b1' } }));
+    expect(self.registration.showNotification).toHaveBeenCalledWith('Scout', expect.objectContaining({ body: 'Needs you', data: { botId: 'b1', roomId: null } }));
     const close = vi.fn();
     const w2: Promise<any>[] = [];
     listeners.notificationclick({ notification: { close, data: { botId: 'b1' } }, waitUntil: (p: any) => w2.push(p) });
     await Promise.all(w2);
     expect(close).toHaveBeenCalled();
     expect(self.clients.openWindow).toHaveBeenCalledWith('./#/bot/b1');
+  });
+  it('opens the room, or the bot the PC names with companion_id, when a push is tapped', async () => {
+    const { listeners, self } = load();
+    const shown: any[] = [];
+    self.registration.showNotification.mockImplementation((_t: string, o: any) => { shown.push(o.data); return Promise.resolve(); });
+    const waits: Promise<any>[] = [];
+    listeners.push({ data: { json: () => ({ title: 'Team', body: 'Hi', companion_id: 'b1', room_id: 'r 1' }) }, waitUntil: (p: any) => waits.push(p) });
+    listeners.push({ data: { json: () => ({ title: 'Scout', body: 'Hi', companion_id: 'b2' }) }, waitUntil: (p: any) => waits.push(p) });
+    await Promise.all(waits);
+    const tap = async (data: any) => { const w: Promise<any>[] = []; listeners.notificationclick({ notification: { close: vi.fn(), data }, waitUntil: (p: any) => w.push(p) }); await Promise.all(w); };
+    await tap(shown[0]);
+    expect(self.clients.openWindow).toHaveBeenLastCalledWith('./#/room/r%201');
+    await tap(shown[1]);
+    expect(self.clients.openWindow).toHaveBeenLastCalledWith('./#/bot/b2');
   });
   it('survives a push with no data', async () => {
     const { listeners, self } = load();

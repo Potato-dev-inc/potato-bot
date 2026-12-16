@@ -4,6 +4,7 @@ import type { RowDef, SettingsEnv } from '../model';
 import { LabsSwitch } from '../LabsSwitch';
 import { TextControl } from '../controls';
 import { SettingRow } from '../settings-ui';
+import { t } from '../../../lib/i18n';
 import { spacesDisplayName, spacesErrorText, spacesSetDisplayName } from '../../../lib/spaces';
 
 /** "Display name": the one name every space shows for this computer's person. Saved on Enter or when the field loses focus. */
@@ -22,8 +23,8 @@ export function SpacesNameRow({ env }: { env: SettingsEnv }) {
         value={name}
         mode="blur"
         maxLength={40}
-        placeholder="Your name"
-        aria-label="Display name"
+        placeholder={t('Your name')}
+        aria-label={t('Display name')}
         normalize={(s) => s.trim()}
         onCommit={async (next) => {
           if (next === '') return;

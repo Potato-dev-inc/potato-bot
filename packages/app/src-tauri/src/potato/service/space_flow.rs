@@ -41,7 +41,7 @@ impl Service {
         let Ok(settings) = store::load_settings(&self.root) else { return Vec::new() };
         let Ok(bots) = store::load_bots(&self.root) else { return Vec::new() };
         bots.into_iter()
-            .filter(|b| self.settings_for(&b.id, &settings).brain != BrainKind::Agents)
+            .filter(|b| !self.settings_for(&b.id, &settings).brain.is_own_agent())
             .map(|b| Candidate { name: self.name_of(&b.id), id: b.id })
             .collect()
     }
@@ -60,6 +60,15 @@ impl Service {
 
     /// One line from a Space for one bot of this PC. Checked like a group line; nothing is saved anywhere.
     pub fn space_deliver(&self, d: &Delivery) -> std::result::Result<(), Refusal> {
+        // handoff: an all-zero channel is a handoff job's, never a Space's.
+        if d.channel.0 == [0u8; 8] {
+            return Err(Refusal::Unavailable);
+        }
+        self.space_deliver_with(d, false)
+    }
+
+    /// `space_deliver`; `handoff` marks the item of a job handed over by another AI (`handoff_flow.rs`).
+    pub(super) fn space_deliver_with(&self, d: &Delivery, handoff: bool) -> std::result::Result<(), Refusal> {
         let bot = d.bot_local.as_str();
         self.require_bot(bot).map_err(|_| Refusal::Unavailable)?;
         let conversation = store::app_space_conversation(&d.space.to_hex(), &d.channel.to_hex());
@@ -68,7 +77,7 @@ impl Service {
         }
         let now = self.host.now_ms();
         let settings = self.settings_for(bot, &store::load_settings(&self.root).map_err(|_| Refusal::Unavailable)?);
-        if settings.brain == BrainKind::Agents {
+        if settings.brain.is_own_agent() {
             return Err(Refusal::NotAllowed);
         }
         let held = hold::is_held(&self.root);
@@ -115,7 +124,7 @@ impl Service {
             return Err(Refusal::Unavailable);
         }
 
-        let item = serde_json::json!({
+        let mut item = serde_json::json!({
             "v": 1,
             "type": "space",
             "id": d.id,
@@ -131,6 +140,9 @@ impl Service {
             "memory": d.memory,
             "capabilities": { "sandbox": sandbox },
         });
+        if handoff {
+            item["handoff"] = Value::Bool(true); // handoff:
+        }
 
         if rt.session.is_none() {
             rt.chain_step = 0;
@@ -196,12 +208,14 @@ impl Service {
         if !self.end_space_turn(bot, conversation, in_reply_to, now) {
             return false;
         }
-        let mut text = segments.join("\n\n");
-        if let Some(face) = kaomoji.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        // handoff: the pieces of a handoff answer are cuts of one text, and a face is not part of it.
+        let handoff = in_reply_to.starts_with(super::handoff_flow::PREFIX);
+        let mut text = segments.join(if handoff { "" } else { "\n\n" });
+        if let Some(face) = kaomoji.as_deref().map(str::trim).filter(|k| !k.is_empty() && !handoff) {
             text.push(' ');
             text.push_str(face);
         }
-        if let Some(port) = self.space_port.lock().clone() {
+        if let Some(port) = self.port_for(in_reply_to) {
             port.reply(bot, in_reply_to, conversation, &text);
         }
         true
@@ -213,7 +227,7 @@ impl Service {
         let in_reply_to = in_reply_to.as_str();
         let ended = self.end_space_turn(bot, conversation, in_reply_to, now);
         if ended {
-            if let Some(port) = self.space_port.lock().clone() {
+            if let Some(port) = self.port_for(in_reply_to) {
                 port.ended(bot, in_reply_to);
             }
         }
@@ -235,7 +249,7 @@ impl Service {
         let Some(id) = in_reply_to else { return false };
         let ended = self.end_space_turn(bot, conversation, id, now);
         if ended {
-            if let Some(port) = self.space_port.lock().clone() {
+            if let Some(port) = self.port_for(id) {
                 port.ended(bot, id);
             }
         }

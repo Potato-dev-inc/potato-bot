@@ -7,7 +7,7 @@ This folder holds the live screen viewer. It shows a sandbox desktop inside an i
 - `embed.html` - the page the iframe loads. It starts the noVNC client, shows the desktop, and reports its status to the parent page. It is view-only unless the URL asks for control.
 - `clipboard-bridge.js` - copy and paste between the host clipboard and the remote desktop (control mode only).
 - `clipboard-bridge.d.ts` - types for the tests; not served.
-- `mobile-keyboard.js` - the touch keyboard, the Esc / Tab / Ctrl / arrow key bar, and the touch trackpad for phones.
+- `mobile-keyboard.js` - phone take-over: the touch keyboard, a two-row key bar that appears only while the on-screen keyboard is open and swipes sideways per row (sticky Ctrl / Alt / Shift / Win, Esc, Tab, Enter, editing keys, arrows, F1-F12, Ctrl+C/V/Z/A), and whole-screen touch control (trackpad with a cursor, or direct touch; two-finger scroll and right click; pinch zoom of the view). Pure parts (gesture engine, key sequences, zoom maths) are unit tested in `packages/app/src/lib/potato-touch-control.test.ts`. Nothing here sends input while `rfb.viewOnly` is set.
 - `novnc/` - the noVNC client library, vendored unmodified under its own MPL-2.0 licence (version in `novnc/README.md`). The page reads it from this one folder, set by the `NOVNC_BASE` constant in `embed.html`. Do not edit files in it.
 - `PORTED.md` - what was changed from the original Rakazo files.
 

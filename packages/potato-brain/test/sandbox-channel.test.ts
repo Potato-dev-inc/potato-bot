@@ -16,7 +16,7 @@ import { makeAgentFactory } from "../src/agents.ts";
 import type { Config } from "../src/config.ts";
 import { PotatoChannel } from "../src/channels/potato.ts";
 import type { PotatoChannelOptions } from "../src/channels/potato.ts";
-import { SANDBOX_TOOL_NAMES, SANDBOX_TURN_NOTE, sandboxToolSpecs } from "../src/core/sandbox-tools.ts";
+import { NO_SEARCH_NOTE, SANDBOX_TOOL_NAMES, SANDBOX_TURN_NOTE, sandboxToolSpecs } from "../src/core/sandbox-tools.ts";
 import { ASK_HELPER_SPEC } from "../src/core/helper-tool.ts";
 import type { ChatRequest, ChatResult, Msg, Provider, ToolCall, Usage } from "../src/types.ts";
 import { startMockBridge } from "./helpers/mock-bridge.ts";
@@ -86,6 +86,20 @@ test("a tool the app did not offer is not run even if the model names it", async
     await r.bridge.waitFor((e) => e["type"] === "reply");
     assert.equal(r.sent().length, 0, "no sandbox_call went out");
     assert.match(String(toolMessages(r, 1)[0]?.content), /不認識的工具/);
+  } finally {
+    await r.done();
+  }
+});
+
+test("without the computer, web_search is not offered; the owner turn says why and a stray call gets a plain answer", async () => {
+  const r = await rig(new Scripted([wants([call("web_search", { query: "news" }, "w1")]), says("ok")]));
+  try {
+    r.bridge.push(sendMsg());
+    await r.bridge.waitFor((e) => e["type"] === "reply");
+    assert.equal(r.sent().length, 0, "no sandbox_call went out");
+    assert.ok(!offered(r, 0).includes("web_search"));
+    assert.ok(String(r.provider.calls[0]?.messages.find((m) => m.role === "system")?.content).includes(NO_SEARCH_NOTE));
+    assert.equal(String(toolMessages(r, 1)[0]?.content), NO_SEARCH_NOTE);
   } finally {
     await r.done();
   }
@@ -601,7 +615,7 @@ test("an unknown error code from an older brain is still just an error without s
 
 // ---- decision cards and the risk gate (P4, P5) -----------------------------------------------------
 
-const CARD_WAIT = "Waiting for your answer on the card above.";
+const CARD_WAIT = "(Please choose on the card above.)";
 
 test("a risky command held back by the app ends the turn with the wait line, and the model is not asked again", async () => {
   const r = await rig(new Scripted([wants([call("run_terminal", { command: "git push origin main" }, "t1"), call("run_terminal", { command: "ls" }, "t2")]), says("must not be asked")]));

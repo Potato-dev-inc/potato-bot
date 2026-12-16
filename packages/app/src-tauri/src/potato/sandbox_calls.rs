@@ -492,11 +492,12 @@ fn one_action(n: usize, value: &Value, pointer: Option<(i32, i32)>, opts: &Optio
             let button = match obj.get("button").and_then(Value::as_str).unwrap_or("left") {
                 "left" => Button::Left,
                 "right" => Button::Right,
-                _ => return Err(bad(format!("Action {n}: button is left or right."))),
+                "middle" => Button::Middle,
+                _ => return Err(bad(format!("Action {n}: button is left, right or middle (middle only on Panacea)."))),
             };
             match (double, button) {
                 (true, Button::Left) => Action::DoubleClick { x, y },
-                (true, Button::Right) => return Err(bad(format!("Action {n}: a double click uses the left button."))),
+                (true, Button::Right | Button::Middle) => return Err(bad(format!("Action {n}: a double click uses the left button."))),
                 (false, button) => Action::Click { x, y, button },
             }
         }
@@ -556,7 +557,7 @@ fn one_action(n: usize, value: &Value, pointer: Option<(i32, i32)>, opts: &Optio
         "focus" => {
             let app = obj.get("application").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
             if app.is_empty() {
-                return Err(bad(format!("Action {n}: focus needs an application (chrome, terminal, files, editor or paint).")));
+                return Err(bad(format!("Action {n}: focus needs an application (chrome, terminal, files, editor or paint; on Panacea: chrome, browser, firefox, terminal, files, editor, images, video, calculator, archive, writer, calc or impress).")));
             }
             let arg = match obj.get("uri").and_then(Value::as_str).map(str::trim).filter(|u| !u.is_empty()) {
                 Some(uri) => Some(browser::check_launch_arg(uri, opts.allow_local_pages)?),
@@ -689,7 +690,7 @@ pub fn validate(tool: Tool, args: &Value, pointer: Option<(i32, i32)>, opts: &Op
                 actions.push(action);
             }
             // The exact shapes the sandbox's control service takes (text, key names, step count).
-            control::plan(&actions)?;
+            control::check(&actions)?;
             let show = obj.get("observe").and_then(Value::as_bool).unwrap_or(true);
             Request::Act { actions, show }
         }
@@ -824,6 +825,10 @@ pub struct Calls {
     /// The last fresh answer to each task `status` / `tail` (when, and what), so a bot that polls gets the same answer back
     /// instead of a new look every time. Keyed by bot, call and task (`task_key`).
     task_seen: Mutex<HashMap<String, (i64, Value)>>,
+    /// bot -> the only sites the current workflow step may open (`set_turn_sites`).
+    turn_sites: Mutex<HashMap<String, Vec<String>>>,
+    /// bots whose open workflow step is the send of an approved text (the only workflow step that may type or press keys).
+    turn_send: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A task `status` or `tail` gives a fresh answer at most this often per task; in between the last answer comes back.
@@ -849,7 +854,7 @@ impl Calls {
     }
 
     pub fn new(root: PathBuf, host: Arc<dyn Host>) -> Calls {
-        Calls { root, host, opts: Mutex::new(Options::from_environment()), runs: Mutex::new(HashMap::new()), serial: Mutex::new(()), login_busy: Default::default(), task_seen: Mutex::new(HashMap::new()) }
+        Calls { root, host, opts: Mutex::new(Options::from_environment()), runs: Mutex::new(HashMap::new()), serial: Mutex::new(()), login_busy: Default::default(), task_seen: Mutex::new(HashMap::new()), turn_sites: Mutex::new(HashMap::new()), turn_send: Mutex::new(Default::default()) }
     }
 
     /// Runs one call and logs how long it took: the tool kind, the milliseconds and the outcome code. Never the arguments.
@@ -902,6 +907,7 @@ impl Calls {
         // The owner's limit on sites (when they set one): the web tools open only the listed sites. Before the risk gate, the screen
         // and the day's cap, so a refused address costs nothing.
         self.site_gate(ctx, &request)?;
+        self.workflow_post_gate(ctx, &request)?;
         let mcp_server = if let Request::McpCall { server, .. } = &request { Some(server.clone()) } else { None };
         if let (Some(server), Request::McpCall { tool, .. }) = (&mcp_server, &request) {
             self.connector_precheck(ctx, server)?;
@@ -988,11 +994,54 @@ impl Calls {
 
     /// The owner's site limit for this bot, read fresh from its settings file. A file that cannot be read is the strictest answer: the
     /// limit is taken as on with no site, so a damaged file never lets a web tool through.
-    fn site_limit(&self, bot: &str) -> bot_settings::SiteLimit {
-        match bot_settings::load(&self.root, bot) {
+    pub(super) fn site_limit(&self, bot: &str) -> bot_settings::SiteLimit {
+        let owner = match bot_settings::load(&self.root, bot) {
             Ok(settings) => settings.site_limit,
             Err(_) => bot_settings::SiteLimit { enabled: true, sites: Vec::new() },
+        };
+        // A workflow step lists the only sites its turn may open; the owner's own list still applies on top of it.
+        match self.turn_sites.lock().get(bot) {
+            Some(sites) => bot_settings::SiteLimit { enabled: true, sites: sites.iter().filter(|s| !owner.enabled || bot_settings::site_allowed(&owner, s)).cloned().collect() },
+            None => owner,
         }
+    }
+
+    /// The sites a workflow step may open (`None` ends it). An empty list means NO site, never "no limit". Set by the engine when
+    /// it starts the step's turn.
+    pub fn set_turn_sites(&self, bot: &str, sites: Option<Vec<String>>) {
+        let mut map = self.turn_sites.lock();
+        match sites {
+            Some(s) => map.insert(bot.to_string(), s),
+            None => map.remove(bot),
+        };
+    }
+
+    /// The open workflow step of this bot is the send of an approved text (`true`), or is not / has ended (`false`).
+    pub fn set_turn_send(&self, bot: &str, send: bool) {
+        let mut set = self.turn_send.lock();
+        if send {
+            set.insert(bot.to_string());
+        } else {
+            set.remove(bot);
+        }
+    }
+
+    /// In a workflow chat only the send of an approved text may post: any other computer step may look and click, but not type,
+    /// press keys, drag, upload or use a lent app. shortcut: a click on a "Send" button is not detected; the action-layer tap is slice E.
+    fn workflow_post_gate(&self, ctx: &Context, request: &Request) -> Result<(), CallError> {
+        if !ctx.conversation.starts_with(store::WF_PREFIX) || self.turn_send.lock().contains(&ctx.bot) {
+            return Ok(());
+        }
+        let types = match request {
+            Request::Act { actions, .. } => actions.iter().any(|a| matches!(a, Action::Type { .. } | Action::Key { .. } | Action::Drag { .. } | Action::Launch { .. })),
+            Request::BrowserAct { actions } => actions.iter().any(|a| a.get("kind").and_then(Value::as_str) != Some("click")),
+            Request::AppAct { .. } | Request::Terminal { .. } | Request::SendFile { .. } | Request::WriteFile { .. } | Request::EditFile { .. } | Request::McpCall { .. } | Request::Task(_) => true,
+            _ => false,
+        };
+        if types {
+            return Err(CallError::new("WORKFLOW_NO_POSTING", "This workflow step may look and click, but not type, press keys or send. Only the Send step, after the person's tap, may send. Answer with workflow_step."));
+        }
+        Ok(())
     }
 
     /// Refuses a web address the bot's site limit does not list. Covers `web_fetch`, `browser_navigate` and a web address opened
@@ -1263,6 +1312,7 @@ impl Calls {
             connector: None,
             login: None,
             mcp_add: None,
+            vault: None,
             speaker: name,
             home,
         };
@@ -1528,6 +1578,8 @@ impl Calls {
                 in_reply_to: None,
                 file: Some(card),
                 handoff: None,
+                card: None,
+                outside: false,
             };
             rstore::append_line(&self.root, room_id, line, home.as_deref()).map_err(|_| CallError::new("ROOM_SAVE_FAILED", "The file could not be put in the group. Try again."))?;
             self.host.room_changed(room_id);

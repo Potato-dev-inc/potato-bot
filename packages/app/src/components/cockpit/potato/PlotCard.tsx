@@ -1,5 +1,6 @@
 // The chart a bot's `render_plot` puts in the chat: a bar, line or pie drawn here as an SVG from checked numbers.
 // Every label is a React text child (escaped by React), never markup, and nothing is fetched or run.
+import { t } from '../../../lib/i18n';
 import type { PotatoChart } from '../../../lib/potato';
 
 const W = 320;
@@ -67,7 +68,7 @@ function Cartesian({ chart }: { chart: PotatoChart }) {
   const cx = (i: number) => num(PAD.left + (chart.kind === 'bar' ? slot * (i + 0.5) : n === 1 ? plotW / 2 : (plotW * i) / (n - 1)));
   const base = y(Math.max(lo, Math.min(0, hi)));
   return (
-    <svg className="ck-potato-plot-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={chart.title || 'Chart'}>
+    <svg className="ck-potato-plot-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={chart.title || t('Chart')}>
       <Axes lo={lo} hi={hi} y={y} />
       {chart.kind === 'bar' &&
         chart.points.map((p, i) => {
@@ -116,7 +117,7 @@ function Pie({ chart }: { chart: PotatoChart }) {
   });
   return (
     <>
-      <svg className="ck-potato-plot-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={chart.title || 'Chart'}>
+      <svg className="ck-potato-plot-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={chart.title || t('Chart')}>
         {slices.length === 1 ? (
           <circle className="ck-potato-plot-slice" cx={cx} cy={cy} r={r} style={{ fill: shade(0, 1) }} />
         ) : (
@@ -137,7 +138,7 @@ function Pie({ chart }: { chart: PotatoChart }) {
 
 export function PlotCard({ chart }: { chart: PotatoChart }) {
   return (
-    <figure className="ck-potato-plot" aria-label={chart.title ? `Chart: ${chart.title}` : 'Chart'}>
+    <figure className="ck-potato-plot" aria-label={chart.title ? t('Chart: {title}', { title: chart.title }) : t('Chart')}>
       {chart.title && <figcaption className="ck-potato-plot-title">{chart.title}</figcaption>}
       {chart.kind === 'pie' ? <Pie chart={chart} /> : <Cartesian chart={chart} />}
     </figure>

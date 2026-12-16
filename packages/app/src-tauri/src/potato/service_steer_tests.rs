@@ -246,3 +246,216 @@ fn the_view_says_the_work_continues_when_a_job_runs() {
     assert!(view.work.expect("a list").continues);
     let _ = (FromKind::You, MsgKind::Text);
 }
+
+fn partial_of(rig: &Rig) -> Option<String> {
+    rig.svc.state().unwrap().bots.into_iter().find(|b| b.id == "nimbus").and_then(|b| b.partial)
+}
+
+#[test]
+fn the_reply_so_far_is_shown_while_the_turn_runs_and_the_saved_reply_replaces_it() {
+    let rig = rig("partial_text");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    // a late piece before the turn started is not shown
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"early"})]);
+    assert_eq!(partial_of(&rig), None);
+    typing_on(&rig);
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"Hel"})]);
+    assert_eq!(partial_of(&rig).as_deref(), Some("Hel"));
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"Hello the"})]);
+    assert_eq!(partial_of(&rig).as_deref(), Some("Hello the"));
+    // a round that turns into a tool call: the step clears the text it wrote first
+    start(&rig, "s1", "web_fetch", "");
+    assert_eq!(partial_of(&rig), None);
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"Almost"})]);
+    rig.post(vec![json!({"v":1,"type":"reply","conversationId":DM,"inReplyTo":sent.id,"segments":["Hello there"]})]);
+    assert_eq!(partial_of(&rig), None);
+    assert_eq!(rig.thread().last().map(|m| m.text.clone()).as_deref(), Some("Hello there"));
+}
+
+#[test]
+fn a_partial_for_a_group_or_another_bots_chat_is_refused() {
+    let rig = rig("partial_group");
+    typing_on(&rig);
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":"app:dm:someone-else","text":"x"})]);
+    assert_eq!(partial_of(&rig), None);
+}
+
+#[test]
+fn the_partial_event_parses() {
+    assert_eq!(
+        parse_event(&json!({"v":1,"type":"partial","conversationId":DM,"text":"hi"})),
+        Some(Event::Partial { conversation_id: DM.into(), text: "hi".into() })
+    );
+    assert_eq!(parse_event(&json!({"v":1,"type":"partial","conversationId":DM})), Some(Event::Partial { conversation_id: DM.into(), text: String::new() }));
+}
+
+#[test]
+fn stop_in_the_middle_of_a_reply_keeps_the_text_written_so_far() {
+    let rig = rig("stop_partial");
+    rig.svc.send("nimbus", "write a poem").unwrap();
+    rig.inbox(0);
+    typing_on(&rig);
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"Roses are red, violets are blue, sugar is sweet"})]);
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.advance(100);
+    rig.svc.tick();
+    let thread = rig.thread();
+    let kept = thread.iter().find(|m| m.from.kind == FromKind::Bot && m.text.starts_with("Roses are red, violets are blue, sugar is sweet")).expect("the partial text is saved");
+    assert!(kept.text.contains("Stopped before it finished"), "{}", kept.text);
+    // The half answer says it was cut short; "stopped before it answered" would contradict it.
+    assert!(!rig.notes().iter().any(|n| n.contains("stopped before it answered")), "{:?}", rig.notes());
+}
+
+#[test]
+fn a_message_sent_right_after_stop_reaches_the_next_brain_exactly_once() {
+    let rig = rig("stop_resend");
+    rig.svc.send("nimbus", "write a long essay").unwrap();
+    rig.inbox(0);
+    typing_on(&rig);
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"#"})]);
+    rig.svc.stop_bot("nimbus");
+    // resent at once, while the old brain is still leaving
+    rig.svc.send("nimbus", "ok 1").unwrap();
+    rig.child(0).exit_with(0);
+    rig.advance(100);
+    rig.svc.tick();
+    assert_eq!(rig.spawned(), 2);
+    let (items, _) = rig.inbox(0);
+    let sends: Vec<&Value> = items.iter().filter(|i| i["type"] == "send").collect();
+    assert_eq!(sends.iter().filter(|i| i.to_string().contains("ok 1")).count(), 1, "{items:?}");
+    assert_eq!(sends.iter().filter(|i| i.to_string().contains("write a long essay")).count(), 0, "the stopped request is not sent again: {items:?}");
+    // the "#" fragment is no answer: no stopped bubble, however many messages were in flight
+    let stopped = rig.thread().iter().filter(|m| m.text.contains("Stopped before it finished")).count();
+    assert_eq!(stopped, 0);
+}
+
+#[test]
+fn four_quick_stop_and_resend_rounds_while_brains_start_never_send_a_message_twice() {
+    let rig = rig("stop_resend_x4");
+    rig.svc.send("nimbus", "write a long essay").unwrap();
+    rig.inbox(0);
+    let mut sent_ids = Vec::new();
+    for n in 1..=4 {
+        rig.svc.stop_bot("nimbus");
+        sent_ids.push(rig.svc.send("nimbus", &format!("ok {n}")).unwrap().id);
+        rig.child(n - 1).exit_with(0);
+        rig.advance(1_000);
+        rig.svc.tick();
+    }
+    // the last brain is told each message once, in order, and no earlier one it was never given twice
+    let (items, _) = rig.inbox(0);
+    let texts: Vec<String> = items.iter().filter(|i| i["type"] == "send").map(|i| i.to_string()).collect();
+    for n in 1..=4 {
+        assert_eq!(texts.iter().filter(|t| t.contains(&format!("ok {n}\""))).count(), 1, "ok {n}: {texts:?}");
+    }
+    // nothing was answered twice and the thread holds each of the person's lines once
+    let mine: Vec<String> = rig.thread().into_iter().filter(|m| m.from.kind == FromKind::You).map(|m| m.text).collect();
+    assert_eq!(mine.iter().filter(|t| t.as_str() == "ok 1").count(), 1);
+    assert_eq!(sent_ids.len(), 4);
+}
+
+#[test]
+fn a_stopped_fragment_with_no_words_is_not_kept_as_a_reply() {
+    let rig = rig("stop_fragment");
+    rig.svc.send("nimbus", "write a long essay").unwrap();
+    rig.inbox(0);
+    typing_on(&rig);
+    rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":"#"})]);
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.advance(100);
+    rig.svc.tick();
+    assert!(!rig.thread().iter().any(|m| m.from.kind == FromKind::Bot && m.text.contains("Stopped before it finished")));
+    assert!(rig.notes().iter().any(|n| n == "Stopped."), "{:?}", rig.notes());
+}
+
+#[test]
+fn a_tiny_stopped_partial_is_dropped_and_a_long_one_keeps_its_marker() {
+    for (name, partial, kept) in [("tiny_vol", "Vol", false), ("tiny_one_word", "Volcanoessssssssssssssssssssssssssssssssssssssssssss", false), ("long_half", "Volcanoes are openings in the crust of the Earth where lava escapes", true)] {
+        let rig = rig(name);
+        rig.svc.send("nimbus", "write an essay").unwrap();
+        rig.inbox(0);
+        typing_on(&rig);
+        rig.post(vec![json!({"v":1,"type":"partial","conversationId":DM,"text":partial})]);
+        rig.svc.stop_bot("nimbus");
+        rig.child(0).exit_with(0);
+        rig.advance(100);
+        rig.svc.tick();
+        let has = rig.thread().iter().any(|m| m.from.kind == FromKind::Bot && m.text.contains("(Stopped before it finished.)"));
+        assert_eq!(has, kept, "{partial}");
+        assert_eq!(rig.notes().iter().any(|n| n == "Stopped."), !kept, "{partial}: {:?}", rig.notes());
+    }
+}
+
+#[test]
+fn the_same_reply_posted_twice_a_few_ms_apart_is_saved_once() {
+    // The brain posts a batch again when its first post timed out on its side (a Stop cuts the connection): both reach the app.
+    let rig = rig("dup_reply");
+    let id = rig.svc.send("nimbus", "ok 1, just say the word 1").unwrap().id;
+    rig.inbox(0);
+    rig.svc.stop_bot("nimbus");
+    let reply = json!({"v":1,"type":"reply","conversationId":DM,"inReplyTo":id,"segments":["1"]});
+    rig.post(vec![reply.clone()]);
+    rig.advance(7);
+    rig.post(vec![reply]);
+    rig.child(0).exit_with(0);
+    rig.advance(300);
+    rig.svc.tick();
+    let ones = rig.thread().iter().filter(|m| m.from.kind == FromKind::Bot && m.text == "1").count();
+    assert_eq!(ones, 1);
+}
+
+#[test]
+fn two_lost_messages_in_one_chat_leave_one_stopped_note() {
+    let rig = rig("dup_note");
+    rig.svc.send("nimbus", "write an essay").unwrap();
+    rig.svc.send("nimbus", "ok 1").unwrap();
+    rig.inbox(0);
+    rig.inbox(0);
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.advance(100);
+    rig.svc.tick();
+    assert_eq!(rig.notes().iter().filter(|n| n.contains("stopped before it answered")).count() + rig.notes().iter().filter(|n| *n == "Stopped.").count(), 1, "{:?}", rig.notes());
+}
+
+#[test]
+fn stop_cancels_every_unanswered_message_and_none_is_answered_later() {
+    let rig = rig("stop_cancels_all");
+    rig.svc.send("nimbus", "ok 1, just say the word 1").unwrap();
+    rig.svc.send("nimbus", "write a long essay").unwrap();
+    rig.inbox(0);
+    rig.svc.stop_bot_by_person("nimbus");
+    rig.child(0).exit_with(0);
+    rig.advance(15_000);
+    rig.svc.tick();
+    // no next brain starts for them, and nothing is answered
+    assert_eq!(rig.spawned(), 1);
+    assert!(rig.thread().iter().all(|m| m.from.kind != FromKind::Bot || m.text != "1"));
+    assert_eq!(rig.thread().iter().filter(|m| m.kind == MsgKind::Note).count(), 1);
+}
+
+#[test]
+fn messages_sent_during_the_restart_after_a_stop_are_live_turns_never_seeded_history() {
+    let rig = rig("stop_then_three");
+    rig.svc.send("nimbus", "write a long essay").unwrap();
+    rig.inbox(0);
+    rig.svc.stop_bot_by_person("nimbus");
+    let ids: Vec<String> = (1..=3).map(|n| { rig.advance(50); rig.svc.send("nimbus", &format!("ok {n}, just say the word {n}")).unwrap().id }).collect();
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    assert_eq!(rig.spawned(), 2);
+    let (items, _) = rig.inbox(0);
+    let history = items.iter().find(|i| i["type"] == "history").map(|i| i.to_string()).unwrap_or_default();
+    assert!(!history.contains("ok 1") && !history.contains("ok 2") && !history.contains("ok 3"), "{history}");
+    let sends: Vec<String> = items.iter().filter(|i| i["type"] == "send").map(|i| i.to_string()).collect();
+    assert_eq!(sends.len(), 3, "{sends:?}");
+    assert!(sends.iter().all(|s| !s.contains("essay")));
+    for (n, id) in ids.iter().enumerate() {
+        rig.post(vec![json!({"v":1,"type":"reply","conversationId":DM,"inReplyTo":id,"segments":[format!("{}", n + 1)]})]);
+    }
+    for n in 1..=3 {
+        assert_eq!(rig.thread().iter().filter(|m| m.from.kind == FromKind::Bot && m.text == n.to_string()).count(), 1, "answer {n}");
+    }
+}

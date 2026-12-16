@@ -5,22 +5,27 @@ import { useCallback, useEffect, useState } from 'react';
 import { plainError } from '../../../lib/potato';
 import { daysLeft, tauriTrashTransport, type TrashItem, type TrashTransport } from '../../../lib/potato-trash';
 import '../../../styles/cockpit-potato-trash.css';
+import { localized, t } from '../../../lib/i18n';
 import { Btn, SettingRow } from '../settings-ui';
 import { SubPageSheet } from './PotatoSubPages';
+import { DeleteForeverSheet, FOREVER_COPY } from '../../cockpit/potato/DeleteForeverSheet';
 
-export const TRASH_COPY = {
+export const TRASH_COPY = localized({
   label: 'Recently deleted',
-  hint: 'Notes, routines and bots you deleted in the last 7 days. Bring them back here.',
+  hint: 'Notes, routines, groups and bots you deleted in the last 7 days. Bring them back here.',
   empty: 'Nothing deleted in the last 7 days.',
   loadFailed: 'Could not load Recently deleted.',
   restoreFailed: 'Could not bring that back.',
   bring: 'Bring back',
-  kind: { note: 'Note', routine: 'Routine', bot: 'Bot' } as Record<string, string>,
-};
+  deleteNow: 'Delete now',
+  deleteFailed: 'Could not delete that.',
+  kind: localized({ note: 'Note', routine: 'Routine', bot: 'Bot', room: 'Group' } as Record<string, string>),
+});
 
 export function RecentlyDeletedList({ transport = tauriTrashTransport }: { transport?: TrashTransport }) {
   const [items, setItems] = useState<TrashItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sure, setSure] = useState<TrashItem | null>(null);
 
   const load = useCallback(() => {
     transport.list().then(
@@ -38,9 +43,16 @@ export function RecentlyDeletedList({ transport = tauriTrashTransport }: { trans
     transport.restore(item.id).then(load, (e: unknown) => setError(plainError(e, TRASH_COPY.restoreFailed)));
   };
 
+  const deleteNow = async () => {
+    if (!sure || !transport.deleteNow) return;
+    await transport.deleteNow(sure.id);
+    setSure(null);
+    load();
+  };
+
   return (
     <div className="ck-potato-trash">
-      {items === null && !error ? <p className="ck-sub">Loading…</p> : null}
+      {items === null && !error ? <p className="ck-sub">{t('Loading…')}</p> : null}
       {items !== null && items.length === 0 ? <p className="ck-sub">{TRASH_COPY.empty}</p> : null}
       {items && items.length > 0 ? (
         <ul className="ck-potato-trash-list">
@@ -49,16 +61,22 @@ export function RecentlyDeletedList({ transport = tauriTrashTransport }: { trans
               <span className="ck-potato-trash-main">
                 <span className="ck-potato-trash-name">{item.title}</span>
                 <span className="ck-sub">
-                  {TRASH_COPY.kind[item.kind] ?? 'Item'} · {daysLeft(item, Date.now())} days left
+                  {t('{kind} · {n} days left', { kind: TRASH_COPY.kind[item.kind] ?? t('Item'), n: daysLeft(item, Date.now()) })}
                 </span>
               </span>
-              <Btn aria-label={`${TRASH_COPY.bring} ${item.title}`} onClick={() => bring(item)}>
+              <Btn aria-label={t('{action} {title}', { action: TRASH_COPY.bring, title: item.title })} onClick={() => bring(item)}>
                 {TRASH_COPY.bring}
               </Btn>
+              {transport.deleteNow && (item.kind === 'bot' || item.kind === 'room') && (
+                <Btn aria-label={t('{action} {title}', { action: TRASH_COPY.deleteNow, title: item.title })} onClick={() => setSure(item)}>
+                  {TRASH_COPY.deleteNow}
+                </Btn>
+              )}
             </li>
           ))}
         </ul>
       ) : null}
+      {sure && <DeleteForeverSheet name={sure.title} body={FOREVER_COPY.trash} failed={TRASH_COPY.deleteFailed} onCancel={() => setSure(null)} onConfirm={deleteNow} />}
       {error ? (
         <p className="ck-sub" role="alert">
           {error}
@@ -73,8 +91,8 @@ export function RecentlyDeletedRow({ transport = tauriTrashTransport }: { transp
   const [open, setOpen] = useState(false);
   return (
     <SettingRow label={TRASH_COPY.label} description={TRASH_COPY.hint}>
-      <Btn aria-label={`Open ${TRASH_COPY.label}`} onClick={() => setOpen(true)}>
-        Open
+      <Btn aria-label={t('Open {label}', { label: TRASH_COPY.label })} onClick={() => setOpen(true)}>
+        {t('Open')}
       </Btn>
       {open && (
         <SubPageSheet title={TRASH_COPY.label} onClose={() => setOpen(false)}>

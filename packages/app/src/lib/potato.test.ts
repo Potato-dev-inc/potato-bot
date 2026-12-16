@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The words and the fake: the copy is exact, errors lose their code, and the fake behaves like the app.
 import { describe, expect, it, vi } from 'vitest';
-import { brainLabel, brainStateWord, COPY, dollars, errorSentence, fakePotatoTransport, formatWhen, moodLine, plainError, tauriPotatoTransport } from './potato';
+import { brainLabel, brainStateWord, COPY, dollars, errorSentence, fakePotatoTransport, formatWhen, moodLine, moodWord, plainError, tauriPotatoTransport } from './potato';
 import { bot } from '../components/cockpit/potato/test-helpers';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -14,7 +14,7 @@ describe('copy', () => {
     expect(COPY.typing('Fish')).toBe('Fish is typing…');
     expect(COPY.limit('Fish', 50)).toBe("Fish has used today's limit ($0.50). Raise it in Settings or wait until tomorrow.");
     expect(COPY.stopped('Fish')).toBe("Fish's brain stopped.");
-    expect(COPY.noKey('Fish')).toBe("Add this bot's model key in Settings to talk with Fish.");
+    expect(COPY.noKey('Fish')).toBe('Fish needs an AI key to reply. Add one to start chatting.');
     expect(COPY.needsNode).toContain('built-in Node.js is missing');
     expect(COPY.agentsOnly).toBe('Mood and personas need the DeepSeek or OpenCode Go brain.');
   });
@@ -23,6 +23,8 @@ describe('copy', () => {
     expect(dollars(50)).toBe('$0.50');
     expect(dollars(1250)).toBe('$12.50');
     expect(moodLine({ mood: 'tsundere', intensity: 1, energy: 72, hunger: 0 })).toBe('Tsundere · energy 72');
+    expect(moodWord('hungry')).toBe('Hungry');
+    expect(moodWord('sulky')).toBe('Sulky');
     expect(brainLabel('agents')).toBe('My TUI agent');
     expect(brainStateWord('ready')).toBe('Running');
   });

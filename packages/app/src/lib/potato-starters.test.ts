@@ -5,7 +5,7 @@ import { fakeCompanionTransport } from './companion';
 import { fakePotatoTransport } from './potato';
 import { fakeBotSettingsTransport } from './potato-botsettings';
 import { fakeRoutinesTransport } from './potato-routines';
-import { STARTERS, loadStarterFiles, makeStarterBot, starterSchema, type StarterTemplate, type StarterTransports } from './potato-starters';
+import { STARTERS, loadStarterFiles, makeStarterBot, starterIdeas, starterOf, starterSchema, type StarterTemplate, type StarterTransports } from './potato-starters';
 
 const SECRET_KEY = /key|token|secret|password|passwd|credential|memory|soul|apikey/i;
 const SECRET_VALUE = /sk-[A-Za-z0-9]{8,}|Bearer\s+\S+|-----BEGIN/;
@@ -34,9 +34,9 @@ function transports() {
 }
 
 describe('starter template files', () => {
-  it('has six files, one per card, in the order the picker shows', () => {
-    expect(loadStarterFiles()).toHaveLength(6);
-    expect(STARTERS.map((s) => s.name)).toEqual(['Inbox helper', 'Research buddy', 'Daily planner', 'Website tester', 'Code watcher', 'Blank']);
+  it('has ten files, one per card, in the order the picker shows, Blank last', () => {
+    expect(loadStarterFiles()).toHaveLength(10);
+    expect(STARTERS.map((s) => s.name)).toEqual(['Inbox helper', 'Research buddy', 'Daily planner', 'Website tester', 'Code watcher', 'Shop helper', 'School helper', 'Money helper', 'Friends helper', 'Blank']);
   });
 
   it.each(loadStarterFiles().map((f) => [f.path, f.data] as const))('%s validates against the schema', (_path, data) => {
@@ -50,13 +50,13 @@ describe('starter template files', () => {
     expect(JSON.stringify(data)).not.toMatch(SECRET_VALUE);
   });
 
-  it('only Blank has no routine, and no template has a routine it cannot run', () => {
+  it('only Blank has no instructions, and every card has a routine or a watch to start from', () => {
     for (const s of STARTERS) {
       if (s.id === 'blank') {
         expect(s.routine).toBeUndefined();
         expect(s.instructions).toBeUndefined();
       } else {
-        expect(s.routine, s.id).toBeDefined();
+        expect(!!s.routine || !!s.watch, s.id).toBe(true);
         expect(s.instructions, s.id).toBeDefined();
       }
     }
@@ -67,6 +67,14 @@ describe('starter template files', () => {
       expect(s.needsComputer, s.id).toBe(!!(s.tools && (s.tools.computer || s.tools.web)));
     }
     expect(STARTERS.filter((s) => s.needsComputer).map((s) => s.id).sort()).toEqual(['research-buddy', 'website-tester']);
+  });
+
+  it('the life-area starters ask first: a watch has no orders, and a field called orders is refused', () => {
+    for (const id of ['shop', 'school', 'friends']) expect(STARTERS.find((s) => s.id === id)?.watch, id).toBeDefined();
+    for (const s of STARTERS) expect(JSON.stringify(s), s.id).not.toMatch(/orders/i);
+    expect(starterSchema.safeParse({ ...STARTERS[0], orders: 'do it' }).success).toBe(false);
+    expect(starterSchema.safeParse({ ...STARTERS[0], watch: { appName: 'LINE', orders: 'x' } }).success).toBe(false);
+    expect(STARTERS.find((s) => s.id === 'shop')).toMatchObject({ notes: { title: 'Shop' }, watch: { appName: 'Shopee Seller' } });
   });
 
   it('rejects an extra field such as a key, so a bad file cannot slip in', () => {
@@ -109,5 +117,49 @@ describe('makeStarterBot', () => {
     const t: StarterTransports = { companions, potato: fakePotatoTransport({ bots: [] }), settings: fakeBotSettingsTransport(), routines: fakeRoutinesTransport() };
     await expect(makeStarterBot(STARTERS[0], t)).rejects.toThrow('No agent is ready yet.');
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe('makeStarterBot: notes and watch', () => {
+  const shop = () => STARTERS.find((s) => s.id === 'shop') as StarterTemplate;
+  const lifeWatch = () => {
+    const calls: string[] = [];
+    return { calls, life: { create: async (bot: string, title: string) => void calls.push(`life ${title}`) }, watch: { save: async (w: { appName: string; package: string; id: string }) => void calls.push(`watch ${w.appName}|${w.package}|${w.id}`) } };
+  };
+  it('makes the notes page and the watch after the helper, when both switches are on', async () => {
+    const { t } = transports();
+    const lw = lifeWatch();
+    const steps: string[] = [];
+    await makeStarterBot(shop(), { ...t, life: lw.life, watch: lw.watch }, (label, n, total) => steps.push(`${n}/${total} ${label}`), { lifeOn: true, watchOn: true });
+    expect(lw.calls).toEqual(['life Shop', 'watch Shopee Seller||']);
+    expect(steps.slice(-2).map((x) => x.replace(/^\d+\/\d+ /, ''))).toEqual(['Making its notes…', 'Setting up its watch…']);
+    expect(steps.at(-1)).toMatch(/^(\d+)\/\1 Setting up its watch/);
+  });
+  it('skips the step of a switch that is off, and does not count it', async () => {
+    const { t } = transports();
+    const lw = lifeWatch();
+    const steps: string[] = [];
+    await makeStarterBot(shop(), { ...t, life: lw.life, watch: lw.watch }, (label, n, total) => steps.push(`${n}/${total} ${label}`), { lifeOn: true, watchOn: false });
+    expect(lw.calls).toEqual(['life Shop']);
+    expect(steps.at(-1)).toMatch(/^(\d+)\/\1 Making its notes/);
+    const none = lifeWatch();
+    await makeStarterBot(shop(), { ...transports().t, life: none.life, watch: none.watch });
+    expect(none.calls).toEqual([]);
+  });
+});
+
+describe('first-run help for a starter bot', () => {
+  it('reports each setup step in order, and remembers which starter made the bot', async () => {
+    const mem = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) });
+    const steps: string[] = [];
+    const planner = STARTERS.find((s) => s.id === 'daily-planner')!;
+    const botId = await makeStarterBot(planner, transports().t, (label, n, total) => steps.push(`${n}/${total} ${label}`));
+    expect(steps[0]).toMatch(/^1\/\d /);
+    expect(steps.at(-1)).toMatch(/^(\d+)\/\1 /);
+    expect(starterOf(botId)?.id).toBe('daily-planner');
+  });
+  it('has three ideas for every starter except Blank', () => {
+    for (const s of STARTERS) expect(starterIdeas(s.id)).toHaveLength(s.id === 'blank' ? 0 : 3);
   });
 });

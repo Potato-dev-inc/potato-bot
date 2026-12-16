@@ -263,6 +263,8 @@ pub enum Desktop {
     Zorin,
     /// Linux Mint's Cinnamon desktop (Mint's own packages are not on Ubuntu's archive; Cinnamon is).
     Mint,
+    /// Panacea (quickshell on labwc). Arch, so its own distro (`pm-sbx-panacea`), always from a prebuilt image.
+    Panacea,
 }
 
 impl Desktop {
@@ -272,6 +274,15 @@ impl Desktop {
             Desktop::Light => "light",
             Desktop::Xfce | Desktop::Zorin => "xfce",
             Desktop::Mint => "mint",
+            Desktop::Panacea => "panacea",
+        }
+    }
+
+    /// The distro this desktop lives in: Panacea is Arch and has its own, the rest are recipes inside `pm-sbx-main`.
+    pub fn distro(self) -> SandboxName {
+        match self {
+            Desktop::Panacea => SandboxName::panacea(),
+            _ => SandboxName::main(),
         }
     }
 
@@ -289,6 +300,7 @@ impl Desktop {
             Desktop::Light => "fluxbox",
             Desktop::Xfce | Desktop::Zorin => "xfce4",
             Desktop::Mint => "cinnamon",
+            Desktop::Panacea => "panacea",
         }
     }
 
@@ -299,16 +311,18 @@ impl Desktop {
             Desktop::Xfce => "ubuntu",
             Desktop::Zorin => "zorin",
             Desktop::Mint => "mint",
+            Desktop::Panacea => "panacea",
         }
     }
 
-    /// The wizard's word for it: `light`, `ubuntu`, `zorin` or `mint`.
+    /// The wizard's word for it: `light`, `ubuntu`, `zorin`, `mint` or `panacea`.
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "light" => Some(Desktop::Light),
             "ubuntu" => Some(Desktop::Xfce),
             "zorin" => Some(Desktop::Zorin),
             "mint" => Some(Desktop::Mint),
+            "panacea" => Some(Desktop::Panacea),
             _ => None,
         }
     }
@@ -582,6 +596,15 @@ impl Step {
 }
 
 pub fn plan(options: &InstallOptions) -> Vec<Step> {
+    if options.desktop == Desktop::Panacea {
+        // Panacea is Arch and comes whole in its image: no Ubuntu, no recipes (they are apt). The one thing installed on the person's PC
+        // is Google Chrome (ApplyRecipes runs pm-sbx-chrome-arch.sh). A resume carries on from the guest files.
+        return if options.resume {
+            vec![Step::CheckWsl, Step::CopyGuestFiles, Step::ApplyRecipes, Step::BootCheck, Step::Finish]
+        } else {
+            image_plan(options)
+        };
+    }
     let mut steps = if options.resume {
         // The distro is there (it is the one that was cut off): nothing to check or download.
         vec![Step::CheckWsl]
@@ -660,6 +683,8 @@ pub enum InstallError {
     BadOptions(&'static str),
     GuestFilesMissing,
     Cancelled,
+    /// Panacea has no recipes to fall back on, and its image is not there (not published yet, or not for these guest files).
+    ImageMissing,
     Step { step: &'static str, reason: String },
 }
 
@@ -672,6 +697,7 @@ impl InstallError {
             InstallError::BadOptions(_) => "SANDBOX_BAD_OPTIONS",
             InstallError::GuestFilesMissing => "SANDBOX_GUEST_FILES_MISSING",
             InstallError::Cancelled => "SANDBOX_INSTALL_CANCELLED",
+            InstallError::ImageMissing => "SANDBOX_IMAGE_MISSING",
             InstallError::Step { .. } => "SANDBOX_INSTALL_FAILED",
         }
     }
@@ -686,6 +712,7 @@ impl InstallError {
             InstallError::BadOptions(why) => format!("These choices cannot be used: {why}."),
             InstallError::GuestFilesMissing => "The sandbox files that ship with the app are missing.".to_string(),
             InstallError::Cancelled => "Set up was stopped.".to_string(),
+            InstallError::ImageMissing => "The Panacea computer is not available to download yet.".to_string(),
             InstallError::Step { step, reason } => format!("Set up failed at \"{step}\": {reason}"),
         }
     }
@@ -750,6 +777,10 @@ pub fn run(
     options.validate()?;
     env.files.check()?;
     let image = if options.resume { None } else { choose_image(env, options) };
+    if image.is_none() && !options.resume && options.desktop == Desktop::Panacea {
+        // Never the Ubuntu plan: Panacea has no recipe lane, so a missing or outdated image stops here with a plain message.
+        return Err(InstallError::ImageMissing);
+    }
     let steps = if image.is_some() { image_plan(options) } else { plan(options) };
     let mut created = false;
     // The steps run through a Wsl whose calls die when `kill` turns true; a watcher turns it true as soon as the
@@ -817,7 +848,10 @@ fn choose_image(env: &InstallEnv<'_>, options: &InstallOptions) -> Option<(image
 }
 
 /// The steps for a set up that starts from the prebuilt image (no Restart and no Snapshot: the image is the reset point).
-pub fn image_plan(_options: &InstallOptions) -> Vec<Step> {
+pub fn image_plan(options: &InstallOptions) -> Vec<Step> {
+    if options.desktop == Desktop::Panacea {
+        return vec![Step::CheckWsl, Step::CheckFree, Step::DownloadImage, Step::ImportImage, Step::CopyGuestFiles, Step::ApplyRecipes, Step::BootCheck, Step::Finish];
+    }
     vec![Step::CheckWsl, Step::CheckFree, Step::DownloadImage, Step::ImportImage, Step::CopyGuestFiles, Step::ApplyRecipes, Step::BootCheck, Step::Finish]
 }
 
@@ -865,10 +899,14 @@ fn run_steps(
             match result {
                 Ok(()) => index += 1,
                 Err(InstallError::Cancelled) => return Err(InstallError::Cancelled),
-                Err(_) => {
+                Err(error) => {
                     // The image is not used: take back a half-made import, and carry on the usual way from CreateDistro.
                     if step == Step::ImportImage && matches!(env.wsl.is_installed(name), Ok(true)) {
                         let _ = env.wsl.unregister(name);
+                    }
+                    if options.desktop == Desktop::Panacea {
+                        // No usual way for Panacea: the image is the only way.
+                        return Err(error);
                     }
                     image_file = None;
                     steps.truncate(index);
@@ -1214,9 +1252,11 @@ fn apply_recipes(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(), InstallError> {
     let step = steps[index];
-    let script = format!("{GUEST_SHARE}/desktop/apply-recipe.py");
-    let args = options.recipe_args();
-    let mut argv: Vec<&str> = vec!["/usr/bin/python3", "-I", &script];
+    // Panacea has no recipes (they are apt): its one set up job is Google Chrome, which Google's own package supplies from dl.google.com.
+    let panacea = options.desktop == Desktop::Panacea;
+    let script = format!("{GUEST_SHARE}/desktop/{}", if panacea { "pm-sbx-chrome-arch.sh" } else { "apply-recipe.py" });
+    let args = if panacea { Vec::new() } else { options.recipe_args() };
+    let mut argv: Vec<&str> = if panacea { vec!["/usr/bin/bash", &script] } else { vec!["/usr/bin/python3", "-I", &script] };
     argv.extend(args.iter().map(String::as_str));
     let mut last_error: Option<String> = None;
     // The guest's lines come only when something changes, so this thread also wakes every tick to refresh the elapsed time.

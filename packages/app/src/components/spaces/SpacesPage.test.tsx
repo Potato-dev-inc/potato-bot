@@ -117,9 +117,9 @@ describe('Spaces page', () => {
     state.view = view();
     await render();
     expect(host.querySelector('h1')?.textContent).toBe('Spaces');
-    expect(text()).toContain('Chat with friends in small groups, computer to computer. No server keeps your messages.');
-    expect(button('New space')).not.toBeNull();
-    expect(button('Join a space')).not.toBeNull();
+    expect(text()).toContain('A space is a shared room for you, your friends and your bots.');
+    expect(button('Make your first space')).not.toBeNull();
+    expect(button('I have an invite')).not.toBeNull();
   });
 
   it('rail lists spaces with unread and online', async () => {
@@ -330,6 +330,37 @@ describe('Spaces page', () => {
     expect(text()).toContain("This removes its messages and files from this computer. It can't be undone.");
     await click(document.querySelectorAll('.ck-spaces-sheet button')[1]);
     expect(state.invoke).toHaveBeenCalledWith('space_forget', { space: 's1' });
+  });
+
+  it('owner deletes the space from Space info after a confirm; a member has no such button', async () => {
+    state.view = view({ spaces: [summary()] });
+    state.detail = detail({ isOwner: true, channels: general, members: [ren, sam] });
+    await render();
+    await click(button('Space info'));
+    await click(button('Delete this space'));
+    expect(text()).toContain('Delete Book club for everyone?');
+    expect(text()).toContain("Members lose access.");
+    expect(state.invoke).not.toHaveBeenCalledWith('space_destroy', expect.anything());
+    await click(button('Delete space'));
+    expect(state.invoke).toHaveBeenCalledWith('space_destroy', { space: 's1' });
+  });
+
+  it('owner of a space nobody joined deletes it with a short confirm', async () => {
+    state.view = view({ spaces: [summary()] });
+    state.detail = detail({ isOwner: true, channels: general, members: [ren] });
+    await render();
+    await click(button('Space info'));
+    await click(button('Delete this space'));
+    expect(text()).toContain('Delete Book club?');
+    expect(text()).not.toContain('Members lose access');
+  });
+
+  it('a member does not see Delete this space', async () => {
+    state.view = view({ spaces: [summary({ isOwner: false })] });
+    state.detail = detail({ isOwner: false, channels: general, members: [ren, sam] });
+    await render();
+    await click(button('Space info'));
+    expect(button('Delete this space')).toBeNull();
   });
 
   it('left banner says you left', async () => {

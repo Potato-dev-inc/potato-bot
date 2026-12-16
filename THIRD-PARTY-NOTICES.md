@@ -33,3 +33,7 @@ The app is built from npm and Rust packages. Of the Rust crates in `Cargo.lock`,
 ## Persona
 
 The "Fish" persona pack (`packages/potato-brain/persona/packs/fish/`) is the maintainer's own character. See `packages/potato-brain/NOTICE.md`.
+
+## Composer layout
+
+The helper chat message box layout (a rounded box with a bottom row: plus, model menu, send) follows the Kokonut UI "AI Input Selector" (MIT, Copyright (c) 2025 kokonutUI). No code is copied; this is credit only.

@@ -1,6 +1,7 @@
 import { lazy, StrictMode, Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
 import CockpitApp from './CockpitApp';
+import { installContextMenuGuard } from './lib/contextmenu-guard';
 import { isSettingsEntry } from './lib/settings-entry';
 import './styles/index.css';
 
@@ -18,6 +19,7 @@ function resolveRoot() {
   return CockpitApp;
 }
 
+installContextMenuGuard();
 const Root = resolveRoot();
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <StrictMode>

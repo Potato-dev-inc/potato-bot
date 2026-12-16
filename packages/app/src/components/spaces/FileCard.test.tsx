@@ -33,12 +33,27 @@ const buttons = () => [...host.querySelectorAll('button')];
 const text = () => host.textContent ?? '';
 
 describe('FileCard', () => {
+  it('says once the file is here that this computer keeps files for 90 days, and not before or after saving', () => {
+    const keep = 'This computer keeps files for 90 days, up to 200 MB per space.';
+    mount();
+    expect(text()).not.toContain(keep);
+    mount({ file: file({ have: true }) });
+    expect(text()).toContain(keep);
+    mount({ file: file({ have: true }), savedAs: 'notes.txt' });
+    expect(text()).not.toContain(keep);
+  });
+
   it('not here shows Get file', () => {
     const p = mount();
     expect(text()).toContain('notes.txt · 2.4 MB');
     const b = buttons().find((x) => x.textContent === 'Get file')!;
     act(() => b.click());
     expect(p.onGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('without onGet (a space I left) a file I do not have offers no button', () => {
+    mount({ onGet: undefined });
+    expect(buttons()).toHaveLength(0);
   });
 
   it('getting shows percent', () => {

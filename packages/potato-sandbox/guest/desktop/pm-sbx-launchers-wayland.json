@@ -1,0 +1,17 @@
+{
+  "launchers": {
+    "terminal": { "path": "/usr/bin/foot", "wm_class": "foot", "browser_profile": false },
+    "files": { "path": "/usr/bin/thunar", "wm_class": "thunar", "browser_profile": false },
+    "editor": { "path": "/usr/bin/mousepad", "wm_class": "org.xfce.mousepad", "browser_profile": false },
+    "browser": { "path": "/usr/local/bin/pm-sbx-browser", "wm_class": "google-chrome", "browser_profile": false },
+    "chrome": { "path": "/usr/local/bin/pm-sbx-browser", "wm_class": "google-chrome", "browser_profile": false },
+    "firefox": { "path": "/usr/bin/firefox", "wm_class": "firefox", "browser_profile": false },
+    "images": { "path": "/usr/bin/ristretto", "wm_class": "org.xfce.ristretto", "browser_profile": false },
+    "video": { "path": "/usr/bin/mpv", "wm_class": "mpv", "browser_profile": false },
+    "calculator": { "path": "/usr/bin/galculator", "wm_class": "galculator", "browser_profile": false },
+    "archive": { "path": "/usr/bin/file-roller", "wm_class": "org.gnome.FileRoller", "browser_profile": false },
+    "writer": { "path": "/usr/bin/lowriter", "wm_class": "libreoffice-writer", "browser_profile": false },
+    "calc": { "path": "/usr/bin/localc", "wm_class": "libreoffice-calc", "browser_profile": false },
+    "impress": { "path": "/usr/bin/loimpress", "wm_class": "libreoffice-impress", "browser_profile": false }
+  }
+}

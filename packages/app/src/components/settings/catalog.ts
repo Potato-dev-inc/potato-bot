@@ -4,10 +4,12 @@ import type { LaterItem, SectionDef } from './model';
 import { potatoRows } from './sections/PotatoSection';
 import { phoneRows } from './sections/PhoneSection';
 import { spacesRows } from './sections/SpacesRows';
+import { vaultRows } from './sections/VaultSection';
 
 export const BASE_SECTIONS: SectionDef[] = [
-  { id: 'potato', title: 'Potato Bot', blurb: 'Bots, their brains, helpers and their computer.', rows: [...potatoRows, ...spacesRows] },
+  { id: 'potato', title: 'Potato Bot', blurb: 'Helpers, their brains, agents and their computer.', rows: [...potatoRows, ...spacesRows] },
   { id: 'phone', title: 'Phone', blurb: 'Use your bots from your phone.', rows: phoneRows },
+  { id: 'vault', title: 'Vault', blurb: 'Logins, cards and details your bots can use without seeing them.', rows: vaultRows, icon: 'vault' },
 ];
 
 export const SECTIONS: SectionDef[] = BASE_SECTIONS;

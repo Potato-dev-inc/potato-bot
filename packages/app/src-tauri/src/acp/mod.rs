@@ -60,6 +60,7 @@
 #![allow(dead_code)]
 
 pub mod bridge;
+pub mod brains;
 pub mod chat;
 pub mod config;
 pub mod conn;
@@ -73,6 +74,8 @@ pub mod install_registry;
 pub mod job;
 pub mod journal;
 pub mod lane;
+pub mod model_probe;
+pub mod model_view;
 pub mod overlay;
 pub mod pin;
 pub mod record;

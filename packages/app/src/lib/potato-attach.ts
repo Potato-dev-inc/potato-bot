@@ -61,3 +61,11 @@ export async function readAttachment(file: File, current: readonly Attachment[])
     return { ok: false, reason: COMPOSER_COPY.unreadable(name) };
   }
 }
+
+/** One file of the latest Windows drop, as a File the composer can take. The app only reads files it saw dropped. */
+export async function readDroppedFile(path: string): Promise<File> {
+  const got = await invoke<{ name: string; data: string }>('potato_read_dropped', { path });
+  const raw = atob(got.data);
+  const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  return new File([bytes], got.name);
+}

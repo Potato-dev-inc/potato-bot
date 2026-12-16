@@ -10,6 +10,7 @@ import {
   LIST_MINI_WIDTH,
   listFromDrag,
   listShownWidth,
+  panelDocks,
   PANEL_DEFAULT,
   readLayout,
   writeLayout,
@@ -56,8 +57,8 @@ describe('limits', () => {
 });
 
 describe('what is remembered', () => {
-  it('starts from the defaults: list 240, panel 384 and closed', () => {
-    expect(readLayout()).toEqual({ listWidth: 240, listMini: false, panelWidth: 384, panelOpen: false });
+  it('starts from the defaults: list 280, panel 320 and closed', () => {
+    expect(readLayout()).toEqual({ listWidth: 280, listMini: false, panelWidth: 320, panelOpen: false });
   });
 
   it('writes and reads back every part', () => {
@@ -71,7 +72,7 @@ describe('what is remembered', () => {
     window.localStorage.setItem(LAYOUT_KEYS.listWidth, '9999');
     window.localStorage.setItem(LAYOUT_KEYS.panelWidth, 'wide');
     window.localStorage.setItem(LAYOUT_KEYS.panelOpen, 'maybe');
-    expect(readLayout()).toEqual({ listWidth: 480, listMini: false, panelWidth: 384, panelOpen: false });
+    expect(readLayout()).toEqual({ listWidth: 480, listMini: false, panelWidth: 320, panelOpen: false });
   });
 
   it('survives a blocked store', () => {
@@ -81,7 +82,17 @@ describe('what is remembered', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('blocked');
     });
-    expect(readLayout().listWidth).toBe(240);
+    expect(readLayout().listWidth).toBe(280);
     expect(() => writeLayout({ listWidth: 300, listMini: false, panelWidth: 400, panelOpen: true })).not.toThrow();
+  });
+});
+
+describe('a narrow window', () => {
+  it('docks the panel only when the thread keeps 360 px beside it', () => {
+    expect(panelDocks(1440, 280, 320)).toBe(true);
+    expect(panelDocks(960, 280, 320)).toBe(true);
+    expect(panelDocks(959, 280, 320)).toBe(false);
+    expect(panelDocks(680, 280, 320)).toBe(false);
+    expect(panelDocks(0, 280, 320)).toBe(true); // not measured yet
   });
 });

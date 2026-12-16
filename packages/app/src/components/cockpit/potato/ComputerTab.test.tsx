@@ -174,7 +174,7 @@ describe('a computer that is not set up', () => {
 describe('when there is no computer to show', () => {
   it('Labs off: one line that says how to turn Sandbox on, and nothing else', async () => {
     const { sandbox } = await mount({ screen: fakeScreenTransport({ enabled: false }) });
-    expect(host.textContent).toBe('Fish has no computer here. Turn on Sandbox in Settings > General > Labs.');
+    expect(host.textContent).toBe('Fish has no computer here. Turn on Sandbox in Settings > Potato Bot > Labs.');
     expect(host.querySelector('.ck-potato-maint')).toBeNull();
     expect(host.querySelector('.ck-potato-setup')).toBeNull();
     expect(host.querySelector('iframe')).toBeNull();
@@ -183,7 +183,7 @@ describe('when there is no computer to show', () => {
 
   it('no screen at all says the same line', async () => {
     await mount({ screen: undefined as unknown as FakeScreenTransport });
-    expect(host.textContent).toBe('Fish has no computer here. Turn on Sandbox in Settings > General > Labs.');
+    expect(host.textContent).toBe('Fish has no computer here. Turn on Sandbox in Settings > Potato Bot > Labs.');
   });
 
   it('a bot that talks through the agents still shows its computer to watch or take over', async () => {
@@ -194,13 +194,15 @@ describe('when there is no computer to show', () => {
 });
 
 describe('the Computer switch of the bot (Advanced > Tools)', () => {
-  it('keeps the tab and Take control, and says the computer is off with a link to Advanced', async () => {
+  it('shows one calm card (why + link to Advanced), no screen, Take control or Retry, when off', async () => {
     const onOpenTools = vi.fn();
     await mount({ computerOff: true, onOpenTools });
-    expect(host.querySelector('.ck-potato-computer')).toBeTruthy();
-    expect(buttonByText(host, 'Take control')).toBeTruthy();
-    expect(host.querySelector('.ck-potato-computer-toolsoff')!.textContent).toContain('Computer is off for this bot.');
-    await click('Turn it on in Advanced › Tools');
+    expect(host.querySelector('.ck-potato-computer')).toBeNull();
+    expect(buttonByText(host, 'Take control')).toBeFalsy();
+    expect(buttonByText(host, 'Retry')).toBeFalsy();
+    expect(host.querySelector('.ck-potato-computer-toolsoff')!.textContent).toContain('Its computer is off for this helper.');
+    expect(host.querySelector('.ck-potato-computer-toolsoff')!.textContent).toContain('opens apps, browses the web');
+    await click('Turn it on in Settings › Tools');
     expect(onOpenTools).toHaveBeenCalledTimes(1);
   });
 

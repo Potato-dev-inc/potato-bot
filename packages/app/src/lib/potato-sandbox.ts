@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isTauri } from './cockpit-api';
+import { localized, t } from './i18n';
 
 export type SandboxState = 'not_installed' | 'installing' | 'incomplete' | 'stopped' | 'starting' | 'running' | 'failed';
 export type InstallState = 'idle' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -100,7 +101,7 @@ export interface Detected {
   projects: number;
 }
 
-export type Look = 'ubuntu' | 'mint' | 'zorin' | 'light';
+export type Look = 'ubuntu' | 'mint' | 'zorin' | 'light' | 'panacea';
 export type Use = 'coding' | 'daily';
 
 /** What the setup wizard collected (`WizardAnswers` in manager.rs). */
@@ -137,6 +138,8 @@ export interface SandboxTransport {
   addOs(desktop: Look): Promise<void>;
   /** Switches the sandbox to an OS it already has installed. */
   switchOs(desktop: Look): Promise<void>;
+  /** Removes the Panacea computer alone (the Ubuntu computer stays). */
+  removeOs(desktop: Look): Promise<void>;
   cancelInstall(): Promise<void>;
   /** The page showed the end of a set up: forget it. */
   dismissInstall(): Promise<void>;
@@ -176,6 +179,7 @@ export const tauriSandboxTransport: SandboxTransport = {
   continueInstall: () => invoke<void>('potato_sandbox_continue_install'),
   addOs: (desktop) => invoke<void>('potato_sandbox_add_os', { desktop }),
   switchOs: (desktop) => invoke<void>('potato_sandbox_switch_os', { desktop }),
+  removeOs: (desktop) => invoke<void>('potato_sandbox_remove_os', { desktop }),
   cancelInstall: () => invoke<void>('potato_sandbox_cancel_install'),
   dismissInstall: () => invoke<void>('potato_sandbox_dismiss_install'),
   start: () => invoke<void>('potato_sandbox_start'),
@@ -203,7 +207,7 @@ export const tauriSandboxTransport: SandboxTransport = {
 
 // ---- copy and small helpers -------------------------------------------------------------------------
 
-export const STATE_WORD: Record<SandboxState, string> = {
+export const STATE_WORD: Record<SandboxState, string> = localized({
   not_installed: 'Not set up',
   installing: 'Setting up',
   incomplete: "Setup didn't finish",
@@ -211,23 +215,34 @@ export const STATE_WORD: Record<SandboxState, string> = {
   starting: 'Starting',
   running: 'Running',
   failed: 'Could not start',
-};
+});
 
-export const LOOK_LABEL: Record<Look, string> = {
+export const LOOK_LABEL: Record<Look, string> = localized({
   ubuntu: 'Ubuntu',
   mint: 'Linux Mint',
   zorin: 'Ubuntu with the Zorin look',
   light: 'Light desktop',
-};
+  panacea: 'Panacea',
+});
 
 /** The OS choices, in the order the wizard shows them. `id` is also the word the app's commands take; `recipe` is the desktop
  * recipe that must be absent before another OS from the same recipe can be added (Ubuntu and the Zorin look share XFCE). */
 export const OS_CHOICES: { id: Look; recipe: 'xfce' | 'mint' | 'light'; description: string }[] = [
-  { id: 'ubuntu', recipe: 'xfce', description: 'The standard Ubuntu desktop. Plain and familiar.' },
-  { id: 'mint', recipe: 'mint', description: "Linux Mint's Cinnamon desktop: a modern panel, a start menu and the Nemo file manager. Adds about 500 MB." },
-  { id: 'zorin', recipe: 'xfce', description: "Ubuntu with Zorin's light theme, icons, wallpaper and font. Adds about 400 MB." },
-  { id: 'light', recipe: 'light', description: 'A very small desktop. Uses the least memory and disk. Less to look at.' },
+  { id: 'ubuntu', recipe: 'xfce', get description() { return t('The standard Ubuntu desktop. Plain and familiar.'); } },
+  { id: 'mint', recipe: 'mint', get description() { return t("Linux Mint's Cinnamon desktop: a modern panel, a start menu and the Nemo file manager. Adds about 500 MB."); } },
+  { id: 'zorin', recipe: 'xfce', get description() { return t("Ubuntu with Zorin's light theme, icons, wallpaper and font. Adds about 400 MB."); } },
+  { id: 'light', recipe: 'light', get description() { return t('A very small desktop. Uses the least memory and disk. Less to look at.'); } },
 ];
+
+/** Panacea, a bot computer of its own (an Arch system). Not in `OS_CHOICES`: the set up wizard and "Add OS" show it only while the
+ * Labs switch `potato_panacea_enabled` is on. Picked first, it is the only computer (no Ubuntu one). */
+export const PANACEA_CHOICE: { id: Look; recipe: string; description: string } = {
+  id: 'panacea',
+  recipe: 'panacea',
+  get description() {
+    return t('Arch with the Panacea desktop: windows with close buttons, Chrome, Files and LibreOffice. About 1.1 GB to download. Labs.');
+  },
+};
 
 /** What to call an OS the app sent (a word from an older or newer build falls back to the word). */
 export function osLabel(word: string): string {
@@ -236,10 +251,10 @@ export function osLabel(word: string): string {
 
 /** The recipe an OS word needs (Zorin and Ubuntu share XFCE). */
 export function osRecipe(word: string): string | null {
-  return OS_CHOICES.find((o) => o.id === word)?.recipe ?? null;
+  return [...OS_CHOICES, PANACEA_CHOICE].find((o) => o.id === word)?.recipe ?? null;
 }
 
-export const USE_LABEL: Record<Use, string> = { coding: 'Coding', daily: 'Daily use' };
+export const USE_LABEL: Record<Use, string> = localized({ coding: 'Coding', daily: 'Daily use' });
 
 /** What is always in the sandbox, whatever is picked (spec: the maintainer's "always" list). */
 export const ALWAYS_INCLUDED = 'Chrome, a terminal, a file manager, a text editor, a PDF viewer, zip, emoji and fonts for every language, copy and paste, and screenshots.';
@@ -302,6 +317,8 @@ const list = (value: string | undefined): string[] => (value ? value.split(',').
 
 /** How much a set up will download, take on disk and last. Always shown as "about". */
 export function estimateFor(answers: WizardAnswers): Estimate {
+  // Panacea comes whole in its image (no recipes): a fixed, rough size.
+  if (answers.look === 'panacea') return { downloadGb: 1.1, diskGb: 3.5, resetPointGb: answers.resetPoint ? 2.8 : 0, minutes: [4, 10] };
   let down = BASE.down;
   let disk = BASE.disk;
   let min = BASE.min;
@@ -385,6 +402,7 @@ export function initialDraft(menu: Recipe[], detected: Detected | null): Draft {
 
 /** The draft as the answers the app takes. Choices of a use that is not picked are left out. */
 export function answersOf(draft: Draft): WizardAnswers {
+  if (draft.look === 'panacea') return { look: 'panacea', uses: [], options: {}, resetPoint: draft.resetPoint };
   const uses: Use[] = [];
   const options: Record<string, string> = {};
   if (draft.coding) {
@@ -404,14 +422,14 @@ export function answersOf(draft: Draft): WizardAnswers {
 /** `Python, Go and Rust`. */
 export function joinWords(words: string[]): string {
   if (words.length <= 1) return words.join('');
-  return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+  return t('{list} and {last}', { list: words.slice(0, -1).join(t(', ')), last: words[words.length - 1] });
 }
 
 /** `CODE: A plain sentence.` from a Tauri command, shown as the sentence only. */
 export function plainSandboxError(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const text = raw.replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, '').trim();
-  return text || fallback;
+  return t(text || fallback);
 }
 
 // ---- the fake -----------------------------------------------------------------------------------------
@@ -643,6 +661,14 @@ export function fakeSandboxTransport(seed: FakeSandboxSeed = {}): FakeSandboxTra
       log('switchOs', [desktop], () => {
         if (!view.desktops.includes(desktop)) throw new Error('SANDBOX_OS_NOT_INSTALLED: That OS is not installed in the sandbox yet.');
         view.activeDesktop = desktop;
+        emitChanged();
+      }),
+    removeOs: (desktop) =>
+      log('removeOs', [desktop], () => {
+        if (desktop !== 'panacea') throw new Error('SANDBOX_OS_UNSUPPORTED: Only the Panacea computer can be removed on its own.');
+        if (!view.desktops.includes(desktop)) throw new Error('SANDBOX_OS_NOT_INSTALLED: That OS is not installed in the sandbox.');
+        view.desktops = view.desktops.filter((d) => d !== desktop);
+        if (view.activeDesktop === desktop) view.activeDesktop = view.desktops[0] ?? null;
         emitChanged();
       }),
     cancelInstall: () =>

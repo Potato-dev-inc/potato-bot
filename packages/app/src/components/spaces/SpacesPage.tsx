@@ -5,6 +5,7 @@ import {
   spaceBlock,
   spaceChannelCreate,
   spaceDelete,
+  spaceDestroy,
   spaceForget,
   spaceLeave,
   spaceReact,
@@ -35,11 +36,13 @@ import { ConfirmSheet } from './ConfirmSheet';
 import { MemberMenu } from './MemberMenu';
 import { SpaceMenu } from './SpaceMenu';
 import { MessageMenu } from './MessageMenu';
+import { t, useLocale } from '../../lib/i18n';
 
 export const NO_ONE_ONLINE = 'No one else is online right now. New messages wait until someone is.';
 export const OWNER_CANT_LEAVE = "You own this space. Owners can't leave in this version.";
 
 export function SpacesPage() {
+  useLocale(); // a language change redraws the page
   const api = useSpaces(true);
   const view = api.view;
   const [selected, setSelected] = useState<string | null>(null);
@@ -63,6 +66,7 @@ export function SpacesPage() {
   const [botsOpen, setBotsOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [forgetting, setForgetting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const { detail } = useSpace(selected);
@@ -123,6 +127,11 @@ export function SpacesPage() {
     }
   };
   const active = detail?.state === 'active';
+  const inviteClick = () => {
+    if (!detail) return;
+    if (openInvites.length > 0) setInvitesOpen(true);
+    else void makeInvite(detail.id);
+  };
   /** Run one moderation call; a failure shows as a plain line under the page. */
   const run = async (call: Promise<unknown>) => {
     try {
@@ -138,20 +147,25 @@ export function SpacesPage() {
       {(view ? view.spaces.length === 0 : api.error !== null) && !joiningOpen ? (
         <section className="ck-spaces-empty">
           <div className="ck-spaces-empty-card">
-            <h1 className="ck-title">Spaces</h1>
-            <p className="ck-sub">Chat with friends in small groups, computer to computer. No server keeps your messages.</p>
+            <h1 className="ck-title">{t('Spaces')}</h1>
+            <p className="ck-sub">{t('A space is a shared room for you, your friends and your bots. Make one, send a friend the invite link, then chat.')}</p>
+            <ol className="ck-spaces-steps">
+              <li>{t('Make a space and give it a name.')}</li>
+              <li>{t('Send a friend the invite link and 8 words.')}</li>
+              <li>{t('Chat, share files, and add your bots.')}</li>
+            </ol>
             <div className="ck-spaces-empty-actions">
               <button type="button" className="ck-btn ck-btn--primary" onClick={onNew}>
-                New space
+                {t('Make your first space')}
               </button>
               <button type="button" className="ck-btn ck-btn--secondary" onClick={onJoinOpen}>
-                Join a space
+                {t('I have an invite')}
               </button>
             </div>
-            <p className="ck-spaces-group-foot">Messages live on members' computers. If everyone is offline, new messages wait.</p>
+            <p className="ck-spaces-group-foot">{t('No company server keeps your messages. They stay on your computers, and if everyone is offline, new messages wait.')}</p>
             {view && !view.online && (
               <p className="ck-spaces-hint ck-spaces-offline" role="status">
-                You're offline. New messages will go out when you're back online.
+                {t("You're offline. New messages will go out when you're back online.")}
               </p>
             )}
             {!view && api.error && <p className="ck-spaces-hint" role="status">{api.error}</p>}
@@ -169,47 +183,46 @@ export function SpacesPage() {
           <main className="ck-spaces-main">
             {view && !view.online && (
               <p className="ck-spaces-hint ck-spaces-offline" role="status">
-                You're offline. New messages will go out when you're back online.
+                {t("You're offline. New messages will go out when you're back online.")}
               </p>
             )}
             {!detail ? (
-              <p className="ck-sub">Pick a space on the left.</p>
+              <p className="ck-sub ck-spaces-empty">{t('Pick a space on the left.')}</p>
             ) : (
               <header className="ck-spaces-head">
                 <div className="ck-spaces-head-main">
                   <h1 className="ck-title">{detail.name}</h1>
                   {!detail.anyoneOnline && (
-                    <span className="ck-spaces-note" title={NO_ONE_ONLINE}>{NO_ONE_ONLINE}</span>
+                    <span className="ck-spaces-note" title={t(NO_ONE_ONLINE)}>{t(NO_ONE_ONLINE)}</span>
                   )}
-                  {detail.relayed && <span className="ck-spaces-note">Connected through a relay. Messages stay encrypted.</span>}
+                  {detail.relayed && <span className="ck-spaces-note">{t('Connected through a relay. Messages stay encrypted.')}</span>}
                 </div>
                 <div className="ck-spaces-head-actions">
+                  <span className="ck-spaces-faces" title={detail.members.map((m) => m.name).join(', ')}>
+                    {detail.members.slice(0, 3).map((m) => (
+                      <span key={m.member} className="ck-spaces-face" aria-hidden="true">{[...m.name][0]?.toUpperCase()}</span>
+                    ))}
+                    <span className="ck-spaces-faces-count">{detail.members.length === 1 ? t('1 person') : t('{n} people', { n: detail.members.length })}</span>
+                  </span>
                   <button type="button" className="ck-spaces-btn ck-spaces-people-toggle" aria-expanded={peopleOpen}
                     onClick={() => setPeopleOpen((o) => !o)}>
-                    People
+                    {t('People')}
                   </button>
                   {active && (
                     <button type="button" className="ck-spaces-btn" onClick={() => setBotsOpen(true)}>
-                      Bots
+                      {t('Bots')}
                     </button>
                   )}
                   <button type="button" className="ck-spaces-btn" onClick={() => setInfoOpen(true)}>
-                    Space info
+                    {t('Space info')}
                   </button>
                   {detail.isOwner && active && (
-                    <button
-                      type="button"
-                      className="ck-spaces-btn"
-                      onClick={() => {
-                        if (openInvites.length > 0) setInvitesOpen(true);
-                        else void makeInvite(detail.id);
-                      }}
-                    >
-                      Invite people
+                    <button type="button" className="ck-spaces-btn is-primary" onClick={inviteClick}>
+                      {t('Invite people')}
                     </button>
                   )}
                   {active && (
-                    <SpaceMenu canLeave={!detail.isOwner} leaveBlocked={detail.isOwner ? OWNER_CANT_LEAVE : undefined}
+                    <SpaceMenu canLeave={!detail.isOwner} leaveBlocked={detail.isOwner ? t(OWNER_CANT_LEAVE) : undefined}
                       onLeave={() => setLeaving(true)} />
                   )}
                 </div>
@@ -219,11 +232,19 @@ export function SpacesPage() {
               <div className="ck-spaces-banner" role="status">
                 <span>
                   {detail.state === 'removed'
-                    ? `You were removed from ${detail.name}. You can still read what you have here.`
-                    : `You left ${detail.name}.`}
+                    ? t('You were removed from {name}. You can still read what you have here.', { name: detail.name })
+                    : t('You left {name}.', { name: detail.name })}
                 </span>
                 <button type="button" className="ck-spaces-btn" onClick={() => setForgetting(true)}>
-                  Delete my copy
+                  {t('Delete my copy')}
+                </button>
+              </div>
+            )}
+            {detail && detail.isOwner && active && detail.members.length <= 1 && (
+              <div className="ck-spaces-banner">
+                <span>{t("It's just you here so far. Invite a friend to start chatting.")}</span>
+                <button type="button" className="ck-btn ck-btn--primary ck-btn--sm" onClick={inviteClick}>
+                  {t('Invite a friend')}
                 </button>
               </div>
             )}
@@ -314,23 +335,22 @@ export function SpacesPage() {
       {infoOpen && detail && (
         <Sheet labelledBy="ck-space-info-title" role="dialog" onClose={() => setInfoOpen(false)} className="ck-spaces-sheet">
           <h2 id="ck-space-info-title" className="ck-spaces-sheet-title">
-            Space info
+            {t('Space info')}
           </h2>
           <div className="ck-spaces-sheet-scroll">
           <div className="ck-spaces-group">
             <div className="ck-spaces-card">
               <p className="ck-spaces-sheet-body">{detail.name}</p>
               <p className="ck-spaces-sheet-body">
-                {detail.members.length} {detail.members.length === 1 ? 'person' : 'people'}
+                {detail.members.length === 1 ? t('1 person') : t('{n} people', { n: detail.members.length })}
               </p>
             </div>
             <p className="ck-spaces-group-foot">
-              Messages live on members' computers. If everyone is offline, new messages wait. This computer keeps the last 90
-              days, up to 200 MB per space.
+              {t("Messages live on members' computers. If everyone is offline, new messages wait. This computer keeps the last 90 days, up to 200 MB per space.")}
             </p>
             {(detail.leavePending || detail.state === 'left') && (
               <p className="ck-spaces-group-foot">
-                Until the owner's computer is online, people who left can still read new messages.
+                {t("Until the owner's computer is online, people who left can still read new messages.")}
               </p>
             )}
           </div>
@@ -349,24 +369,29 @@ export function SpacesPage() {
                 );
               }}
             />{' '}
-            Show when I'm online
+            {t("Show when I'm online")}
           </label>
           </div>
-          <p className="ck-spaces-group-foot">This applies to all spaces on this computer. When it is off, others see you as offline.</p>
+          <p className="ck-spaces-group-foot">{t('This applies to all spaces on this computer. When it is off, others see you as offline.')}</p>
           </div>
           </div>
           <div className="ck-sheet-actions">
+            {detail.isOwner && active && (
+              <button type="button" className="ck-btn ck-btn--secondary is-danger" onClick={() => { setInfoOpen(false); setDeleting(true); }}>
+                {t('Delete this space')}
+              </button>
+            )}
             <button type="button" className="ck-btn ck-btn--primary" onClick={() => setInfoOpen(false)}>
-              Close
+              {t('Close')}
             </button>
           </div>
         </Sheet>
       )}
       {leaving && detail && (
         <ConfirmSheet
-          title={`Leave ${detail.name}?`}
-          body="You will stop getting new messages. Your copy stays on this computer until you delete it."
-          confirmLabel="Leave"
+          title={t('Leave {name}?', { name: detail.name })}
+          body={t('You will stop getting new messages. Your copy stays on this computer until you delete it.')}
+          confirmLabel={t('Leave')}
           onClose={() => setLeaving(false)}
           onConfirm={() => {
             setLeaving(false);
@@ -374,11 +399,26 @@ export function SpacesPage() {
           }}
         />
       )}
+      {deleting && detail && (
+        <ConfirmSheet
+          title={detail.members.length > 1 ? t('Delete {name} for everyone?', { name: detail.name }) : t('Delete {name}?', { name: detail.name })}
+          body={detail.members.length > 1
+            ? t("Members lose access. People who are offline now will just lose contact with it. This can't be undone.")
+            : t("This removes it from this computer. It can't be undone.")}
+          confirmLabel={t('Delete space')}
+          onClose={() => setDeleting(false)}
+          onConfirm={() => {
+            setDeleting(false);
+            setSelected(null);
+            void run(spaceDestroy(detail.id));
+          }}
+        />
+      )}
       {forgetting && detail && (
         <ConfirmSheet
-          title={`Delete your copy of ${detail.name}?`}
-          body="This removes its messages and files from this computer. It can't be undone."
-          confirmLabel="Delete my copy"
+          title={t('Delete your copy of {name}?', { name: detail.name })}
+          body={t("This removes its messages and files from this computer. It can't be undone.")}
+          confirmLabel={t('Delete my copy')}
           onClose={() => setForgetting(false)}
           onConfirm={() => {
             setForgetting(false);

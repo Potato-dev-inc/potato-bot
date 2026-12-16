@@ -2,8 +2,8 @@
    - Caches the app shell only (network first, so updates land fast).
    - NEVER touches /api/*: those requests go straight to the network, never cached.
    - Handles web push and notification clicks. */
-const CACHE = 'potato-phone-shell-v2';
-const SHELL = ['./', 'index.html', 'app.js', 'net.js', 'i18n.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'apple-touch-icon.png'];
+const CACHE = 'potato-phone-shell-v39';
+const SHELL = ['./', 'index.html', 'app.js', 'net.js', 'i18n.js', 'md.js', 'life.js', 'workflows.js', 'today.js', 'wakecard.js', 'wakecard.css', 'theme.js', 'characters.js', 'themes.css', 'themes-light.css', 'style.css', 'paper.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -44,29 +44,34 @@ self.addEventListener('push', (event) => {
   try { data = event.data ? event.data.json() : {}; } catch (e) { data = {}; }
   const title = typeof data.title === 'string' && data.title ? data.title : 'Potato Bot';
   const body = typeof data.body === 'string' ? data.body : '';
+  // The PC sends `companion_id` (a bot) or `room_id` (a group chat); older builds said `botId`.
+  const str = (v) => (typeof v === 'string' && v ? v : null);
+  const roomId = str(data.room_id) || str(data.roomId);
+  const botId = str(data.companion_id) || str(data.botId);
   const options = {
     body,
     icon: 'icon-192.png',
     badge: 'icon-192.png',
-    tag: typeof data.tag === 'string' ? data.tag : (data.botId ? 'bot-' + data.botId : 'potato'),
-    data: { botId: data.botId || null }
+    tag: typeof data.tag === 'string' ? data.tag : (botId ? 'bot-' + botId : 'potato'),
+    data: { botId, roomId }
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const botId = event.notification.data && event.notification.data.botId;
-  const target = botId ? './#/bot/' + encodeURIComponent(botId) : './';
+  const d = event.notification.data || {};
+  // A room wins over a bot: the tap opens the chat the message came from.
+  const hash = d.roomId ? '#/room/' + encodeURIComponent(d.roomId) : d.botId ? '#/bot/' + encodeURIComponent(d.botId) : '';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       for (const c of list) {
         if ('focus' in c) {
-          if (botId && 'navigate' in c) { try { c.navigate(target); } catch (e) { /* ignore */ } }
+          if (hash) { try { c.postMessage({ type: 'potato-open', hash }); } catch (e) { /* ignore */ } }
           return c.focus();
         }
       }
-      return self.clients.openWindow ? self.clients.openWindow(target) : undefined;
+      return self.clients.openWindow ? self.clients.openWindow('./' + hash) : undefined;
     })
   );
 });

@@ -110,7 +110,7 @@ describe('Settings > Potato Bot > Usage', () => {
 
   it('says what the costs are: estimates from our prices', async () => {
     const root = await mountUsage(fakeUsageTransport(report()));
-    expect(hasText(root, 'Costs are estimates from the prices Puppet Master knows.')).toBe(true);
+    expect(hasText(root, 'Costs are estimates from the prices Potato Bot knows.')).toBe(true);
   });
 
   it('with no bot and no use, says so and shows no bars for bots', async () => {

@@ -87,6 +87,7 @@ impl Service {
                 let name = self.name_of(&ctx.bot);
                 match tool {
                     "job_start" => {
+                        self.mark_wake_job(ctx); // wake-core
                         // The turn that is running now is the job's first.
                         if let Some(rt) = self.inner.lock().bots.get_mut(&ctx.bot) {
                             if rt.job_turn.is_none() {
@@ -157,7 +158,7 @@ impl Service {
             }
             Plan::Stop(job, why) => {
                 self.release_claim(bot);
-                self.job_stopped_note(bot, why, job.steps_total);
+                self.job_stopped_note(bot, why, &job);
                 false
             }
             Plan::Ask => {
@@ -343,8 +344,8 @@ impl Service {
 
     // ---- stopping --------------------------------------------------------------------------------------------------
 
-    pub(super) fn job_stopped_note(&self, bot: &str, why: &str, steps: u64) {
-        self.note(bot, &jobs::stop_note(&self.name_of(bot), why, steps));
+    pub(super) fn job_stopped_note(&self, bot: &str, why: &str, job: &Job) {
+        self.note(bot, &jobs::stop_note(&self.name_of(bot), why, job));
         self.host.changed(bot);
     }
 
@@ -352,7 +353,7 @@ impl Service {
     fn end_job(&self, bot: &str, why: &'static str, now: i64) {
         self.release_claim(bot);
         if let Some(job) = jobs::stop(&self.root, bot, why, now) {
-            self.job_stopped_note(bot, why, job.steps_total);
+            self.job_stopped_note(bot, why, &job);
         }
     }
 
@@ -367,7 +368,7 @@ impl Service {
             rt.job_after = None;
         }
         if let Some(job) = stopped {
-            self.job_stopped_note(bot, why, job.steps_total);
+            self.job_stopped_note(bot, why, &job);
         }
     }
 
@@ -409,7 +410,7 @@ impl Service {
                     self.host.changed(&b.id);
                     if let crate::potato::cards::JobEffect::Stopped(job) = effect {
                         let why = job.stop_reason.clone().unwrap_or_else(|| reason::STOPPED_BY_YOU.to_string());
-                        self.job_stopped_note(&b.id, &why, job.steps_total);
+                        self.job_stopped_note(&b.id, &why, &job);
                     }
                 }
                 self.job_resume(&b.id, now)
@@ -429,7 +430,7 @@ impl Service {
                 continue;
             }
             let Some(card) = cards::open_cards(&self.root, &bot.id).into_iter().find(|c| Some(&c.id) == job.waiting.as_ref() && c.keep_going.as_deref() == Some(reason::ACTION_LIMIT)) else { continue };
-            if let Err(e) = self.answer_card(&bot.id, &card.id, "0") {
+            if let Err(e) = self.answer_card_from(&bot.id, &card.id, "0", "job") {
                 tracing::debug!(bot = %bot.id, error = %e.message, "could not let a paused job go on");
             }
         }

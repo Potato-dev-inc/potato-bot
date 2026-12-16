@@ -38,7 +38,7 @@
 }
 
 .cockpit .ck-potato-starters-intro {
-  margin: 4px 0 12px;
+  margin: 4px 0 16px;
 }
 
 .cockpit .ck-potato-starters-error {
@@ -121,3 +121,111 @@
 .cockpit .ck-potato-move-preview { margin-top: 12px; display: grid; gap: 8px; }
 .cockpit .ck-potato-move-text { max-height: 140px; overflow: auto; white-space: pre-wrap; font: inherit; font-size: 12px; padding: 8px; border: 1px solid var(--sep); border-radius: 8px; margin: 0; }
 .cockpit .ck-potato-move-list { margin: 0; padding-left: 18px; }
+
+/* Sheets open with a short fade and rise (no motion for people who asked for none). */
+@keyframes ck-potato-sheet-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ck-potato-sheet-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+.cockpit .ck-potato-starters-overlay {
+  animation: ck-potato-sheet-fade 140ms var(--ease);
+}
+.cockpit .ck-potato-starters {
+  animation: ck-potato-sheet-rise 180ms var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cockpit .ck-potato-starters-overlay,
+  .cockpit .ck-potato-starters {
+    animation: none;
+  }
+}
+
+/* New group / Change bots: a fixed head and foot, and the name and the bot list scroll between them, so Make group
+   is always on screen (small windows, 125% / 150% zoom). */
+.cockpit .ck-potato-newgroup-sheet {
+  width: min(480px, 100%);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.cockpit .ck-potato-newgroup-sheet .ck-potato-starters-head {
+  flex: none;
+  padding: 20px 20px 12px;
+}
+.cockpit .ck-potato-newgroup-sheet > .ck-potato-starters-intro {
+  padding: 0 20px 16px;
+  margin: 0;
+}
+.cockpit .ck-potato-newgroup {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 20px 16px;
+}
+.cockpit .ck-potato-newgroup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+.cockpit .ck-potato-newgroup-bots {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.cockpit .ck-potato-newgroup-bots legend {
+  padding: 0;
+  margin-bottom: 2px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+.cockpit .ck-potato-newgroup-bots .ck-sub {
+  margin: 0 0 8px;
+}
+.cockpit .ck-potato-newgroup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cockpit .ck-potato-newgroup-bot {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.cockpit .ck-potato-newgroup-bot .ck-row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cockpit .ck-potato-newgroup-note {
+  flex: 1;
+  min-width: 0;
+  margin: 0 auto 0 0;
+  font-size: 13px;
+}
+.cockpit .ck-potato-newgroup-sheet .ck-potato-starters-foot {
+  flex: none;
+  margin: 0;
+  padding: 12px 20px 16px;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--sep);
+}

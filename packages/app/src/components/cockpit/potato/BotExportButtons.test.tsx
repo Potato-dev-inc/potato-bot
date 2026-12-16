@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeCompanionTransport } from '../../../lib/companion';
 import { fakePotatoTransport } from '../../../lib/potato';
 import { fakePortableTransport } from '../../../lib/potato-portable';
+import { fakeTemplatesTransport } from '../../../lib/potato-templates';
 import { BotExportButtons } from './BotExportButtons';
 import { buttonByText } from './test-helpers';
 
@@ -76,5 +77,30 @@ describe('BotExportButtons', () => {
     await act(async () => root.render(<BotExportButtons bot={{ id: 'nimbus', name: 'Nimbus' }} portable={portable} />));
     await click(buttonByText(host, 'Export bot'));
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Could not save the file');
+  });
+
+  it('Share as a template: Save stays off until every private-looking line is dealt with, then the file is packed with those keys', async () => {
+    const { transport, calls } = fakeTemplatesTransport({
+      draft: { id: 'shop-helper', files: { 'helper.md': 'Call 0912345678 Hello' }, suspects: [{ path: 'helper.md', line: 1, text: 'Call 0912345678', why: 'a long number or phone number', key: 'k1' }], problems: [], counts: { notebooks: 1, workflows: 2, samples: 3 } },
+    });
+    vi.mocked(save).mockResolvedValue('C:\Users\me\shop-helper.potato-template.txt');
+    await act(async () => root.render(<BotExportButtons bot={{ id: 'nimbus', name: 'Nimbus' }} portable={fakePortableTransport()} templates={transport} />));
+    await click(buttonByText(host, 'Share as a template'));
+    const name = host.querySelector<HTMLInputElement>('input[aria-label="Seller name"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Fake Seller');
+    await act(async () => name.dispatchEvent(new Event('input', { bubbles: true })));
+    await click(buttonByText(host, 'Make the review copy'));
+    expect(host.querySelector('[data-testid="what-goes-in"]')?.textContent).toContain('2 workflows, 1 notebooks, 3 sample files');
+    expect(host.textContent).toContain('Call 0912345678');
+    expect(buttonByText(host, 'Save file')!.disabled).toBe(true);
+    await click(buttonByText(host, 'This is fine'));
+    // Every file is shown in full and has to be marked as read before Save.
+    expect(host.querySelector('[data-file="helper.md"] pre')?.textContent).toContain('Call 0912345678 Hello');
+    expect(buttonByText(host, 'Save file')!.disabled).toBe(true);
+    await click(host.querySelector('[data-file="helper.md"] input[type="checkbox"]'));
+    expect(buttonByText(host, 'Save file')!.disabled).toBe(false);
+    await click(buttonByText(host, 'Save file'));
+    expect(calls.find((c) => c.startsWith('exportPack'))).toBe('exportPack shop-helper k1 read=1  C:\Users\me\shop-helper.potato-template.txt');
+    expect(host.textContent).toContain('Saved to C:\Users\me\shop-helper.potato-template.txt');
   });
 });

@@ -145,6 +145,37 @@ pub struct RoomLine {
     /// A hand-off card: this line is a task one bot gave another (`hand_off`). `text` is `@Name task`, for the bots that read the room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Handoff>,
+    /// A question about a phone notification (`watch`): the line of its card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<RoomCard>,
+    /// This line comes from a phone notification: the work it started, or an answer to that work. Who works on it has read
+    /// text from outside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomCard {
+    pub id: String,
+    /// Filled when the lines are read (`cards::room_view`); never in the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<store::DecisionCard>,
+}
+
+/// What `in_reply_to` holds in a line the app sent for the owner because of a notification.
+pub const ORDER_MARK: &str = "wake";
+
+impl RoomLine {
+    /// The owner's orders as the app sent them to a bot: part of the talk, but drawn nowhere (a note beside it says what happens).
+    pub fn is_order(&self) -> bool {
+        self.in_reply_to.as_deref() == Some(ORDER_MARK)
+    }
+
+    /// A line of the app: never passed on and never shown to a brain.
+    pub fn note(from: RoomFrom, text: &str, at: i64) -> RoomLine {
+        RoomLine { id: new_id('l'), from, text: text.to_string(), at, hop: super::fanout::NOTE_HOP, in_reply_to: None, file: None, handoff: None, card: None, outside: false }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +270,25 @@ pub fn apply_settings(room: &mut Room, instructions: &str, folder: &str, mode: &
     Ok(())
 }
 
+/// The settings screen's whole Save in one step: optionally a new name and a new member list (checked against `known_bots`),
+/// then the settings. `room` is changed only when every part is valid, so a bad name never leaves the bots changed.
+pub fn apply_edit(room: &mut Room, name: Option<&str>, bot_ids: Option<&[String]>, known_bots: &[String], instructions: &str, folder: &str, mode: &str, off_bots: &[String]) -> Result<(), RoomError> {
+    let mut next = room.clone();
+    if let Some(ids) = bot_ids {
+        let (_, ids) = validate(&next.name, ids, known_bots)?;
+        set_members(&mut next, ids);
+    }
+    if let Some(name) = name {
+        // Only the name changes here: a member bot that was deleted must not block a rename.
+        let mut known = known_bots.to_vec();
+        known.extend(next.bot_ids.iter().cloned());
+        next.name = validate(name, &next.bot_ids, &known)?.0;
+    }
+    apply_settings(&mut next, instructions, folder, mode, off_bots)?;
+    *room = next;
+    Ok(())
+}
+
 /// The bots of a group after a member was added or removed: the new list, and a bot that left is no longer switched off.
 pub fn set_members(room: &mut Room, bot_ids: Vec<String>) {
     room.off_bots.retain(|b| bot_ids.contains(b));
@@ -285,6 +335,23 @@ pub fn load_rooms(root: &Path) -> Result<Vec<Room>, RoomError> {
         return Err(RoomError::Io(format!("index version {}", file.v)));
     }
     Ok(file.rooms)
+}
+
+/// Held across a load-change-save of the index by code outside this file (the group commands).
+pub fn rooms_lock() -> impl Drop {
+    store::files_lock()
+}
+
+/// Load, change and save the index under one lock, so two writers (a bot's reply, a member change) cannot lose each other's change.
+/// `f` returns whether to save; a damaged index is still never overwritten.
+pub fn update_rooms<T>(root: &Path, f: impl FnOnce(&mut Vec<Room>) -> Result<(T, bool), RoomError>) -> Result<T, RoomError> {
+    let _files = store::files_lock();
+    let mut rooms = load_rooms(root)?;
+    let (out, save) = f(&mut rooms)?;
+    if save {
+        save_rooms(root, &rooms)?;
+    }
+    Ok(out)
 }
 
 pub fn save_rooms(root: &Path, rooms: &[Room]) -> Result<(), RoomError> {
@@ -343,24 +410,6 @@ pub fn trim_lines(root: &Path, room_id: &str) -> Result<(), RoomError> {
     let mut kept = lines[lines.len() - MAX_LINES_KEPT..].join("\n");
     kept.push('\n');
     secure_file::write_private(&path, &kept).map_err(RoomError::Io)
-}
-
-/// Removes the room from the index and deletes its lines. A room that is not in the index is `NotFound`.
-pub fn delete_room(root: &Path, room_id: &str) -> Result<(), RoomError> {
-    let path = lines_path(root, room_id).ok_or(RoomError::BadId)?;
-    let mut rooms = load_rooms(root)?;
-    let before = rooms.len();
-    rooms.retain(|r| r.id != room_id);
-    if rooms.len() == before {
-        return Err(RoomError::NotFound);
-    }
-    save_rooms(root, &rooms)?;
-    let _files = store::files_lock();
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(RoomError::Io(e.to_string())),
-    }
 }
 
 /// Every kept line of a group (at most 5000), oldest first. For the chat search, which reads whole threads; the chat

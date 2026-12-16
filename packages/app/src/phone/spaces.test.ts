@@ -44,12 +44,10 @@ const sendBtn = (m: any) => q(m, '.composer .send') as HTMLButtonElement;
 describe('Bots / Spaces tabs', () => {
   it('show only when /api/me says spaces: true', async () => {
     const off = await mountList({ server: withSpaces(false) });
-    expect(off.root.querySelector('.tabbar')).toBeNull();
+    expect(off.root.querySelector('[data-tab="spaces"]')).toBeNull();
     expect(off.server.callsTo('/api/spaces').length).toBe(0);
     const on = await mountList({ server: withSpaces(true) });
-    await waitFor(() => !!on.root.querySelector('.tabbar'));
-    expect(qa(on, '.tab').map((x) => x.getAttribute('data-tab'))).toEqual(['bots', 'spaces']);
-    expect(q(on, '[data-tab="bots"]').getAttribute('aria-selected')).toBe('true');
+    await waitFor(() => !!on.root.querySelector('.float-bar [data-tab="spaces"]'));
   });
   it('show the unread total on the Spaces tab once the list is known', async () => {
     const m = await mountList({ server: withSpaces() });
@@ -61,7 +59,7 @@ describe('Bots / Spaces tabs', () => {
     s.spacesOff = true;
     const m = await mountList({ server: s });
     await sleep(30);
-    expect(m.root.querySelector('.tabbar')).toBeNull();
+    expect(m.root.querySelector('[data-tab="spaces"]')).toBeNull();
     expect(q(m, '.row')).not.toBeNull();
   });
   it('a #/spaces link falls back to the bot list when spaces is off', async () => {
@@ -73,12 +71,13 @@ describe('Bots / Spaces tabs', () => {
 describe('Spaces list and channels', () => {
   it('lists the spaces, then the channels, then opens the channel chat', async () => {
     const m = await mountList({ server: withSpaces() });
-    await waitFor(() => !!m.root.querySelector('.tabbar'));
+    await waitFor(() => !!m.root.querySelector('[data-tab="spaces"]'));
     q(m, '[data-tab="spaces"]').click();
     await waitFor(() => qa(m, '[data-space]').length === 2);
     expect(q(m, '[data-space="s1"] .row-name').textContent).toBe('Family');
     expect(q(m, '[data-space="s1"] .count').textContent).toBe('3');
-    expect(q(m, '[data-tab="spaces"]').getAttribute('aria-selected')).toBe('true');
+    expect(m.root.querySelector('.tabbar')).toBeNull(); // no bottom bar: the header has Back like the other screens
+    expect(q(m, '.screen.spaces .bar-title h1').textContent).toBe('Spaces');
     q(m, '[data-space="s1"]').click();
     await waitFor(() => qa(m, '[data-channel]').length === 2);
     expect(q(m, '[data-channel="c1"] .row-name').textContent).toBe('general');
@@ -124,7 +123,8 @@ describe('Channel messages', () => {
     expect(qa(m, '.who-name').map((x) => x.textContent)).toEqual(['Ann', 'Helper']);
     expect(qa(m, '.botmark').length).toBe(1);
     expect(q(m, '.botmark').textContent).toBe('bot');
-    expect(hasText(m.root, 'File: plan.pdf (2 KB)')).toBe(true);
+    expect(q(m, '.filecard .fc-name').textContent).toBe('plan.pdf');
+    expect(q(m, '.filecard .fc-sub').textContent).toBe('2 KB');
   });
   it("shows a bot's line as theirs with the bot's name, even when the PC calls it mine", async () => {
     const s = withSpaces();
@@ -283,7 +283,7 @@ describe('Channel sending', () => {
     type(m, 'x');
     sendBtn(m).click();
     await waitFor(() => !!m.root.querySelector('[data-bot="b1"]'));
-    expect(m.root.querySelector('.tabbar')).toBeNull();
+    expect(m.root.querySelector('[data-tab="spaces"]')).toBeNull();
   });
 });
 
@@ -318,9 +318,12 @@ describe('Spaces in Traditional Chinese', () => {
   it('uses zh strings for the tabs and the read-only line', async () => {
     const s = withSpaces();
     const m = await mountList({ server: s, lang: 'zh-TW' });
-    await waitFor(() => !!m.root.querySelector('.tabbar'));
-    expect(qa(m, '.tab-label').map((x) => x.textContent)).toEqual(['機器人', '空間']);
+    await waitFor(() => !!m.root.querySelector('[data-tab="spaces"]'));
+    expect(q(m, '[data-tab="spaces"] .tab-label').textContent).toBe('空間');
+    expect(q(m, '.search-input').getAttribute('placeholder')).toBe('搜尋');
     q(m, '[data-tab="spaces"]').click();
+    await waitFor(() => !!m.root.querySelector('.screen.spaces'));
+    expect(q(m, '.screen.spaces .bar-title h1').textContent).toBe('空間');
     await waitFor(() => !!m.root.querySelector('[data-space="s1"]'));
     q(m, '[data-space="s1"]').click();
     await waitFor(() => !!m.root.querySelector('[data-channel="c2"]'));

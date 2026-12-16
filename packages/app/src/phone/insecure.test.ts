@@ -63,7 +63,7 @@ describe('plain http (no crypto.subtle, not a secure context)', () => {
     const m = run(pairedStore());
     await waitFor(() => !!m.root.querySelector('.row'));
     (m.root.querySelector('[data-act="settings"]') as HTMLElement).click();
-    await waitFor(() => hasText(m.root, 'Notifications need a secure address (https). Use the Reach from outside link or your own https address.'));
+    await waitFor(() => hasText(m.root, 'Notifications need a secure address (https). Use the away-from-home link or your own https address.'));
     expect((m.root.querySelector('.switch') as HTMLButtonElement).disabled).toBe(true);
   });
 });

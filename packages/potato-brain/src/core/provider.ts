@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { USER_AGENT } from "../version.ts";
 import type { ChatRequest, ChatResult, Msg, Provider, Usage } from "../types.ts";
 import { estimateTokens } from "./budget.ts";
+import { AnthropicProvider } from "./anthropic.ts";
+import { ClaudePlanProvider } from "./claude-plan.ts";
 import { OpenAICompatProvider } from "./openai.ts";
 import { readAuthKey } from "./opencode-auth.ts";
 
 export { OpenAICompatProvider } from "./openai.ts";
+export { AnthropicProvider } from "./anthropic.ts";
+export { ClaudePlanProvider } from "./claude-plan.ts";
 
 function countPrompt(messages: Msg[]): number {
   return messages.reduce((n, m) => n + estimateTokens(m.content), 0);
@@ -86,6 +91,22 @@ function effortFor(): string {
   return raw === "" ? "" : raw;
 }
 
+/**
+ * The backup model: another model on the same provider and key, so nothing has to be set up. FISHD_FALLBACK_MODEL
+ * picks another one ("off" turns it off). Never one for a custom endpoint: only the person knows its other models.
+ */
+function fallbackFor(main: string, defaults: { main: string; other: string }): string {
+  const set = (process.env.FISHD_FALLBACK_MODEL ?? "").trim();
+  if (set.toLowerCase() === "off") return "";
+  if (set !== "") return set;
+  return main === defaults.other ? defaults.main : defaults.other;
+}
+
+function stallMs(): number | undefined {
+  const ms = Number((process.env.FISHD_STALL_MS ?? "").trim());
+  return Number.isFinite(ms) && ms >= 100 ? ms : undefined;
+}
+
 export function makeProvider(): Provider {
   const choice = (process.env.FISHD_PROVIDER ?? "").trim().toLowerCase();
   // The offline stub touches nothing: no key, no login file, no network.
@@ -99,7 +120,21 @@ export function makeProvider(): Provider {
     if (key === "" || baseUrl === "" || model === "") {
       throw new Error("the custom provider needs a key, a base URL and a model");
     }
-    return new OpenAICompatProvider({ name: "custom", apiKey: key, baseUrl, model });
+    return new OpenAICompatProvider({ name: "custom", apiKey: key, baseUrl, model, stallMs: stallMs() });
+  }
+
+  // Claude through the person's own Anthropic API key.
+  if (choice === "anthropic") {
+    const key = (process.env.ANTHROPIC_API_KEY ?? "").trim();
+    if (key === "") throw new Error("the Anthropic provider needs ANTHROPIC_API_KEY");
+    const explicit = (process.env.FISHD_MODEL ?? "").trim();
+    const baseUrl = (process.env.FISHD_ANTHROPIC_BASE_URL ?? "").trim();
+    return new AnthropicProvider({ apiKey: key, model: explicit === "" || explicit === "deepseek-chat" ? "claude-sonnet-5-5" : explicit, ...(baseUrl === "" ? {} : { baseUrl }), stallMs: stallMs() });
+  }
+
+  // Claude through the person's own Claude plan: their own `claude` program, signed in by them.
+  if (choice === "anthropic-plan") {
+    return new ClaudePlanProvider({ model: (process.env.FISHD_MODEL ?? "").trim() || "sonnet", command: process.env.POTATO_PLAN_BIN ?? "" });
   }
 
   // An empty value in .env is "not set", not a key.
@@ -117,25 +152,31 @@ export function makeProvider(): Provider {
     if (!goKey) {
       throw new Error("FISHD_PROVIDER=opencode but no key was found (OPENCODE_API_KEY or the saved login file)");
     }
+    const model = modelFor("deepseek-v4.1-flash");
     return new OpenAICompatProvider({
       name: "opencode-go",
       apiKey: goKey,
       baseUrl: process.env.OPENCODE_BASE_URL ?? GO_BASE,
-      model: modelFor("deepseek-v4.1-flash"),
+      model,
+      fallbackModel: fallbackFor(model, { main: "deepseek-v4.1-flash", other: "glm-5.3-flash" }),
+      stallMs: stallMs(),
       headers: {
         "x-opencode-session": randomUUID(),
-        "User-Agent": "fishd/0.1",
+        "User-Agent": USER_AGENT,
       },
     });
   }
 
   if (mode === "deepseek") {
     const explicit = (process.env.FISHD_MODEL ?? "").trim();
+    const model = explicit === "" || explicit === "deepseek-chat" ? "deepseek-flash" : explicit;
     return new OpenAICompatProvider({
       name: "deepseek",
       apiKey: deepseekKey,
-      baseUrl: "https://api.deepseek.com",
-      model: explicit === "" || explicit === "deepseek-chat" ? "deepseek-flash" : explicit,
+      baseUrl: process.env.FISHD_DEEPSEEK_BASE_URL?.trim() || "https://api.deepseek.com",
+      model,
+      fallbackModel: fallbackFor(model, { main: "deepseek-flash", other: "deepseek-v4-pro" }),
+      stallMs: stallMs(),
       thinking: thinkingFor(),
       reasoningEffort: effortFor(),
     });

@@ -37,3 +37,20 @@ fn only_the_newest_costs_are_kept() {
     assert!(!costs.contains_key("m-0"));
     assert!(costs.contains_key(&format!("m-{}", KEEP + 2)));
 }
+
+#[test]
+fn an_old_file_without_the_timing_fields_still_loads_and_a_new_record_keeps_the_model() {
+    let root = temp("timing");
+    std::fs::write(path(&root), r#"{"entries":[{"id":"m-old","nano":7}]}"#).unwrap();
+    assert_eq!(load(&root).get("m-old"), Some(&7));
+    let detail = Detail {
+        model: "glm-5.3-flash".into(),
+        timing: super::protocol::ReplyTiming { first_token_ms: Some(900), total_ms: Some(4000), temperature: Some(1.0), backup_model: Some("glm-5.3-flash".into()) },
+    };
+    record_with(&root, "m-new", 9, &detail).unwrap();
+    assert_eq!(load(&root).len(), 2);
+    assert_eq!(load_backup(&root).get("m-new").map(String::as_str), Some("glm-5.3-flash"));
+    assert!(load_backup(&root).get("m-old").is_none());
+    assert_eq!(load_models(&root).get("m-new").map(String::as_str), Some("glm-5.3-flash"));
+    assert!(load_models(&root).get("m-old").is_none());
+}

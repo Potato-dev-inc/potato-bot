@@ -20,9 +20,12 @@
   font-weight: 600;
   color: var(--label);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
+.cockpit .ck-potato-job-step,
 .cockpit .ck-potato-job-facts {
   margin: 2px 0 0;
   font-size: 12px;
@@ -97,4 +100,51 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* "New look" (Labs): a slim card, no outline. */
+.cockpit .ck-potato-duet .ck-potato-job,
+.cockpit .ck-potato-duet .ck-potato-jobfiles {
+  border: 0;
+  border-radius: 18px;
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+}
+.cockpit .ck-potato-duet .ck-potato-job {
+  padding: 10px 10px 10px 16px;
+}
+.cockpit .ck-potato-duet .ck-potato-jobfiles-body {
+  border-top: 1px solid var(--sep);
+}
+
+/* The thin progress line shows only in the new look. The count of steps is not known ahead, so it is a quiet moving sliver. */
+.cockpit .ck-potato-job-bar {
+  display: none;
+}
+.cockpit .ck-potato-duet .ck-potato-job-bar {
+  display: block;
+  height: 3px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--fill);
+}
+.cockpit .ck-potato-duet .ck-potato-job-bar i {
+  display: block;
+  width: 30%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--label-3);
+  animation: ck-potato-job-slide 1.800s var(--ease) infinite alternate;
+}
+.cockpit .ck-potato-duet .ck-potato-job-bar[data-state='waiting'] i {
+  animation: none;
+  width: 100%;
+}
+@keyframes ck-potato-job-slide {
+  from { transform: translateX(0); }
+  to { transform: translateX(233%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cockpit .ck-potato-duet .ck-potato-job-bar i { animation: none; }
 }

@@ -1,0 +1,332 @@
+/* Colour themes. A theme is a palette on the SAME black base: backgrounds, surfaces, text and borders are never set here (themes.css.test.ts
+   fails if they are). A theme sets: the accent, six bot colours, status colours, panel tab colours, routine result colours and code colours.
+   Default sets the same tokens (grey bots, today's accent) and has no data-palette, so none of the rules below run for it.
+   Solid colours only: no gradients, no glass. Every colour is at least 4.5:1 on the dark surfaces it sits on (the test checks it). */
+
+/* Default (and the base Light falls back to for tokens it does not use) */
+:root {
+  --accent: #f29a3c;
+  --accent-hover: #f7ad5c;
+  --accent-press: #d9852b;
+  --accent-soft: rgba(242, 154, 60, 0.14);
+  --accent-line: #f29a3c;
+  --accent-fg: #1b1409;
+  --focus: 0 0 0 3px rgba(242, 154, 60, 0.4);
+  --pm-accent: 242 154 60;
+  --bot-1: #d6d6d6;
+  --bot-2: #c4c4c4;
+  --bot-3: #b4b4b4;
+  --bot-4: #a4a4a4;
+  --bot-5: #e4e4e4;
+  --bot-6: #9a9a9a;
+  --st-run: #f29a3c;
+  --st-think: #d6d6d6;
+  --st-wait: #f29a3c;
+  --st-err: #ffffff;
+  --st-sleep: #b4b4b4;
+  --tab-computer: #d6d6d6;
+  --tab-routines: #d6d6d6;
+  --tab-skills: #d6d6d6;
+  --tab-memory: #d6d6d6;
+  --tab-settings: #d6d6d6;
+  --chip-ok: #ffffff;
+  --chip-fail: #ffffff;
+  --syn-keyword: #d6d6d6;
+  --syn-string: #d6d6d6;
+  --syn-number: #d6d6d6;
+  --syn-comment: #9a9a9a;
+  --syn-fn: #d6d6d6;
+  --syn-type: #d6d6d6;
+}
+
+/* pastel */
+:root[data-theme='pastel'],
+.cockpit[data-theme='pastel'],
+[data-theme='pastel'] .cockpit,
+[data-theme='pastel'] .settings {
+  --accent: #f29a3c;
+  --accent-hover: #f7ad5c;
+  --accent-press: #d9852b;
+  --accent-soft: rgba(242, 154, 60, 0.14);
+  --accent-line: #f29a3c;
+  --accent-fg: #1b1409;
+  --focus: 0 0 0 3px rgba(242, 154, 60, 0.4);
+  --pm-accent: 242 154 60;
+  --bot-1: #8ff0c4;
+  --bot-2: #7cc4ff;
+  --bot-3: #ff8a7a;
+  --bot-4: #a995ff;
+  --bot-5: #ffe08a;
+  --bot-6: #ffb0d4;
+  --st-run: #7ee0b5;
+  --st-think: #b9a2ff;
+  --st-wait: #ffd36b;
+  --st-err: #ff9a8a;
+  --st-sleep: #9fa6b8;
+  --tab-computer: #7cc4ff;
+  --tab-routines: #ffd36b;
+  --tab-skills: #b9a2ff;
+  --tab-memory: #7ee0b5;
+  --tab-settings: #ff9ec7;
+  --chip-ok: #7ee0b5;
+  --chip-fail: #ff9a8a;
+  --syn-keyword: #b9a2ff;
+  --syn-string: #7ee0b5;
+  --syn-number: #ffd36b;
+  --syn-comment: #8f96a8;
+  --syn-fn: #7cc4ff;
+  --syn-type: #ff9ec7;
+}
+
+/* ocean */
+:root[data-theme='ocean'],
+.cockpit[data-theme='ocean'],
+[data-theme='ocean'] .cockpit,
+[data-theme='ocean'] .settings {
+  --accent: #5cb8ff;
+  --accent-hover: #82caff;
+  --accent-press: #3da3f0;
+  --accent-soft: rgba(92, 184, 255, 0.14);
+  --accent-line: #5cb8ff;
+  --accent-fg: #06121f;
+  --focus: 0 0 0 3px rgba(92, 184, 255, 0.4);
+  --pm-accent: 92 184 255;
+  --bot-1: #4fa8ff;
+  --bot-2: #2fd4c8;
+  --bot-3: #a6f3ff;
+  --bot-4: #7f8cff;
+  --bot-5: #8fe3b8;
+  --bot-6: #c3c8ff;
+  --st-run: #2fd4c8;
+  --st-think: #b4b8ff;
+  --st-wait: #ffd166;
+  --st-err: #ff8a8a;
+  --st-sleep: #8fa3bd;
+  --tab-computer: #5cb8ff;
+  --tab-routines: #2fd4c8;
+  --tab-skills: #b4b8ff;
+  --tab-memory: #8fd9b6;
+  --tab-settings: #9fefff;
+  --chip-ok: #2fd4c8;
+  --chip-fail: #ff8a8a;
+  --syn-keyword: #6f95ff;
+  --syn-string: #2fd4c8;
+  --syn-number: #9fefff;
+  --syn-comment: #7f93ad;
+  --syn-fn: #5cb8ff;
+  --syn-type: #b4b8ff;
+}
+
+/* neon */
+:root[data-theme='neon'],
+.cockpit[data-theme='neon'],
+[data-theme='neon'] .cockpit,
+[data-theme='neon'] .settings {
+  --accent: #22e6ff;
+  --accent-hover: #6af0ff;
+  --accent-press: #00c8e6;
+  --accent-soft: rgba(34, 230, 255, 0.14);
+  --accent-line: #22e6ff;
+  --accent-fg: #041418;
+  --focus: 0 0 0 3px rgba(34, 230, 255, 0.4);
+  --pm-accent: 34 230 255;
+  --bot-1: #22e6ff;
+  --bot-2: #ff4fd8;
+  --bot-3: #b6ff3b;
+  --bot-4: #a875ff;
+  --bot-5: #fff04d;
+  --bot-6: #ff7aa8;
+  --st-run: #b6ff3b;
+  --st-think: #a875ff;
+  --st-wait: #fff04d;
+  --st-err: #ff5f7a;
+  --st-sleep: #9aa0b0;
+  --tab-computer: #22e6ff;
+  --tab-routines: #fff04d;
+  --tab-skills: #ff4fd8;
+  --tab-memory: #b6ff3b;
+  --tab-settings: #a875ff;
+  --chip-ok: #b6ff3b;
+  --chip-fail: #ff5f7a;
+  --syn-keyword: #ff4fd8;
+  --syn-string: #b6ff3b;
+  --syn-number: #fff04d;
+  --syn-comment: #8a90a0;
+  --syn-fn: #22e6ff;
+  --syn-type: #a875ff;
+}
+
+/* sunset */
+:root[data-theme='sunset'],
+.cockpit[data-theme='sunset'],
+[data-theme='sunset'] .cockpit,
+[data-theme='sunset'] .settings {
+  --accent: #ff7f6b;
+  --accent-hover: #ff9a88;
+  --accent-press: #ee6650;
+  --accent-soft: rgba(255, 127, 107, 0.14);
+  --accent-line: #ff7f6b;
+  --accent-fg: #1f0c08;
+  --focus: 0 0 0 3px rgba(255, 127, 107, 0.4);
+  --pm-accent: 255 127 107;
+  --bot-1: #ff7a66;
+  --bot-2: #ffb899;
+  --bot-3: #ffd23d;
+  --bot-4: #ff8fb5;
+  --bot-5: #c97bd0;
+  --bot-6: #fff0a0;
+  --st-run: #ffc04a;
+  --st-think: #d58bd9;
+  --st-wait: #ffb38a;
+  --st-err: #ff6b6b;
+  --st-sleep: #a79fae;
+  --tab-computer: #ff7f6b;
+  --tab-routines: #ffc04a;
+  --tab-skills: #d58bd9;
+  --tab-memory: #ffb38a;
+  --tab-settings: #ff7fa8;
+  --chip-ok: #8fd694;
+  --chip-fail: #ff6b6b;
+  --syn-keyword: #ff7fa8;
+  --syn-string: #ffc04a;
+  --syn-number: #ffb38a;
+  --syn-comment: #9a909c;
+  --syn-fn: #ff7f6b;
+  --syn-type: #d58bd9;
+}
+
+/* forest */
+:root[data-theme='forest'],
+.cockpit[data-theme='forest'],
+[data-theme='forest'] .cockpit,
+[data-theme='forest'] .settings {
+  --accent: #6ee7b7;
+  --accent-hover: #93efca;
+  --accent-press: #4ccf9b;
+  --accent-soft: rgba(110, 231, 183, 0.14);
+  --accent-line: #6ee7b7;
+  --accent-fg: #06150e;
+  --focus: 0 0 0 3px rgba(110, 231, 183, 0.4);
+  --pm-accent: 110 231 183;
+  --bot-1: #6ee7b7;
+  --bot-2: #9bbf45;
+  --bot-3: #cfe4c9;
+  --bot-4: #3fb8a5;
+  --bot-5: #f0e2b0;
+  --bot-6: #4fb04f;
+  --st-run: #6fcf6f;
+  --st-think: #4fc3b0;
+  --st-wait: #e0cfa0;
+  --st-err: #ff8a7a;
+  --st-sleep: #94a89a;
+  --tab-computer: #4fc3b0;
+  --tab-routines: #e0cfa0;
+  --tab-skills: #a3c75a;
+  --tab-memory: #6ee7b7;
+  --tab-settings: #a9c9a4;
+  --chip-ok: #6fcf6f;
+  --chip-fail: #ff8a7a;
+  --syn-keyword: #6ee7b7;
+  --syn-string: #a3c75a;
+  --syn-number: #e0cfa0;
+  --syn-comment: #8a9d90;
+  --syn-fn: #4fc3b0;
+  --syn-type: #a9c9a4;
+}
+
+/* ---- where the palette lands (only while a colour theme is on: applyTheme sets data-palette) ---- */
+
+/* A bot carries data-bot="1".."6" (a hash of its id); its colour is --bot. */
+:root[data-palette] [data-bot='1'] { --bot: var(--bot-1); }
+:root[data-palette] [data-bot='2'] { --bot: var(--bot-2); }
+:root[data-palette] [data-bot='3'] { --bot: var(--bot-3); }
+:root[data-palette] [data-bot='4'] { --bot: var(--bot-4); }
+:root[data-palette] [data-bot='5'] { --bot: var(--bot-5); }
+:root[data-palette] [data-bot='6'] { --bot: var(--bot-6); }
+
+/* Bot lists: face ring and tint, name colour, a faint tint on the open row. */
+:root[data-palette] .cockpit [data-bot] .ck-potato-tile-face {
+  color: var(--bot);
+  background: color-mix(in srgb, var(--bot) 16%, var(--bg-side));
+}
+:root[data-palette] .cockpit .ck-potato-conv[data-bot] .ck-row-title,
+:root[data-palette] .cockpit .ck-potato-tile[data-bot] .ck-row-title {
+  color: var(--bot);
+}
+:root[data-palette] .cockpit .ck-potato-conv[data-bot].is-active,
+:root[data-palette] .cockpit .ck-potato-tile[data-bot].is-active {
+  background: color-mix(in srgb, var(--bot) 13%, transparent);
+}
+:root[data-palette] .cockpit .ck-potato-head-pill[data-bot] {
+  color: var(--bot);
+}
+:root[data-palette] .cockpit .ck-potato-head-pill[data-bot] .ck-potato-name {
+  color: var(--bot);
+}
+:root[data-palette] .cockpit .ck-potato-roomline-name.is-tinted[data-bot] {
+  color: var(--bot);
+}
+
+/* Status colours. */
+:root[data-palette] .cockpit .pm-dots-s-running,
+:root[data-palette] .cockpit .ck-potato-status--working {
+  color: var(--st-run);
+}
+:root[data-palette] .cockpit .ck-potato-typing .pm-dots {
+  color: var(--st-think);
+}
+:root[data-palette] .cockpit .pm-dots-s-waiting_input {
+  color: var(--st-wait);
+}
+:root[data-palette] .cockpit .pm-dots-s-error {
+  color: var(--st-err);
+}
+:root[data-palette] .cockpit .pm-dots-s-idle {
+  color: var(--st-sleep);
+}
+:root[data-palette] .cockpit .ck-potato-pill[data-st] {
+  background: transparent;
+  border: 1px solid currentColor;
+}
+:root[data-palette] .cockpit .ck-potato-pill[data-st='wait'] {
+  color: var(--st-wait);
+}
+:root[data-palette] .cockpit .ck-potato-pill[data-st='error'] {
+  color: var(--st-err);
+}
+:root[data-palette] .cockpit .ck-potato-pill[data-st='asleep'] {
+  color: var(--st-sleep);
+}
+
+/* The bot panel's tabs: each tab's name in its own colour (the chosen one also has its pill). */
+:root[data-palette] .cockpit .ck-potato-panel-tabs .ck-seg-btn {
+  color: var(--tab);
+}
+:root[data-palette] .cockpit #ck-potato-tab-computer { --tab: var(--tab-computer); }
+:root[data-palette] .cockpit #ck-potato-tab-routines { --tab: var(--tab-routines); }
+:root[data-palette] .cockpit #ck-potato-tab-skills { --tab: var(--tab-skills); }
+:root[data-palette] .cockpit #ck-potato-tab-memory { --tab: var(--tab-memory); }
+:root[data-palette] .cockpit #ck-potato-tab-advanced { --tab: var(--tab-settings); }
+
+/* The main buttons: the send button and filled primary buttons take the accent. */
+:root[data-palette] .cockpit .ck-potato-send:not(:disabled),
+:root[data-palette] .cockpit .ck-btn--primary:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+/* Routine results. */
+:root[data-palette] .cockpit .ck-potato-routine-chip[data-result='ok'] {
+  color: var(--chip-ok);
+}
+:root[data-palette] .cockpit .ck-potato-routine-chip[data-result='failed'] {
+  color: var(--chip-fail);
+}
+
+/* Code blocks (lib/syntax.ts marks the words). */
+:root[data-palette] .cockpit .ck-syn-keyword { color: var(--syn-keyword); }
+:root[data-palette] .cockpit .ck-syn-string { color: var(--syn-string); }
+:root[data-palette] .cockpit .ck-syn-number { color: var(--syn-number); }
+:root[data-palette] .cockpit .ck-syn-comment { color: var(--syn-comment); }
+:root[data-palette] .cockpit .ck-syn-fn { color: var(--syn-fn); }
+:root[data-palette] .cockpit .ck-syn-type { color: var(--syn-type); }

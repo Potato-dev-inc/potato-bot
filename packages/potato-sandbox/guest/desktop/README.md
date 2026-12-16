@@ -87,3 +87,19 @@ passwords (loopback only, 8 random characters).
 | `pm-sbx-launchers.json` | the apps `pm-sbx-control` may launch (installed as `/etc/pm-sbx/launchers.json`) |
 | `profile-pm.sh` | login shell environment (no WSLg, no Pulse) |
 | `apply-recipe.py` | the installer for `../../recipes/*.json` |
+
+## Panacea (the Arch computer)
+
+`/etc/pm-sbx/desktop.conf` says `PM_SBX_SESSION=panacea` in the distro `pm-sbx-panacea` (a prebuilt image from `tools/build-panacea-image.sh`;
+nothing is installed with pacman on the person's PC). `pm-sbx-start-desktop` hands that session to `pm-sbx-start-wayland.sh`:
+
+- sway on a headless output (pixman, no GPU, WSLg cut) with Panacea's quickshell, PipeWire in one dbus session, and a sway config
+  that binds keys only (F1-F9 and Alt/Win combos; a mouse binding in sway swallows the wheel). `focus_follows_mouse no`.
+- TWO wayvnc on one output, no password, **never TCP**: each on a unix socket in a 0700 folder (`~/.pm-sbx/vnc/sock`). The second runs with `-d`
+  and drops all remote input.
+- In front of each, one pinned websockify on 127.0.0.1 with `--unix-target` and `--token-plugin=TokenFile`. The token is the run's control
+  (port 6080) or view (port 6090) password, pushed by the app like for the X11 desktops. A wrong, missing or swapped token is refused.
+  The app's relay adds `?token=` itself; websockify's output goes nowhere because its request line holds the token.
+- `pm-sbx-hyprctl` stands in for `hyprctl` (Panacea's scripts call it): `dispatch exec` and kill map to sway, the rest answers nothing.
+- `pm-sbx-boot.sh` finds the D-Bus user (`dbus` on Arch, `messagebus` on Ubuntu). The wall scripts are unchanged and pass on Arch.
+- The bot's own actions (screenshot, mouse, keyboard) do not work here yet: the host refuses them with a plain message.

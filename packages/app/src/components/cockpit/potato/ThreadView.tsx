@@ -1,25 +1,35 @@
 // One bot's thread (spec section 4), put together from its parts: the header, the "Needs you" banner, the first-run
 // greeting and choice card (a new bot only), the message list, a card when the bot cannot answer, and the message box. Your bubbles are filled, the bot's are outlined. No colour.
 // The computer itself lives in the bot panel (BotPanel); the thread only says when the bot needs the person there.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import type { AvatarId, CompanionTransport, CompanionView } from '../../../lib/companion';
+import { t } from '../../../lib/i18n';
 import { useAcpChatState } from '../../../hooks/useAcpChatState';
 import { AGENT_CHOICE_EVENT, SANDBOX_NOTICE, acpPaneOf, readAcpPane, readAgentChoice } from '../../../lib/potato-agent-choice';
 import { sendPaneMessage } from '../../../lib/paneOutbox';
 import type { CockpitApi } from '../../../hooks/useCockpit';
 import { AcpChatDock } from '../../chat/AcpChatDock';
 import { AcpConfigChips } from '../../chat/AcpConfigChips';
-import { COPY, plainError, type PotatoBotView, type PotatoJob, type PotatoJobFiles, type PotatoMessage, type PotatoSettings, type PotatoTransport, type TalkPersona } from '../../../lib/potato';
+import { COPY, floorMinute, plainError, type PotatoBotView, type PotatoJob, type PotatoJobFiles, type PotatoLiveCard, type PotatoMessage, type PotatoSettings, type PotatoTransport, type TalkPersona } from '../../../lib/potato';
+import { lastEditable } from '../../../lib/potato-thread';
 import { firstRunDone, isNewBot, markFirstRunDone } from '../../../lib/potato-firstrun';
 import type { ScreenTransport } from '../../../lib/potatoScreen';
 import { SessionChatPanel } from '../../chat/SessionChatPanel';
 import { BrainStateCard } from './BrainStateCard';
 import { Composer } from './Composer';
+import { ComposerModelMenu } from './ComposerModelMenu';
+import type { BotSettingsTransport } from '../../../lib/potato-botsettings';
 import { ComputerBanner, bannerDue } from './ComputerBanner';
+import { starterOf } from '../../../lib/potato-starters';
 import { FirstMessage } from './FirstMessage';
 import { JobBar } from './JobBar';
 import { JobFiles } from './JobFiles';
+import { LiveCard } from './LiveCard';
 import { ThreadHeader } from './ThreadHeader';
+import { PANEL_COPY } from '../../../lib/potato-panel';
+import { useDuet } from './HelperAvatar';
+import { FloatingButton } from './ui/FloatingButton';
+import { Glyph } from './ui/Glyph';
 import { Transcript } from './Transcript';
 import { useReadAloud } from './useReadAloud';
 import { useScreenState } from './useScreenState';
@@ -37,17 +47,29 @@ export interface ThreadPanel {
   onToggle: () => void;
   /** The banner's button: open the panel on the Computer tab. */
   onOpenComputer: () => void;
+  /** The bot's name in the head: opens the panel on its Advanced tab (this bot's own settings). */
+  onOpenSettings?: () => void;
+  /** Phone layout: the head's menu button shows or hides the helper list. */
+  onMenu?: () => void;
+  /** Phone layout: the helper list is open. */
+  menuOpen?: boolean;
 }
 
 export interface ThreadViewProps {
   bot: PotatoBotView;
   messages: PotatoMessage[];
+  /** The thread has been read at least once. False: "Say hello" is not shown yet, because the messages may be on their way. Default: true. */
+  loaded?: boolean;
   settings: PotatoSettings;
   avatar: AvatarId;
   /** The label of the agent that does a helper's work (the companion's agent). */
   agentLabel: string;
   transport: PotatoTransport;
   onOpenSettings: () => void;
+  /** The calls behind the composer's model menu (the app passes nothing; tests pass a fake). */
+  botSettingsTransport?: BotSettingsTransport;
+  /** The agent's own models in that menu (tests pass a fake). */
+  acpModelsApi?: ComponentProps<typeof ComposerModelMenu>['acpApi'];
   /** Said when a command fails and no card is there to say it. */
   onNotify: (text: string) => void;
   /** Called after a command, so the state is read again at once. */
@@ -83,7 +105,8 @@ export interface ThreadViewProps {
 }
 
 export function ThreadView(props: ThreadViewProps) {
-  const { bot, messages, settings, avatar, agentLabel, transport, onOpenSettings, onNotify, onChanged, companionPaneId, panes, cockpit, onOpenCompanion, onOpenPane, paneExists, screen, panel, jumpTo, onNewBot, now = Date.now() } = props;
+  const duet = useDuet();
+  const { bot, messages, settings, avatar, agentLabel, transport, onOpenSettings, onNotify, onChanged, companionPaneId, panes, cockpit, onOpenCompanion, onOpenPane, paneExists, screen, panel, jumpTo, onNewBot, botSettingsTransport, acpModelsApi, now = Date.now() } = props;
   const [follow, setFollow] = useState(0);
   const [choice, setChoice] = useState<string>(() => readAgentChoice(bot.id));
   const acpAgentId = acpPaneOf(choice);
@@ -152,6 +175,21 @@ export function ThreadView(props: ThreadViewProps) {
       void unsub?.then((fn) => fn()).catch(() => {});
     };
   }, [transport, bot.id, bot.typing, bot.openCards, messages.length]);
+  // The live cards of the bot's watches: read again whenever the app says something changed.
+  const [liveCards, setLiveCards] = useState<PotatoLiveCard[]>([]);
+  useEffect(() => {
+    if (!transport.liveCards) return;
+    let live = true;
+    const read = () => void transport.liveCards!(bot.id).then((next) => live && setLiveCards(next), () => live && setLiveCards([]));
+    read();
+    const unsub = transport.onChanged?.((changed) => {
+      if (live && (changed === null || changed === bot.id)) read();
+    });
+    return () => {
+      live = false;
+      void unsub?.then((fn) => fn()).catch(() => {});
+    };
+  }, [transport, bot.id, messages.length]);
   const jobRunning = job !== null && (job.state === 'running' || job.state === 'waiting');
 
   const run = async (call: () => Promise<unknown>, failed: string) => {
@@ -165,7 +203,7 @@ export function ThreadView(props: ThreadViewProps) {
   // The same path a typed message takes: the thread follows to the bottom, then the bot gets the words.
   const sendAsPerson = (text: string) => {
     setFollow((n) => n + 1);
-    return run(() => transport.send(bot.id, text), 'Could not send that.');
+    return run(() => transport.send(bot.id, text), t('Could not send that.'));
   };
 
   const head = (
@@ -174,18 +212,36 @@ export function ThreadView(props: ThreadViewProps) {
       avatar={avatar}
       brain={bot.talkBrain ?? settings.brain}
       through={through}
-      onPersona={(next: TalkPersona) => void run(() => transport.setPersona(bot.id, next), 'Could not change the voice.')}
-      onStop={() => void run(() => transport.stopBot(bot.id), 'Could not stop it.')}
-      onStart={() => void run(() => transport.startBot(bot.id), 'Could not start it.')}
-      panel={panel && { open: panel.open, onToggle: panel.onToggle }}
+      onPersona={(next: TalkPersona) => void run(() => transport.setPersona(bot.id, next), t('Could not change the voice.'))}
+      onStop={() => void run(() => transport.stopBot(bot.id), t('Could not stop it.'))}
+      onStart={() => void run(() => transport.startBot(bot.id), t('Could not start it.'))}
+      panel={panel && { open: panel.open, onToggle: panel.onToggle, onOpenSettings: panel.onOpenSettings, onMenu: panel.onMenu, menuOpen: panel.menuOpen }}
+    />
+  );
+
+  const modelMenu = (placement: 'up' | 'down') => (
+    <ComposerModelMenu
+      botId={bot.id}
+      defaultBrain={settings.brain}
+      defaultGoModel={settings.goModel ?? ''}
+      refresh={bot}
+      transport={botSettingsTransport}
+      acpApi={acpModelsApi}
+      onChanged={onChanged}
+      onNotify={onNotify}
+      onOpenSettings={panel?.onOpenSettings ?? onOpenSettings}
+      busy={bot.typing}
+      placement={placement}
     />
   );
 
   if (through) {
     return (
-      <section className="ck-potato-thread" aria-label={`${bot.name}, through your agents`}>
+      <section className="ck-potato-thread" aria-label={t('{name}, through your agents', { name: bot.name })}>
         {head}
         <p className="ck-sub ck-potato-through-note">{COPY.agentsOnly}</p>
+        {/* The chat box is gone here, so the model menu stays: the way back to another brain. */}
+        <div className="ck-potato-through-model">{modelMenu('down')}</div>
         {chatPaneId ? (
           // The chat pane: a new pane with the same id (a restart) needs a new chat.
           <>
@@ -197,12 +253,12 @@ export function ThreadView(props: ThreadViewProps) {
                   void sendPaneMessage(chatPaneId, SANDBOX_NOTICE)
                     .then(() => {
                       setTold(true);
-                      onNotify('Sent the computer and Vercel instructions to the agent.');
+                      onNotify(t('Sent the computer and Vercel instructions to the agent.'));
                     })
-                    .catch((cause: unknown) => onNotify(plainError(cause, 'Could not send that to the agent.')));
+                    .catch((cause: unknown) => onNotify(plainError(cause, t('Could not send that to the agent.'))));
                 }}
               >
-                {told ? 'Instructions sent' : 'Tell this agent about the computer and Vercel'}
+                {told ? t('Instructions sent') : t('Tell this agent about the computer and Vercel')}
               </button>
             </div>
             <div className="ck-scroll ck-fade-in ck-potato-chat" key={chatPaneId}>
@@ -211,16 +267,16 @@ export function ThreadView(props: ThreadViewProps) {
                 reply={{ blockedReason: null }}
                 dock={chatIsAcp && cockpit ? <AcpChatDock c={cockpit} paneId={chatPaneId} paneName={bot.name} /> : undefined}
                 slashCommands={chatIsAcp ? acpState?.commands : undefined}
-                composerTop={chatIsAcp ? <AcpConfigChips paneId={chatPaneId} state={acpState} /> : undefined}
+                composerTop={chatIsAcp ? <AcpConfigChips paneId={chatPaneId} state={acpState} botId={bot.id} /> : undefined}
               />
             </div>
           </>
         ) : (
           <div className="ck-potato-through">
-            <p className="ck-sub">{bot.name} has no agent chat yet. Pick an agent or start a chat in Advanced &gt; Model.</p>
+            <p className="ck-sub">{t('{name} has no agent chat yet. Pick an agent or start a chat in Settings > Model.', { name: bot.name })}</p>
             {onOpenCompanion && (
               <button type="button" className="ck-btn ck-btn--plain" onClick={() => onOpenCompanion(bot.id)}>
-                Open {bot.name}
+                {t('Open {name}', { name: bot.name })}
               </button>
             )}
           </div>
@@ -230,16 +286,16 @@ export function ThreadView(props: ThreadViewProps) {
   }
 
   return (
-    <section className="ck-potato-thread" aria-label={`Chat with ${bot.name}`}>
+    <section className="ck-potato-thread" aria-label={t('Chat with {name}', { name: bot.name })}>
       {head}
-      {job && jobRunning && <JobBar job={job} now={now} onStop={() => void run(() => transport.stopBot(bot.id), 'Could not stop it.')} />}
+      {job && jobRunning && <JobBar job={job} now={now} onStop={() => void run(() => transport.stopBot(bot.id), t('Could not stop it.'))} />}
       {job && jobFiles && (jobFiles.files.length > 0 || jobFiles.overflow) && transport.restoreJobFile && (
         <JobFiles botId={bot.id} list={jobFiles} restore={(jobId, fileId) => transport.restoreJobFile!(bot.id, jobId, fileId)} onRestored={onChanged} />
       )}
       {panel && bannerDue(screenState, bot.id, panel.computerShown) && (
         <ComputerBanner botName={bot.name} reason={screenState?.reason ?? null} onOpen={panel.onOpenComputer} />
       )}
-      {showFirst && <FirstMessage name={bot.name} persona={bot.talkPersona} computerOn={computerOn} onPick={sendAsPerson} />}
+      {showFirst && <FirstMessage name={bot.name} persona={bot.talkPersona} computerOn={computerOn} onPick={sendAsPerson} starter={starterOf(bot.id)} keyMissing={bot.brainState === 'needs_key'} />}
       <Transcript
         bot={bot}
         messages={messages}
@@ -250,8 +306,8 @@ export function ThreadView(props: ThreadViewProps) {
         paneExists={paneExists}
         followToken={follow}
         jumpTo={jumpTo}
-        hideEmpty={showFirst}
-        now={now}
+        hideEmpty={showFirst || props.loaded === false}
+        now={floorMinute(now)}
         voice={settings.voice}
         onSendText={sendAsPerson}
         onTakeControl={panel?.onOpenComputer}
@@ -266,6 +322,10 @@ export function ThreadView(props: ThreadViewProps) {
         }
       />
 
+      {liveCards.map((c) => (
+        <LiveCard key={c.id} card={c} onAct={(act) => transport.liveAct!(bot.id, c.id, act).then(() => onChanged())} />
+      ))}
+
       <BrainStateCard
         name={bot.name}
         state={bot.brainState}
@@ -276,6 +336,12 @@ export function ThreadView(props: ThreadViewProps) {
           onChanged();
         }}
         onOpenSettings={onOpenSettings}
+        onRetry={bot.typing ? undefined : sendAsPerson}
+        lastAsked={unansweredAsk(messages)}
+        working={bot.typing}
+        brain={bot.talkBrain ?? settings.brain}
+        onOpenBotSettings={panel?.onOpenSettings}
+        told={messages.length > 0 && messages[messages.length - 1].kind === 'note'}
       />
 
       <Composer
@@ -284,8 +350,28 @@ export function ThreadView(props: ThreadViewProps) {
         onChanged={onChanged}
         onNotify={onNotify}
         onSent={() => setFollow((n) => n + 1)}
+        lastSent={bot.typing ? undefined : lastEditable(messages)?.text}
+        placeholder={bot.brainState === 'needs_key' ? COPY.composerNoKey(bot.name) : undefined}
         actions={{ onNewBot, onOpenComputer: panel?.onOpenComputer }}
+        modelMenu={modelMenu('up')}
       />
+      {duet && panel && (
+        <div className="ck-potato-phonebar">
+          <FloatingButton className="ck-potato-phonebar-computer" label={panel.open ? PANEL_COPY.hide : PANEL_COPY.show} pressed={panel.open} onClick={panel.onToggle}>
+            <Glyph name="laptop" />
+          </FloatingButton>
+        </div>
+      )}
     </section>
   );
+}
+
+/** What the person wrote last, only while nothing from the bot came after it: asking again after a half-done turn would repeat its steps. */
+export function unansweredAsk(messages: readonly PotatoMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.from.kind === 'bot') return null;
+    if (m.from.kind === 'you' && m.kind === 'text' && m.text.trim() !== '') return m.text;
+  }
+  return null;
 }

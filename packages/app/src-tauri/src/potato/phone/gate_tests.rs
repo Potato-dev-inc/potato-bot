@@ -26,10 +26,16 @@ const API_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/bots/nimbus/stop"),
     ("POST", "/api/bots/nimbus/read"),
     ("POST", "/api/bots/nimbus/cards/card-1/answer"),
+    ("GET", "/api/bots/nimbus/workflows"),
+    ("GET", "/api/bots/nimbus/runs"),
+    ("GET", "/api/bots/nimbus/runs/r-1"),
+    ("POST", "/api/bots/nimbus/runs/r-1/stop"),
     ("POST", "/api/pause-all"),
     ("POST", "/api/resume-all"),
     ("POST", "/api/push/subscribe"),
     ("POST", "/api/push/presence"),
+    ("GET", "/api/push/prefs"),
+    ("POST", "/api/push/prefs"),
     ("DELETE", "/api/me"),
     ("GET", "/api/v1/bots"),
     ("GET", "/api/anything-else"),
@@ -184,6 +190,7 @@ fn the_app_page_is_never_framed_or_cached_and_carries_a_strict_policy() {
     let r = k.call("GET", "/", &[], "");
     let h = |name: &str| r.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default();
     assert!(h("content-security-policy").contains("frame-ancestors 'none'") && h("content-security-policy").contains("script-src 'self'"));
+    assert!(h("content-security-policy").contains("media-src 'self' blob:"), "a file card plays its video from a blob");
     assert_eq!(h("x-frame-options"), "DENY");
     assert_eq!(h("x-content-type-options"), "nosniff");
     assert_eq!(h("referrer-policy"), "no-referrer");
@@ -398,6 +405,60 @@ fn many_wrong_tokens_from_one_place_are_slowed_down() {
     assert_eq!(last, 429);
 }
 
+/// A request the way the tunnel delivers it: loopback peer, the tunnel's Host, Cloudflare's IP header.
+fn through_tunnel(k: &Kit, token: &str, path: &str) -> super::http::Response {
+    *k.env.hosts.lock() = Hosts { tunnel: Some("quiet-fox.trycloudflare.com".into()), ..Hosts::default() };
+    let bearer = format!("Bearer {token}");
+    let mut r = req("GET", path, &[("authorization", &bearer), ("cf-connecting-ip", "203.0.113.7"), ("host", "quiet-fox.trycloudflare.com")], "");
+    r.peer = "127.0.0.1".parse().unwrap();
+    super::gate::dispatch(&k.ctx, &r)
+}
+
+#[test]
+fn a_busy_paired_phone_through_a_tunnel_is_not_limited() {
+    let k = kit("tunnel-busy", None);
+    let (_, token) = k.pair();
+    for i in 0..200 {
+        assert_eq!(through_tunnel(&k, &token, "/api/me").status, 200, "request {i}");
+    }
+}
+
+#[test]
+fn wrong_tokens_through_a_tunnel_are_still_held_to_twenty_a_minute_and_the_phone_behind_them_waits() {
+    let k = kit("tunnel-guess", None);
+    let (_, token) = k.pair();
+    let statuses: Vec<u16> = (0..25).map(|i| through_tunnel(&k, &format!("guess{i}"), "/api/me").status).collect();
+    assert!(statuses[..20].iter().all(|s| *s == 401), "{statuses:?}");
+    assert!(statuses[20..].iter().all(|s| *s == 429), "{statuses:?}");
+    // Over the limit, even a right token is not looked at from that caller, so a guess cannot tell right from wrong.
+    let r = through_tunnel(&k, &token, "/api/me");
+    assert_eq!(r.status, 429);
+    let wait: u64 = r.headers.iter().find(|(n, _)| n == "Retry-After").expect("Retry-After").1.parse().unwrap();
+    assert!((1..=60).contains(&wait), "{wait}");
+}
+
+#[test]
+fn a_stolen_token_is_still_capped_per_phone_and_files_have_their_own_lower_cap() {
+    let k = kit("device-cap", None);
+    let (_, token) = k.pair();
+    let (_, other) = k.pair();
+    let allowed = (0..super::gate::REQUESTS_PER_DEVICE + 50).filter(|_| k.authed(&token, "GET", "/api/me", "").status == 200).count();
+    assert_eq!(allowed, super::gate::REQUESTS_PER_DEVICE);
+    let r = k.authed(&token, "GET", "/api/me", "");
+    assert_eq!(r.status, 429);
+    assert!(r.headers.iter().any(|(n, _)| n == "Retry-After"));
+    assert_eq!(k.authed(&other, "GET", "/api/me", "").status, 200, "another phone has its own budget");
+
+    let files = (0..super::gate::FILE_PER_DEVICE + 10).filter(|_| k.authed(&other, "GET", "/api/bots/nimbus/file/f1", "").status != 429).count();
+    assert_eq!(files, super::gate::FILE_PER_DEVICE);
+    assert_eq!(k.authed(&other, "GET", "/api/me", "").status, 200, "the file cap does not stop the rest");
+
+    let (_, writer) = k.pair();
+    let writes = (0..super::gate::WRITES_PER_DEVICE + 10).filter(|_| k.authed(&writer, "POST", "/api/bots/nimbus/read", "{}").status != 429).count();
+    assert_eq!(writes, super::gate::WRITES_PER_DEVICE, "a stolen token cannot send without end");
+    assert_eq!(k.authed(&writer, "GET", "/api/me", "").status, 200, "reads go on");
+}
+
 // ---- the app files -------------------------------------------------------------------------------------------------
 
 #[test]
@@ -448,4 +509,39 @@ fn version_one_paths_and_plain_paths_are_the_same_routes() {
     assert_eq!(k.call("GET", "/api/v1/health", &[], "").status, 200);
     assert_eq!(k.call("GET", "/api/v2/health", &[], "").status, 401, "an unknown version is just an unknown route, and routes need a token");
     let _ = Changes::new();
+}
+
+#[test]
+fn workflow_routes_follow_the_labs_switch_and_the_abilities() {
+    let k = kit("wf-caps", None);
+    let (_, watch_only) = k.pair_with(Caps::none().with(Cap::Watch, true));
+    let (_, nothing) = k.pair_with(Caps::none());
+    crate::potato::labs::set_workflows_for_test(false);
+    assert_eq!(k.authed(&watch_only, "GET", "/api/bots/nimbus/workflows", "").status, 404, "off is 404 for everyone");
+    crate::potato::labs::set_workflows_for_test(true);
+    // No service in the kit: an allowed route answers 503, a refused one 403, and the ones that do not exist 404.
+    for path in ["/api/bots/nimbus/workflows", "/api/bots/nimbus/runs", "/api/bots/nimbus/runs/r-1"] {
+        assert_eq!(k.authed(&watch_only, "GET", path, "").status, 503, "watch can read {path}");
+        assert_eq!(k.authed(&nothing, "GET", path, "").status, 403, "a phone with no ability cannot read {path}");
+    }
+    let stop = k.authed(&watch_only, "POST", "/api/bots/nimbus/runs/r-1/stop", "{}");
+    assert_eq!(stop.status, 403, "watch cannot stop a run");
+    assert_eq!(k.authed("not-a-token", "GET", "/api/bots/nimbus/workflows", "").status, 401);
+    crate::potato::labs::set_workflows_for_test(false);
+}
+
+#[test]
+fn today_needs_watch_and_a_token() {
+    let k = kit("today-caps", None);
+    let (_, watch_only) = k.pair_with(Caps::none().with(Cap::Watch, true));
+    let (_, nothing) = k.pair_with(Caps::none());
+    crate::potato::labs::set_life_for_test(false);
+    crate::potato::labs::set_watch_for_test(false);
+    assert_eq!(k.authed(&watch_only, "GET", "/api/today", "").status, 404, "off is 404");
+    crate::potato::labs::set_watch_for_test(true);
+    // No service in the kit: an allowed route answers 503, a refused one 403.
+    assert_eq!(k.authed(&watch_only, "GET", "/api/today", "").status, 503);
+    assert_eq!(k.authed(&nothing, "GET", "/api/today", "").status, 403);
+    assert_eq!(k.authed("not-a-token", "GET", "/api/today", "").status, 401);
+    crate::potato::labs::set_watch_for_test(false);
 }

@@ -2,8 +2,9 @@
 //! `{ "error": "code", "message": "plain sentence" }`. Documented in `docs/PHONE-API.md`.
 //!
 //! No page logic lives in the server: it hands out what the desktop shows (cut down to what a phone needs) and
-//! passes a phone's actions to the same engine calls the desktop uses. A secret never passes through here:
-//! sign-in cards can only be dismissed, never answered with a password; "Always allow" is not offered.
+//! passes a phone's actions to the same engine calls the desktop uses. A readable secret never passes through here:
+//! `answer` can only dismiss a sign-in card, `sign_in.rs` takes a password only sealed by the Android app to this PC's key;
+//! "Always allow" is not offered.
 
 use std::time::Duration;
 
@@ -25,11 +26,16 @@ const MAX_TEXT: usize = 8000;
 pub fn need(method: &str, seg: &[&str]) -> Option<Cap> {
     match (method, seg) {
         ("GET", ["me"]) | ("DELETE", ["me"]) | ("GET", ["changes"]) => None,
-        ("POST", ["push", "presence"]) | ("DELETE", ["push", "subscribe"]) => None,
-        ("GET", ["bots"]) | ("GET", ["bots", _]) | ("GET", ["rooms", _]) | ("GET", ["push", "key"]) | ("POST", ["push", "subscribe"]) => Some(Cap::Watch),
-        ("POST", ["bots", _, "read"]) => Some(Cap::Watch),
+        ("POST", ["push", "presence"]) | ("DELETE", ["push", "subscribe"]) | ("GET", ["push", "prefs"]) | ("POST", ["push", "prefs"]) => None,
+        ("GET", ["bots"]) | ("GET", ["bots", _]) | ("GET", ["rooms", _]) | ("GET", ["push", "key"]) | ("POST", ["push", "subscribe"]) | ("POST", ["push", "native"]) | ("GET", ["push", "inbox"]) => Some(Cap::Watch),
+        ("POST", ["bots", _, "read"]) | ("GET", ["bots", _, "persona"]) | ("GET", ["bots", _, "model"]) | ("GET", ["today"]) => Some(Cap::Watch),
+        // Workflows: reading a list or a run needs `watch`; stopping a run (a POST) falls to `control`.
+        ("GET", ["bots", _, "workflows"]) | ("GET", ["bots", _, "runs"]) | ("GET", ["bots", _, "runs", _]) => Some(Cap::Watch),
+        // A picture in a chat (one the person sent, or one the bot made): the same ability as reading the chat.
+        ("GET", ["bots", _, "attachment", _]) | ("GET", ["bots", _, "artifact", _]) | ("GET", ["bots", _, "file", _]) => Some(Cap::Watch),
         ("POST", ["bots", _, "send"]) | ("POST", ["rooms", _, "send"]) => Some(Cap::Type),
-        ("POST", ["bots", _, "cards", _, "answer"]) => Some(Cap::Answer),
+        ("POST", ["bots", _, "live", _, _]) => Some(Cap::Answer),
+        ("POST", ["bots", _, "cards", _, "answer"]) | ("POST", ["bots", _, "cards", _, "login"]) | ("POST", ["bots", _, "cards", _, "login", "start"]) => Some(Cap::Answer),
         // Spaces on the phone: read and send only (no invites, kicks, bots or leaving from a phone).
         ("GET", ["spaces"]) | ("GET", ["spaces", _, "channels", _, "messages"]) | ("POST", ["spaces", _, "channels", _, "read"]) => Some(Cap::Watch),
         ("POST", ["spaces", _, "channels", _, "send"]) => Some(Cap::Type),
@@ -37,6 +43,9 @@ pub fn need(method: &str, seg: &[&str]) -> Option<Cap> {
         ("POST", ["bots", _, "screen"]) => Some(Cap::Watch),
         // Handing the screen back and keeping a taken screen are control actions.
         ("POST", ["bots", _, "screen", "release"]) | ("POST", ["bots", _, "screen", "keep"]) => Some(Cap::Control),
+        // life-base: Life notebooks (life-core) and wake-up watches (wake-core). Anything else under them needs `control`.
+        ("GET", ["bots", _, "life"]) | ("GET", ["bots", _, "life", _]) | ("GET", ["watches"]) => Some(Cap::Watch),
+        ("POST", ["bots", _, "life", _, "ops"]) | ("POST", ["bots", _, "life", _, "undo"]) | ("POST", ["events"]) => Some(Cap::Type),
         _ => Some(Cap::Control),
     }
 }
@@ -54,23 +63,23 @@ pub fn need_for(req: &Request, seg: &[&str]) -> Option<Cap> {
     base
 }
 
-fn err(status: u16, code: &str, message: &str) -> Response {
+pub(super) fn err(status: u16, code: &str, message: &str) -> Response {
     Response::error(status, code, message)
 }
 
-fn store_err(e: StoreError) -> Response {
+pub(super) fn store_err(e: StoreError) -> Response {
     let status = if e.code.contains("NOT_FOUND") { 404 } else { 400 };
     Response::json(status, &json!({ "error": e.code.to_ascii_lowercase(), "message": e.message }))
 }
 
-fn body(req: &Request) -> Result<Value, Response> {
+pub(super) fn body(req: &Request) -> Result<Value, Response> {
     if req.body.is_empty() {
         return Ok(json!({}));
     }
     serde_json::from_slice(&req.body).map_err(|_| err(400, "bad_request", "That is not the JSON this server expects."))
 }
 
-fn service(ctx: &Ctx) -> Result<std::sync::Arc<Service>, Response> {
+pub(super) fn service(ctx: &Ctx) -> Result<std::sync::Arc<Service>, Response> {
     ctx.env.service().ok_or_else(|| err(503, "not_ready", "Potato Bot is not ready yet. Try again in a moment."))
 }
 
@@ -89,6 +98,7 @@ fn state_of(b: &BotView) -> (&'static str, &'static str) {
         BrainState::NeedsKey => ("problem", "Needs a key"),
         BrainState::NeedsNode => ("problem", "Needs Node.js"),
         BrainState::MissingProgram => ("problem", "Broken install"),
+        BrainState::NeedsAgent => ("problem", "Needs set up"),
         BrainState::DailyLimit => ("problem", "Daily limit reached"),
         BrainState::Stopped => ("problem", "Stopped"),
         _ if b.last_error.is_some() => ("problem", "Had an error"),
@@ -125,11 +135,41 @@ fn message_json(m: &Message) -> Value {
     v
 }
 
+const SENT_FILE: &str = "Sent a file: ";
+
+/// A chat row for the phone. A file the bot sent carries `file.id`; an older row (before the card existed) only says
+/// "Sent a file: name", so it is matched to the newest kept file of that name. `file.gone` is true when the file is no
+/// longer in the bot's artifacts, so the phone says so instead of offering a button that fails.
+fn file_message_json(root: &std::path::Path, bot: &str, m: &Message) -> Value {
+    let mut v = message_json(m);
+    let (id, name) = match (&m.file, m.text.strip_prefix(SENT_FILE)) {
+        (Some(f), _) => (Some(f.id.clone()), f.name.clone()),
+        (None, Some(rest)) if m.from.kind == store::FromKind::Bot => (None, rest.lines().next().unwrap_or("").trim().to_string()),
+        _ => return v,
+    };
+    let found = match id {
+        Some(id) => crate::potato::artifacts::locate(root, bot, &id).ok().map(|(a, _)| a),
+        None => crate::potato::artifacts::latest_named(root, bot, &name, m.at).filter(|a| crate::potato::artifacts::locate(root, bot, &a.id).is_ok()),
+    };
+    let file = match found {
+        Some(a) => json!({ "id": a.id, "name": a.name, "kind": a.kind, "size": a.size }),
+        None => json!({ "name": name, "gone": true }),
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.insert("file".into(), file);
+    }
+    v
+}
+
 fn card_json(c: &Card) -> Value {
     let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
         for key in ["commandHash", "conversation", "job", "classes"] {
             o.remove(key);
+        }
+        // The page shows the notebook's title; its id, the watch's job and the line's id stay here.
+        if let Some(w) = &c.wake {
+            o.insert("wake".into(), serde_json::to_value(w.view()).unwrap_or(Value::Null));
         }
     }
     v
@@ -137,7 +177,7 @@ fn card_json(c: &Card) -> Value {
 
 fn room_json(s: &Service, r: &rstore::Room) -> Value {
     json!({
-        "id": r.id, "name": r.name, "bots": r.bot_ids.iter().map(|b| s.bot_name(b)).collect::<Vec<_>>(),
+        "id": r.id, "name": r.name, "bots": r.bot_ids.iter().map(|b| s.bot_name(b)).collect::<Vec<_>>(), "botIds": r.bot_ids,
         "lastMs": r.last_ms, "unread": r.unread, "typing": s.room_typing(&r.id),
     })
 }
@@ -158,11 +198,23 @@ pub fn route(ctx: &Ctx, req: &Request, seg: &[&str], who: &Caller) -> Response {
         }
         ("GET", ["changes"]) => changes(ctx, req),
         (_, ["spaces", ..]) => super::spaces_routes::route(ctx, req, seg),
+        // life-base: one hook each. They answer 404 while their Labs switch is off, then `not_ready` until built.
+        (_, ["bots", _, "life", ..]) => crate::potato::life::phone::route(ctx, req, seg), // life-core
+        (_, ["watches", ..]) | ("POST", ["events"]) => crate::potato::watch::phone_route(ctx, req, seg, who), // wake-core
         ("GET", ["bots"]) => bots(ctx),
+        ("GET", ["bots", _, "persona"]) | ("POST", ["bots", _, "persona"]) | ("POST", ["bots", _, "mood", "reset"]) => super::persona_routes::route(ctx, req, seg),
+        ("GET", ["bots", _, "model"]) | ("POST", ["bots", _, "model"]) => super::model_routes::route(ctx, req, seg),
+        ("GET", ["today"]) => super::today_routes::route(ctx, req, seg),
+        ("GET", ["bots", _, "workflows"]) | ("GET", ["bots", _, "runs"]) | ("GET", ["bots", _, "runs", _]) | ("POST", ["bots", _, "runs", _, "stop"]) => super::workflow_routes::route(ctx, req, seg),
         ("GET", ["bots", id]) => bot(ctx, req, id),
+        ("GET", ["bots", id, "attachment", file]) => chat_image(ctx, id, Pic::Attachment(file)),
+        ("GET", ["bots", id, "artifact", file]) => chat_image(ctx, id, Pic::Artifact(file)),
+        ("GET", ["bots", id, "file", file]) => chat_file(ctx, req, id, file),
         ("POST", ["bots", id, "read"]) => read(ctx, id),
         ("POST", ["bots", id, "send"]) => send(ctx, req, id),
         ("POST", ["bots", id, "cards", card, "answer"]) => answer(ctx, req, id, card),
+        ("POST", ["bots", id, "live", card, act]) => live_act(ctx, id, card, act),
+        (_, ["bots", id, "cards", card, "login", ..]) => super::sign_in::route(ctx, req, seg, id, card, who),
         ("POST", ["bots", id, "stop"]) => stop(ctx, id),
         ("POST", ["bots", id, "screen"]) => screen_link(ctx, req, id, who),
         ("POST", ["bots", _, "screen", "release"]) => screen_release(ctx, who),
@@ -181,7 +233,7 @@ pub fn route(ctx: &Ctx, req: &Request, seg: &[&str], who: &Caller) -> Response {
         },
         ("GET", ["rooms", id]) => room(ctx, id),
         ("POST", ["rooms", id, "send"]) => room_send(ctx, req, id),
-        ("GET", ["push", "key"]) | ("POST", ["push", "subscribe"]) | ("DELETE", ["push", "subscribe"]) | ("POST", ["push", "presence"]) => super::push_routes::route(ctx, req, seg, who),
+        ("GET", ["push", "key"]) | ("POST", ["push", "subscribe"]) | ("DELETE", ["push", "subscribe"]) | ("POST", ["push", "presence"]) | ("GET", ["push", "prefs"]) | ("POST", ["push", "prefs"]) | ("POST", ["push", "native"]) | ("GET", ["push", "inbox"]) => super::push_routes::route(ctx, req, seg, who),
         _ => err(404, "not_found", "There is no such route."),
     }
 }
@@ -189,12 +241,24 @@ pub fn route(ctx: &Ctx, req: &Request, seg: &[&str], who: &Caller) -> Response {
 fn me(ctx: &Ctx, who: &Caller) -> Response {
     let name = ctx.pairing.lock().device_name(&who.device_id).unwrap_or_default();
     let mut v = json!({
-        "deviceId": who.device_id, "name": name, "pcName": ctx.env.pc_name(),
+        "deviceId": who.device_id, "name": name, "pcName": ctx.env.pc_name(), "theme": ctx.env.theme(), "version": env!("CARGO_PKG_VERSION"),
         "caps": who.caps.list(), "groups": ctx.env.groups_on(), "paused": ctx.env.paused(),
         "candidates": ctx.env.candidates(),
+        // The PC's yes, read live from the hub the screen routes enforce (the page only follows it).
+        "canControl": ctx.env.screen_hub().phone_may_control(&who.device_id),
     });
     if ctx.env.spaces_on() {
         v["spaces"] = json!(true);
+    }
+    // life-base: the PC's Labs switches, so the phone page shows its Life and watch screens only when they are on.
+    if crate::potato::labs::life_on() {
+        v["life"] = json!(true);
+    }
+    if crate::potato::labs::watch_on() {
+        v["watch"] = json!(true);
+    }
+    if crate::potato::labs::life_on() || crate::potato::labs::watch_on() {
+        v["today"] = json!(true);
     }
     Response::json(200, &v)
 }
@@ -225,7 +289,14 @@ fn bots(ctx: &Ctx) -> Response {
         200,
         &json!({
             "rev": ctx.changes.rev(), "paused": ctx.env.paused(),
-            "bots": state.bots.iter().filter(|b| !b.archived).map(|b| bot_json(b, has_computer(&s, &b.id))).collect::<Vec<_>>(),
+            "bots": state.bots.iter().filter(|b| !b.archived).map(|b| {
+                let mut v = bot_json(b, has_computer(&s, &b.id));
+                // "Notify me" is not "When it replies": the phone page shows no reply notification for it either.
+                if !crate::potato::notify::pushes_replies(s.root(), &b.id) {
+                    v["quiet"] = json!(true);
+                }
+                v
+            }).collect::<Vec<_>>(),
             "rooms": rooms,
         }),
     )
@@ -248,20 +319,129 @@ fn bot(ctx: &Ctx, req: &Request, id: &str) -> Response {
         Ok(m) => m,
         Err(e) => return store_err(e),
     };
-    let cards = s.open_cards(id).unwrap_or_default();
+    // A card in a group's chat is drawn there (`room`).
+    let mut cards = s.open_cards(id).unwrap_or_default();
+    cards.retain(|c| !crate::potato::cards::in_room(c));
     let job = s.job_view(id).ok().flatten();
     Response::json(
         200,
         &json!({
             "rev": ctx.changes.rev(),
             "bot": bot_json(view, has_computer(&s, id)),
-            "messages": messages.iter().map(message_json).collect::<Vec<_>>(),
+            "messages": messages.iter().map(|m| file_message_json(s.root(), id, m)).collect::<Vec<_>>(),
             "cards": cards.iter().map(card_json).collect::<Vec<_>>(),
+            "live": s.live_cards(id),
             "job": job.map(|j| serde_json::to_value(j).unwrap_or(Value::Null)),
             "work": view.work.as_ref().map(|w| serde_json::to_value(w).unwrap_or(Value::Null)),
             "typing": view.typing,
+            "partial": view.partial,
         }),
     )
+}
+
+enum Pic<'a> {
+    /// A file the person attached: `<stamp>-<n>-<name>` in the bot's attachments folder.
+    Attachment(&'a str),
+    /// A file the bot sent: an artifact id.
+    Artifact(&'a str),
+}
+
+/// The biggest picture the phone is sent (the PC keeps attachments to 2 MB; a bot's own file can be bigger).
+const MAX_PIC_BYTES: u64 = 6 * 1024 * 1024;
+
+/// `%20` and the like back to characters (the router does not do it); `None` for a broken escape or bytes that are not UTF-8.
+fn unescape(raw: &str) -> Option<String> {
+    let b = raw.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push(u8::from_str_radix(raw.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// One picture of a chat, so the phone can show it in the bubble. Only png, jpg, gif and webp, judged by the first bytes
+/// (never svg or html, which could run); the name is checked to be a plain file name, so no path can be reached.
+fn chat_image(ctx: &Ctx, id: &str, pic: Pic) -> Response {
+    let s = match service(ctx) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let gone = || err(404, "not_found", "That picture is gone.");
+    let path = match pic {
+        Pic::Attachment(file) => {
+            let Some(file) = unescape(file) else { return gone() };
+            let file = file.as_str();
+            // The same characters `attachments::safe_name` keeps (letters of any language, digits, `.-_` and space): no separator, no colon.
+            let plain = !file.is_empty() && file.chars().count() <= 120 && !file.starts_with('.') && !file.contains("..")
+                && file.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '));
+            let Ok(dir) = store::brain_dir(s.root(), id) else { return gone() };
+            if !plain {
+                return gone();
+            }
+            dir.join(crate::potato::attachments::FOLDER).join(file)
+        }
+        Pic::Artifact(file) => match crate::potato::artifacts::locate(s.root(), id, file) {
+            Ok((a, path)) if a.kind == crate::potato::artifacts::Kind::Image => path,
+            _ => return gone(),
+        },
+    };
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_PIC_BYTES) {
+        return gone();
+    }
+    let Ok(bytes) = std::fs::read(&path) else { return gone() };
+    let mime = match crate::potato::attachments::image_ext(&bytes) {
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return gone(),
+    };
+    Response::bytes(200, mime, bytes)
+}
+
+/// A file the bot sent, any kind, as a download (`?dl=1`) or to play in the page. Only a kept artifact of this bot can be named
+/// (`artifacts::locate` accepts a plain id and reads the path from the bot's own index), so no path can be reached.
+/// Never sent as a page: html and svg are served as plain bytes the browser will not run.
+fn chat_file(ctx: &Ctx, req: &Request, id: &str, file: &str) -> Response {
+    let s = match service(ctx) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let gone = || err(404, "not_found", "This file is no longer on your PC.");
+    let Some(file) = unescape(file) else { return gone() };
+    let Ok((a, path)) = crate::potato::artifacts::locate(s.root(), id, &file) else { return gone() };
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= crate::potato::artifacts::MAX_SAVE_BYTES as u64) {
+        return gone();
+    }
+    let Ok(bytes) = std::fs::read(&path) else { return gone() };
+    let ext = a.name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "application/octet-stream",
+    };
+    let safe: String = a.name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).collect();
+    let mut r = Response::bytes(200, mime, bytes).with("content-security-policy", "sandbox; default-src 'none'");
+    if req.query_param("dl").is_some() {
+        r = r.with("content-disposition", &format!("attachment; filename=\"{}\"", if safe.is_empty() { "file" } else { &safe }));
+    }
+    r
 }
 
 fn read(ctx: &Ctx, id: &str) -> Response {
@@ -310,7 +490,7 @@ fn send(ctx: &Ctx, req: &Request, id: &str) -> Response {
         match crate::potato::attachments::prepare(&root, id, text, &files, stamp, computer.as_deref()) {
             Err(e) => return store_err(e),
             Ok(prepared) => {
-                let sent = s.send_with_images(id, &prepared.message, &prepared.images);
+                let sent = s.send_with_files(id, &prepared);
                 if sent.is_err() {
                     crate::potato::attachments::forget(&root, id, &prepared.saved);
                 }
@@ -328,7 +508,7 @@ fn send(ctx: &Ctx, req: &Request, id: &str) -> Response {
 }
 
 /// What a phone may answer. Secrets and standing changes stay on the PC:
-/// - a sign-in card can only be dismissed (its last button, "Not now");
+/// - a sign-in card can only be dismissed here (its last button, "Not now"); the Android app signs in through `sign_in.rs`;
 /// - a connector card's first button opens PC settings, so it is not answerable here;
 /// - "Always allow" is never offered (it is a different command and not routed).
 fn answer(ctx: &Ctx, req: &Request, bot: &str, card_id: &str) -> Response {
@@ -349,14 +529,32 @@ fn answer(ctx: &Ctx, req: &Request, bot: &str, card_id: &str) -> Response {
         if card.login.is_some() && index != card.choices.len().checked_sub(1) {
             return err(403, "pc_only", "Sign in on your PC.");
         }
+        if card.wf_save.is_some() && index == Some(0) {
+            return err(403, "pc_only", "Open Potato Bot on your PC to save.");
+        }
         if card.connector.is_some() && index == Some(0) {
             return err(403, "pc_only", "Connect this on your PC.");
         }
     }
-    match s.answer_card(bot, card_id, &given) {
+    match s.answer_card_from(bot, card_id, &given, "phone") {
         Ok(o) => {
             ctx.changes.bump();
             Response::json(200, &json!({ "ok": true, "answer": o.answer }))
+        }
+        Err(e) => store_err(e),
+    }
+}
+
+/// A button of a live card (`watch::live`). Only the fixed set is accepted; the service refuses the rest.
+fn live_act(ctx: &Ctx, bot: &str, card: &str, act: &str) -> Response {
+    let s = match service(ctx) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match s.live_act(bot, card, act) {
+        Ok(v) => {
+            ctx.changes.bump();
+            Response::json(200, &v)
         }
         Err(e) => store_err(e),
     }
@@ -393,10 +591,17 @@ fn room(ctx: &Ctx, id: &str) -> Response {
         Ok(l) => l,
         Err(e) => return err(400, "room_error", &format!("{e:?}")),
     };
+    // wake-core: open questions about a notification, each with the bot that asks. The line with the same id shows where.
+    let place = store::app_room_conversation(id);
+    let cards: Vec<Value> = room
+        .bot_ids
+        .iter()
+        .flat_map(|b| s.open_cards(b).unwrap_or_default().into_iter().filter(|c| c.conversation == place).map(|c| json!({ "bot": b, "card": card_json(&c) })).collect::<Vec<_>>())
+        .collect();
     Response::json(
         200,
         &json!({
-            "rev": ctx.changes.rev(), "room": room_json(&s, &room), "lines": lines,
+            "rev": ctx.changes.rev(), "room": room_json(&s, &room), "lines": lines, "cards": cards,
             "work": s.room_work(id).into_iter().map(|(bot, run)| json!({ "bot": bot, "run": run })).collect::<Vec<_>>(),
             "typing": s.room_typing(id),
         }),

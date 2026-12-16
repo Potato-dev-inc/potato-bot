@@ -1,0 +1,12 @@
+{
+  "name": "potato-keys",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Potato template key server: keys, one PC each, revoke, 7-day lease. NOT deployed (founder decision). No runtime dependencies.",
+  "scripts": {
+    "test": "node --test test/core.test.mjs test/local.test.mjs",
+    "local": "node scripts/local.mjs",
+    "typecheck": "tsc --noEmit -p ."
+  }
+}

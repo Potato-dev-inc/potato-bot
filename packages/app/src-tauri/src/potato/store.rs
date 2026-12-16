@@ -190,6 +190,19 @@ pub enum BrainKind {
     Agents,
     /// Any OpenAI-compatible endpoint: a base URL, a model, and a key of its own.
     Custom,
+    /// An agent from the ACP list (see `acp_brain.rs`), run inside the computer. It can use only this app's tools.
+    Acp,
+    /// Anthropic with the person's Anthropic API key (the Messages API, with tools).
+    Anthropic,
+    /// Anthropic on the person's own plan, through their own the program program.
+    AnthropicPlan,
+}
+
+impl BrainKind {
+    /// A brain that runs its own loop and does not take groups, Spaces or notification wake-ups (yet).
+    pub fn is_own_agent(self) -> bool {
+        matches!(self, BrainKind::Agents | BrainKind::Acp)
+    }
 }
 
 /// A model id as the plan spells it: trimmed, no spaces, at most 200 characters. Anything else is dropped.
@@ -249,6 +262,8 @@ pub struct Settings {
     pub custom: CustomProvider,
     /// The model of the Go brain (a model id from the plan). Empty: the brain's own default.
     pub go_model: String,
+    /// The Anthropic tier both Anthropic brains use: `sonnet`, `haiku` or `opus` (or, for the API key brain, a full `anthropic`-prefixed model id). Empty: Sonnet.
+    pub anthropic_model: String,
     /// The system voice, its speed, and the bots that read their replies aloud (see `voice.rs`).
     pub voice: super::voice::VoiceSettings,
 }
@@ -265,6 +280,7 @@ impl Default for Settings {
             fallbacks: Vec::new(),
             custom: CustomProvider::default(),
             go_model: String::new(),
+            anthropic_model: String::new(),
             voice: super::voice::VoiceSettings::default(),
         }
     }
@@ -289,6 +305,7 @@ pub fn load_settings(root: &Path) -> StoreResult<Settings> {
     settings.fallbacks = super::fallback::clean(settings.brain, &settings.fallbacks);
     settings.custom = settings.custom.cleaned();
     settings.go_model = clean_model_id(Some(&settings.go_model)).unwrap_or_default();
+    settings.anthropic_model = clean_model_id(Some(&settings.anthropic_model)).unwrap_or_default();
     settings.voice = settings.voice.cleaned();
     if !valid_pack(&settings.default_persona) {
         settings.default_persona = "fish".into();
@@ -367,6 +384,30 @@ pub fn app_space_of(conversation_id: &str) -> Option<(&str, &str)> {
     (hex(space, 32) && hex(channel, 16)).then_some((space, channel))
 }
 
+/// Every wake conversation starts with this (`service/wake_flow.rs`). wake-core
+pub const WAKE_PREFIX: &str = "app:wake:";
+
+/// A workflow step that uses the computer (or sends an approved text) runs in `app:wf:<bot>`: a chat of its own, never saved.
+pub const WF_PREFIX: &str = "app:wf:";
+
+/// Every workflow step has a chat of its own, named by its token: `app:wf:<bot>:<token>` (with the computer), or
+/// `app:wake:<bot>:<token>` (without). A turn that was given up can never act under the next step's chat.
+pub fn app_workflow_chat(wake: bool, bot: &str, token: &str) -> String {
+    format!("{}{bot}:{token}", if wake { WAKE_PREFIX } else { WF_PREFIX })
+}
+
+/// `app:wake:<bot>`: the turn a phone notification started. Nothing is ever saved under it.
+pub fn app_wake_conversation(bot: &str) -> String {
+    format!("{WAKE_PREFIX}{bot}")
+}
+
+/// The bot a wake conversation belongs to: `app:wake:<bot>` gives `<bot>`.
+pub fn app_wake_of(conversation_id: &str) -> Option<&str> {
+    // `app:wake:<bot>:<token>` is a workflow step's chat, not a notification's: the bot id check below refuses it.
+    let bot = conversation_id.strip_prefix(WAKE_PREFIX)?;
+    (surface_of(conversation_id).is_some() && crate::companion::model::valid_id(bot)).then_some(bot)
+}
+
 /// A conversation id as a file name: every character that is not a letter, digit, `.`, `_` or `-` is `%XX`.
 pub fn file_stem(conversation_id: &str) -> String {
     let mut out = String::new();
@@ -382,7 +423,8 @@ pub fn file_stem(conversation_id: &str) -> String {
 
 /// `<root>/conversations/<surface>/<stem>.jsonl`; refused for an id that is not well formed.
 pub fn conversation_path(root: &Path, conversation_id: &str) -> StoreResult<PathBuf> {
-    let surface = surface_of(conversation_id).ok_or_else(|| StoreError::new("POTATO_CONVERSATION_INVALID", "That is not a conversation Potato Bot knows."))?;
+    // wake-core: a wake conversation is never a file.
+    let surface = surface_of(conversation_id).filter(|_| !conversation_id.starts_with(WAKE_PREFIX) && !conversation_id.starts_with(WF_PREFIX)).ok_or_else(|| StoreError::new("POTATO_CONVERSATION_INVALID", "That is not a conversation Potato Bot knows."))?;
     Ok(root.join("conversations").join(surface).join(format!("{}.jsonl", file_stem(conversation_id))))
 }
 
@@ -440,6 +482,16 @@ pub struct Message {
     /// A reply's estimated cost in nano-dollars. Not in the conversation file: `service` adds it when listing (`reply_cost.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_nano: Option<u64>,
+    /// The backup model that wrote this reply, when the main model did not answer (`reply_cost.rs`). Not in the conversation file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+    /// The model that wrote this reply (`reply_cost.rs`). Not in the conversation file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A line that counts as inside when the history is read back (`history.rs`): a bot line written in a turn that read no text from outside the chat (no page, app, notification or other bot), or a fixed
+    /// note the app wrote itself (`inside_note`, a card's result). Old lines have no mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clean: bool,
     /// A file the bot sent in this chat (`send_file`): a card with Open and Save. The file itself is kept by
     /// `artifacts`; this row only points at it. Old rows have no `file`; a surface that cannot show one shows `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -463,6 +515,20 @@ pub struct Message {
     /// A peer card: this bot wrote to, or was written to by, another of the owner's bots (`service/peer_flow.rs`). The row is a note; `text` is the message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<PeerCard>,
+    /// Files the person attached: the bubble shows a chip for each (name and size), never the path or the file's text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachChip>,
+}
+
+/// One attached file as the bubble shows it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachChip {
+    pub name: String,
+    pub bytes: usize,
+    pub image: bool,
+    /// The saved file's name inside the bot's attachments folder (`111-1-look.png`): the phone fetches a picture by it.
+    pub file: String,
 }
 
 /// What a peer card needs. `dir` is `out` (this bot asked), `in` (this bot was asked) or `reply` (the other bot answered).
@@ -510,9 +576,18 @@ pub struct DecisionCard {
     /// A sign-in card: the https origin the bot asked to sign in to. The buttons are Sign in, Take over and Not now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// A Vault card: a payment card to fill, or an identity to share. The card shows the bot's words as its claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<super::cards::VaultAsk>,
+    /// wake-core: a question about a phone notification (the buttons are Yes, No, Other and Dismiss).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<super::cards::WakeCardView>,
     /// An approval that may be answered "Always allow" (one exact, non-destructive command class). Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_always_allow: bool,
+    /// A "Save this workflow?" card: the whole workflow text, shown as it is (line breaks kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// Result rows only: `allow_once`, `allow_job`, `deny`, `choice:N` (N counts from 0) or `cancelled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
@@ -567,6 +642,9 @@ impl Message {
             project: None,
             pane_id: None,
             cost_nano: None,
+            answered_by: None,
+            model: None,
+            clean: false,
             file: None,
             chart: None,
             card: None,
@@ -574,6 +652,7 @@ impl Message {
             reactions: Vec::new(),
             change: None,
             peer: None,
+            attachments: Vec::new(),
         }
     }
 }
@@ -611,6 +690,32 @@ pub fn read_messages(root: &Path, conversation_id: &str, limit: usize, home: Opt
             m
         })
         .collect())
+}
+
+/// Only the helper cards and their results (oldest first), from the old and the current file. A line is parsed
+/// only when it names one of those two kinds, so asking "which cards are still open" does not parse a 5000-line
+/// thread (the bot list asks for every bot, on every change). A text that merely contains the word is parsed and
+/// dropped by its real kind. No text is cleaned: the callers read ids only.
+pub fn read_helper_messages(root: &Path, conversation_id: &str) -> StoreResult<Vec<Message>> {
+    fn pick(path: &Path, out: &mut Vec<Message>) -> StoreResult<()> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_error("read a conversation", e)),
+        };
+        for line in text.lines().filter(|l| l.contains("\"helper_card\"") || l.contains("\"helper_result\"")) {
+            let message = serde_json::from_str::<Message>(line).map_err(|e| StoreError::new(INVALID, format!("A conversation file is damaged: {e}.")))?;
+            if matches!(message.kind, MsgKind::HelperCard | MsgKind::HelperResult) {
+                out.push(message);
+            }
+        }
+        Ok(())
+    }
+    let path = conversation_path(root, conversation_id)?;
+    let mut out = Vec::new();
+    pick(&old_path(&path), &mut out)?;
+    pick(&path, &mut out)?;
+    Ok(out)
 }
 
 /// Lines in a conversation file, remembered with the file size they were counted at, so a message is
@@ -782,6 +887,19 @@ pub fn ensure_brain_dirs(root: &Path, bot: &str) -> StoreResult<PathBuf> {
         secure_file::create_private_dir(&dir).map_err(|e| io_error("make the brain folder", e))?;
     }
     brain_dir(root, bot)
+}
+
+/// This install's random secret for the model server's session ids: made once, kept in the app data folder. It keeps no vault
+/// path or user name out of reach of a guess (the id is a keyed hash), and it differs on every PC.
+pub fn session_salt(root: &Path) -> String {
+    let file = root.join("session-salt");
+    if let Some(found) = fs::read_to_string(&file).ok().map(|s| s.trim().to_string()).filter(|s| s.len() >= 32) {
+        return found;
+    }
+    let made: String = (0..4).map(|_| format!("{:08x}", rand::random::<u32>())).collect();
+    let _ = fs::create_dir_all(root);
+    let _ = fs::write(&file, &made);
+    made
 }
 
 fn sha(bytes: &[u8]) -> String {

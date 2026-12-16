@@ -116,6 +116,9 @@ pub struct Job {
     /// What the person wrote that the bot has not picked up yet, oldest first. Kept here so a restart does not lose it:
     /// the message is already in the thread; this is the copy that is sent to the brain again.
     pub queued: Vec<QueuedSend>,
+    /// wake-core: a turn that had read a phone notification started it, so none of its turns may change the bot's settings.
+    /// Kept in the file: a restart or a message in between does not lift it.
+    pub from_wake: bool,
 }
 
 /// The day's action cap a job ran into.
@@ -168,6 +171,7 @@ impl Default for Job {
             summary: None,
             updated_ms: 0,
             queued: Vec::new(),
+            from_wake: false, // wake-core
         }
     }
 }
@@ -401,6 +405,7 @@ pub fn finish(root: &std::path::Path, bot: &str, summary: &str, now: i64) -> Sto
     job.summary = (!summary.is_empty()).then_some(summary);
     job.updated_ms = now;
     save(root, bot, &job)?;
+    super::today_desk::note_job(root, bot, &job.goal, now);
     Ok(job)
 }
 
@@ -454,11 +459,12 @@ fn hours_or_minutes(ms: i64) -> String {
     }
 }
 
-/// The plain line in the thread when a job stops. `steps` is how many steps were finished in all.
-pub fn stop_note(name: &str, why: &str, steps: u64) -> String {
+/// The plain line in the thread when a job stops. It names the limits this job had, after any Keep going.
+pub fn stop_note(name: &str, why: &str, job: &Job) -> String {
+    let steps = job.steps_total;
     let head = match why {
-        reason::TIME_LIMIT => format!("{name}'s job stopped: it reached the time limit of {}.", hours_or_minutes(MAX_JOB_MS)),
-        reason::MONEY_LIMIT => format!("{name}'s job stopped: it reached the spending limit of {}.", dollars(MAX_JOB_NANO)),
+        reason::TIME_LIMIT => format!("{name}'s job stopped: it reached the time limit of {}.", hours_or_minutes(job.max_ms())),
+        reason::MONEY_LIMIT => format!("{name}'s job stopped: it reached the spending limit of {}.", dollars(job.max_nano())),
         reason::NO_PROGRESS => format!("{name}'s job stopped: {MAX_NO_PROGRESS} turns in a row finished nothing new."),
         reason::DAILY_LIMIT => format!("{name}'s job stopped: today's limit is used up. Raise it in Settings or wait until tomorrow."),
         reason::ACTION_LIMIT => format!("{name}'s job stopped: today's computer actions are used up. Raise the limit in Settings or wait until tomorrow."),
@@ -511,6 +517,8 @@ pub fn context(job: &Job, todo: &[open_work::Item], now: i64, restarted: bool) -
         job.turns + 1
     ));
     out.push_str("To-do list:\n");
+    // wake-core: a line kept from a notification is outside text; the bot sees it only when it reads the list itself.
+    let todo: Vec<&open_work::Item> = todo.iter().filter(|i| !super::watch::has_todo_mark(&i.text)).collect();
     if todo.is_empty() {
         out.push_str("(empty)\n");
     }
@@ -594,13 +602,13 @@ pub fn keep_going_text_for_card(name: &str, job: &Job, why: &str) -> (String, St
         ),
         reason::DAILY_LIMIT => (
             format!("{name}'s job is paused: today's spending limit is used up."),
-            format!("Goal: {}. {steps} It cannot work any more today. Keep going works again tomorrow, or right away if you raise the daily limit in Settings. Stop ends the job.", job.goal),
+            format!("Goal: {}. {steps} Raise limit lifts the limit and it goes on at once. Stop ends the job.", job.goal),
         ),
         reason::ACTION_LIMIT => {
             let cap = job.actions_cap.as_ref().map_or(0, |c| c.cap);
             (
                 format!("{name}'s job is paused: it used all {cap} of today's computer actions."),
-                format!("Goal: {}. {steps} It goes on by itself tomorrow, or as soon as you raise \"Computer actions per day\" in Settings. Stop ends the job.", job.goal),
+                format!("Goal: {}. {steps} Raise limit lifts the limit and it goes on at once. Stop ends the job.", job.goal),
             )
         }
         _ => {
@@ -621,6 +629,12 @@ pub struct View {
     /// The newest finished step, or empty.
     pub step: String,
     pub started_ms: i64,
+    /// Working time of the turns that ended (time the PC was off or the app was closed is not in it).
+    pub worked_ms: i64,
+    /// When the open turn began, if one is open: the bar adds the time since.
+    pub turn_started_ms: Option<i64>,
+    /// Steps finished in all.
+    pub steps_total: u64,
     pub spend_nano: u64,
     pub state: Status,
 }
@@ -628,7 +642,7 @@ pub struct View {
 /// The bot's job for the bar: `None` when it never had one.
 pub fn view(root: &std::path::Path, bot: &str) -> Option<View> {
     let job = load(root, bot)?;
-    Some(View { goal: job.goal.clone(), step: job.steps.last().cloned().unwrap_or_default(), started_ms: job.started_ms, spend_nano: job.spent_nano, state: job.status })
+    Some(View { goal: job.goal.clone(), step: job.steps.last().cloned().unwrap_or_default(), started_ms: job.started_ms, worked_ms: job.spent_ms, turn_started_ms: job.turn_started_ms, steps_total: job.steps_total, spend_nano: job.spent_nano, state: job.status })
 }
 
 /// Forgets the owner's decision once the turn that carries it has been sent.

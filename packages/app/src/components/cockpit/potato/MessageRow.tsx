@@ -1,13 +1,18 @@
 // One row of a thread: a bubble, a small centred note, or a helper card. The bot's words are Markdown (no raw HTML; a
 // web link opens in the system browser); yours stay as typed. Each bubble has a hover toolbar (Copy, Reply). Transcript
 // only decides the order and the lines between rows.
-import { useRef, useState, type ReactNode } from 'react';
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
+import { t } from '../../../lib/i18n';
 import { formatWhen, type PotatoMessage, type PotatoTransport, type PotatoVoice } from '../../../lib/potato';
-import { emitQuote } from '../../../lib/potato-thread';
+import { noteText, replyText, STOPPED_TAIL } from '../../../lib/potato-notes';
+import { sizeWord } from '../../../lib/potato-composer';
+import { THREAD_COPY, emitQuote } from '../../../lib/potato-thread';
 import { tauri } from '../../../lib/tauri';
 import { ChatMarkdown } from '../../chat/ChatMarkdown';
 import { DecisionCard } from './DecisionCard';
+import { mentionChips } from './PotatoCharacter';
 import { LoginCard } from './LoginCard';
+import { PaymentCard } from './PaymentCard';
 import { FileCard } from './FileCard';
 import { PlotCard } from './PlotCard';
 import { HelperCard } from './HelperCard';
@@ -42,6 +47,8 @@ export interface MessageRowProps {
   voice?: PotatoVoice;
   /** Above the bubble: in a group, who said it (name and face). Absent in a bot's own thread. */
   header?: ReactNode;
+  /** In a group: its bots. An `@Name` of one of them in the text shows as a chip with the bot's small character. */
+  mentions?: readonly { id: string; name: string }[];
   /** Where Reply sends its quote. Default: the bot (a group passes its own id). */
   quoteTarget?: string;
   /** Whether the Save as file button is offered. Default: yes (a group line is not a message of one bot's thread). */
@@ -50,12 +57,17 @@ export interface MessageRowProps {
   canReact?: boolean;
   /** A sign-in card's Take over: takes the screen and opens the computer. Absent: Take over only answers the card. */
   onTakeOver?: () => Promise<void>;
+  /** The bot's latest reply only: asks the same question again. Absent: no Try again button. */
+  onRetry?: () => void;
+  /** Your latest message only (and only while the bot is not working): Edit brings it back into the box. Absent: no Edit button. */
+  onEdit?: () => void;
 }
 
-export function MessageRow({ row, botId, botName, agentLabel, transport, onChanged, onOpenPane, paneExists, now, openLink = openInBrowser, voice, header, quoteTarget, canSave = true, canReact = true, onTakeOver }: MessageRowProps) {
+function MessageRowView({ row, botId, botName, agentLabel, transport, onChanged, onOpenPane, paneExists, now, openLink = openInBrowser, voice, header, mentions, quoteTarget, canSave = true, canReact = true, onTakeOver, onRetry, onEdit }: MessageRowProps) {
   // The text the person has selected in this bubble (kept for the Quote selection button). Hooks stay above the early returns.
   const bubble = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState('');
+  const chips = useMemo(() => (mentions ? (text: string) => mentionChips(text, mentions) : undefined), [mentions]);
   const readSelection = () => {
     const sel = typeof window !== 'undefined' ? window.getSelection() : null;
     const inside = !!sel && !sel.isCollapsed && !!bubble.current && !!sel.anchorNode && bubble.current.contains(sel.anchorNode);
@@ -87,15 +99,39 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
     const canOpen = m.kind === 'helper_result' && !!m.paneId && !!onOpenPane && (paneExists?.(m.paneId) ?? true);
     return (
       <li className="ck-potato-note" role="note">
-        {m.text}
+        {noteText(m.text)}
         {canOpen && (
           <>
             {' '}
             <button type="button" className="ck-potato-note-open" onClick={() => onOpenPane?.(m.paneId!)}>
-              Open
+              {t('Open')}
             </button>
           </>
         )}
+      </li>
+    );
+  }
+  if (row.type === 'decision' && m.card?.vault?.kind === 'payment') {
+    // A payment card: the app fills the saved card into the page in front. The number never passes through here.
+    const cardId = m.requestId ?? '';
+    return (
+      <li className="ck-potato-card-row" data-needs-you={row.result ? undefined : ''}>
+        <PaymentCard
+          botName={botName}
+          card={m.card}
+          text={m.text}
+          answer={row.result?.card?.answer ?? null}
+          loadOrigin={() => transport.loginOrigin(botId, cardId)}
+          loadCards={() => transport.vaultCards?.() ?? Promise.resolve([])}
+          onFill={async (itemId) => {
+            await transport.fillPayment?.(botId, cardId, itemId);
+            onChanged();
+          }}
+          onNotNow={async () => {
+            await transport.answerCard(botId, cardId, '1');
+            onChanged();
+          }}
+        />
       </li>
     );
   }
@@ -108,7 +144,7 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
       onChanged();
     };
     return (
-      <li className="ck-potato-card-row">
+      <li className="ck-potato-card-row" data-needs-you={row.result ? undefined : ''}>
         <LoginCard
           botName={botName}
           card={m.card}
@@ -129,20 +165,29 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
           }}
           onNotNow={() => answer('2')}
           onForget={async () => (await transport.forgetSite(botId, cardId)).cookiesCleared}
+          loadSaved={transport.vaultLoginMatches ? () => transport.vaultLoginMatches!(botId, cardId) : undefined}
+          onUseSaved={transport.useSavedLogin ? async (itemId) => { await transport.useSavedLogin!(botId, cardId, itemId); onChanged(); } : undefined}
         />
       </li>
     );
   }
   if (row.type === 'decision') {
     return (
-      <li className="ck-potato-card-row">
+      <li className="ck-potato-card-row" data-needs-you={row.result ? undefined : ''}>
         <DecisionCard
           botName={botName}
           card={m.card ?? { kind: 'approval', why: '', choices: [] }}
           text={m.text}
           answer={row.result?.card?.answer ?? null}
+          answeredAt={row.result?.at}
           onAnswer={async (answer) => {
-            await transport.answerCard(botId, m.requestId ?? '', answer);
+            try {
+              await transport.answerCard(botId, m.requestId ?? '', answer);
+            } catch (error) {
+              // Answered elsewhere (the phone) or cancelled: read the thread again so this card shows what happened.
+              onChanged();
+              throw error;
+            }
             onChanged();
           }}
           onAlwaysAllow={async () => {
@@ -155,7 +200,7 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
   }
   if (row.type === 'card') {
     return (
-      <li className="ck-potato-card-row">
+      <li className="ck-potato-card-row" data-needs-you={row.open ? '' : undefined}>
         <HelperCard
           name={botName}
           task={m.text}
@@ -197,11 +242,21 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
         ) : m.chart ? (
           <PlotCard chart={m.chart} />
         ) : row.side === 'bot' ? (
-          <ChatMarkdown text={m.text} onOpenLink={openLink} />
+          <ChatMarkdown text={replyText(m.text)} onOpenLink={openLink} decorateText={chips} />
         ) : (
           <>
-            {m.text}
-            {m.queued && <span className="ck-potato-queued">Queued</span>}
+            {m.text !== '' && (chips ? chips(m.text) : m.text)}
+            {m.attachments && m.attachments.length > 0 && (
+              <ul className="ck-potato-chips" aria-label={t('Attached files')}>
+                {m.attachments.map((f, i) => (
+                  <li key={`${f.name}-${i}`} className="ck-potato-chip">
+                    <span className="ck-potato-chip-name" title={f.name}>{f.name}</span>
+                    <span className="ck-potato-chip-size">{sizeWord(f.bytes)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {m.queued && <span className="ck-potato-queued">{t('Queued')}</span>}
           </>
         )}
       </div>
@@ -209,13 +264,21 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
         text={m.text}
         onReply={() => emitQuote(quoteTarget ?? botId, m.text)}
         costNano={m.costNano}
+        answeredBy={m.answeredBy}
+        model={m.model}
         selectedText={picked}
+        onEdit={row.side === 'you' ? onEdit : undefined}
         onQuoteSelected={(text) => {
           emitQuote(quoteTarget ?? botId, text);
           setPicked('');
         }}
       >
         {row.side === 'bot' && !m.file && !m.chart && <SpeakButton id={m.id} text={m.text} voice={voice} />}
+        {onRetry && row.side === 'bot' && !m.file && !m.chart && (
+          <button type="button" className="ck-potato-action" onClick={onRetry}>
+            {m.text.endsWith(STOPPED_TAIL) ? THREAD_COPY.askAgain : THREAD_COPY.tryAgain}
+          </button>
+        )}
         {canReact && <ReactButton current={reactions} onPick={toggleReaction} />}
         {canSave && !m.file && !m.chart && <SaveAsFile botId={botId} messageId={m.id} files={transport.artifacts} />}
       </HoverActions>
@@ -223,3 +286,27 @@ export function MessageRow({ row, botId, botName, agentLabel, transport, onChang
     </li>
   );
 }
+
+/** The same row in the sense that matters: the same message objects (a re-read of an unchanged thread keeps them), the same place. */
+function sameRow(a: ThreadRow, b: ThreadRow): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type || a.message !== b.message) return false;
+  switch (a.type) {
+    case 'bubble':
+      return a.side === (b as typeof a).side && a.first === (b as typeof a).first;
+    case 'card':
+      return a.open === (b as typeof a).open;
+    case 'decision':
+      return a.result === (b as typeof a).result;
+    default:
+      return true;
+  }
+}
+
+/** A row draws again only when its row, or one of its other props, changed. The page passes stable handlers (see Transcript). */
+export const MessageRow = memo(MessageRowView, (a, b) => {
+  const { row: rowA, ...restA } = a;
+  const { row: rowB, ...restB } = b;
+  const keys = Object.keys(restA) as (keyof typeof restA)[];
+  return sameRow(rowA, rowB) && keys.length === Object.keys(restB).length && keys.every((k) => Object.is(restA[k], restB[k]));
+});

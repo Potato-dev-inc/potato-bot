@@ -401,3 +401,72 @@ fn the_real_zh_tw_clean_pc_answers_mean_ready_with_no_distros() {
     let utf16: Vec<u8> = REAL_LIST_ZH_TW.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
     assert!(says_no_distros(&Output { code: Some(-1), stdout: utf16, stderr: Vec::new() }));
 }
+
+#[test]
+fn a_file_goes_in_as_pm_through_the_send_script_with_its_name_as_an_argument() {
+    let guest = FakeGuest::with_installed("pm-sbx-main");
+    let scratch = Scratch::new("send-file");
+    let src = scratch.0.join("report (final).pdf");
+    std::fs::write(&src, vec![7u8; 150_000]).unwrap();
+    let argv = crate::potato::sandbox::send_script::argv("report (final).pdf", 150_000);
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut sent = Vec::new();
+    let out = guest.wsl().exec_file(&SandboxName::main(), GuestUser::Pm, &refs, &src, SHORT, &mut |n| sent.push(n)).unwrap();
+    assert_eq!(out.code, Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "/home/pm/Uploads/report (final).pdf\n");
+    assert_eq!(sent.last(), Some(&150_000));
+    let call = guest.calls().pop().unwrap();
+    assert!(call.stdin.is_none(), "the file is streamed, never held as stdin bytes");
+    assert!(matches!(call.verb, Verb::Guest { user: GuestUser::Pm, .. }));
+    assert!(call.args.windows(2).any(|w| w == ["-u", "pm"]), "runs as pm");
+    // argv after `--exec`: /bin/sh -c SCRIPT sh DIR NAME SIZE
+    let script = &call.args[call.args.len() - 5];
+    assert!(script.contains("mktemp -p") && script.contains("mv -n --") && script.contains("stat -c %s"));
+    let tail: Vec<&str> = call.args[call.args.len() - 3..].iter().map(String::as_str).collect();
+    assert_eq!(tail, vec!["/home/pm/Uploads", "report (final).pdf", "150000"]);
+}
+
+// ---- the pipe reader's limits: each pipe has its own ------------------------------------------------------------------
+
+fn lines_from(text: Vec<u8>, limits: PipeLimits) -> Vec<String> {
+    let rx = line_reader(std::io::Cursor::new(text), limits);
+    let mut out = Vec::new();
+    while let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        out.push(line);
+    }
+    out
+}
+
+#[test]
+fn the_relay_pipe_stops_at_a_line_over_256_kb_and_keeps_the_lines_before_it() {
+    assert_eq!(PipeLimits::RELAY.line_max, 256 * 1024);
+    let mut text = b"{\"t\":\"ready\"}\n".to_vec();
+    text.extend(vec![b'a'; PipeLimits::RELAY.line_max - 1]);
+    text.extend(b"\nafter\n");
+    assert_eq!(lines_from(text.clone(), PipeLimits::RELAY).len(), 3, "a line that fits the limit with its newline passes");
+    text.truncate(text.len() - 7);
+    text.extend(vec![b'a']);
+    text.extend(b"\nafter\n");
+    assert_eq!(lines_from(text, PipeLimits::RELAY), vec!["{\"t\":\"ready\"}".to_string()], "one byte over ends the pipe: nothing after it is read");
+}
+
+#[test]
+fn the_secret_hub_pipe_still_takes_an_answer_of_about_4_mb_on_one_line() {
+    assert!(PipeLimits::HUB.line_max >= 8 * 1024 * 1024 && PipeLimits::HUB.queue < PipeLimits::RELAY.queue);
+    let big = "x".repeat(4 * 1024 * 1024 + 4096);
+    let mut text = big.clone().into_bytes();
+    text.extend(b"\nnext\n");
+    assert_eq!(lines_from(text.clone(), PipeLimits::HUB), vec![big, "next".to_string()]);
+    assert_eq!(lines_from(text, PipeLimits::RELAY).len(), 0, "the relay's limit would have cut it, which is why the hub has its own");
+    let too_long = vec![b'y'; PipeLimits::HUB.line_max + 1];
+    assert!(lines_from(too_long, PipeLimits::HUB).is_empty(), "the hub is bounded too");
+}
+
+#[test]
+fn each_pipe_is_started_with_its_own_limits() {
+    let mod_rs = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/potato/sandbox/mod.rs")).unwrap().replace('\r', "");
+    for (what, limit) in [("secret_hub::HUB_PATH", "PipeLimits::HUB"), ("relay_pipe::RELAY_PATH", "PipeLimits::RELAY")] {
+        let line = mod_rs.lines().find(|l| l.contains("spawn_piped_root") && l.contains(what)).expect(what);
+        assert!(line.contains(limit), "{line}");
+    }
+}

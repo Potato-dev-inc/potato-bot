@@ -163,8 +163,13 @@
 }
 .cockpit .ck-artifact-badge {
   flex: none;
+  width: 78px;
+  box-sizing: border-box;
   height: 18px;
   padding: 0 6px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid var(--sep);
   border-radius: 6px;
   color: var(--label-3);
@@ -325,7 +330,7 @@
   white-space: nowrap;
 }
 .cockpit .ck-artifact-save:disabled {
-  opacity: 0.6;
+  opacity: 0.4;
   cursor: default;
 }
 .cockpit .ck-artifact-saved,

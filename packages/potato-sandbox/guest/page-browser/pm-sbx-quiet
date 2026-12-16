@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Quiet the sandbox's own user (pm) before the app types a password or a card into the browser, as root, over stdin.
+
+Why: the bot's shell commands run as pm, the same user as Chrome and its debug port. A program the bot started earlier can
+stay running, attach to that port or watch the page, and read what the app fills. Blocking new calls does not stop it.
+
+  snapshot   Once, right after the desktop is up (no bot program has run yet): write the pm processes that are the desktop's
+             own (/run/pm-sbx/infra.pids, root only: pid and start time). Only root-owned programs are taken, no shell and
+             no script interpreter unless its script is root-owned.
+  fill       Kill every process of pm that is neither Chrome (the program file is under /opt/google/chrome) nor in the
+             snapshot, until none is left, then check that nothing but those holds a connection to Chrome's debug port.
+             Only the Chrome that serves the page tool's debug port, and its own child processes, count as Chrome: any other
+             Chrome (one the bot started) is stopped too. That Chrome must not carry a flag or a library that lets code or a
+             proxy into it, screen sharing must not take orders from the bot, and Chrome's Vault rules must be in place.
+             Exit 0 and one JSON line on success. 3: no snapshot. 4: a process would not die. 5: a stranger holds the port.
+             6: the browser or the screen sharing is not as the app set it up (restart the bot's computer).
+             Not covered: a Chrome the bot launched under its own debugger (a normal launch also ends with Chrome's parent
+             gone, so the two cannot be told apart afterwards); closing that needs the bot and Chrome to be different users.
+
+The /proc folder, the snapshot file and the kill are parameters so the tests can feed fake ones.
+"""
+
+import json
+import os
+import signal
+import sys
+import time
+
+CHROME_DIR = "/opt/google/chrome/"
+CDP_PORT = int(os.environ.get("PM_QUIET_CDP_PORT", "9320"))
+# Chrome rules for a fill, written as root at desktop start: no extension (one could read every page), no proxy and no
+# secure-DNS server of the bot's choosing (either could send the shop's traffic through a stranger). Chrome merges this file
+# with the sandbox's own policy file.
+POLICY = os.environ.get("PM_QUIET_POLICY", "/etc/opt/chrome/policies/managed/pm-sbx-vault.json")
+POLICY_TEXT = json.dumps({"ExtensionInstallBlocklist": ["*"], "ProxyMode": "direct", "DnsOverHttpsMode": "off"}) + "\n"
+# Browser flags that load code, a proxy or a log of the traffic into Chrome.
+DENIED_FLAGS = ("--load-extension", "--disable-extensions-except", "--renderer-cmd-prefix", "--utility-cmd-prefix", "--gpu-launcher",
+                "--browser-subprocess-path", "--ppapi-plugin-launcher", "--remote-allow-origins", "--remote-debugging-pipe",
+                "--log-net-log", "--net-log-capture-mode", "--enable-logging", "--v", "--vmodule", "--js-flags", "--proxy-server",
+                "--proxy-pac-url", "--proxy-auto-detect", "--host-resolver-rules", "--host-rules", "--ignore-certificate-errors",
+                "--ignore-certificate-errors-spki-list", "--auto-open-devtools-for-tabs", "--disable-web-security",
+                "--ssl-key-log-file", "--user-data-dir-for-net-export")
+PROXY_VARS = ("http_proxy", "https_proxy", "all_proxy", "auto_proxy", "ftp_proxy")
+SNAPSHOT = "/run/pm-sbx/infra.pids"
+SYSTEM_DIRS = ("/usr/", "/opt/", "/bin/", "/sbin/", "/lib/")
+SHELLS = ("sh", "bash", "dash", "zsh", "ash", "fish", "busybox", "env", "java", "awk", "gawk", "mawk", "sed", "expect", "nodejs")
+VERSIONED = ("python", "perl", "ruby", "node", "lua", "php", "tclsh")
+# Installed programs that relay a port, tunnel out, record the screen or watch other programs: never the desktop's own, even when
+# a snapshot is taken again after an app restart while a bot's program is still running.
+NEVER = ("socat", "nc", "ncat", "netcat", "ssh", "autossh", "sshpass", "curl", "wget", "websocat", "chisel", "ngrok",
+         "cloudflared", "frpc", "gdb", "strace", "ltrace", "tmux", "screen", "script", "ffmpeg", "xwd", "import", "scrot",
+         "gst-launch-1.0", "xinput", "xev", "xdotool", "vncviewer", "xtightvncviewer", "nohup", "setsid", "timeout", "watch")
+
+
+class Quiet(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _read(path, mode="r"):
+    try:
+        with open(path, mode) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def procs(proc, uid):
+    """The live processes of `uid`: {pid: (start, exe, argv)}. Zombies and kernel threads are left out."""
+    found = {}
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        status = _read(f"{proc}/{name}/status")
+        stat = _read(f"{proc}/{name}/stat")
+        if status is None or stat is None:
+            continue
+        owner = next((l.split()[1] for l in status.splitlines() if l.startswith("Uid:")), None)
+        if owner != str(uid):
+            continue
+        after = stat[stat.rfind(")") + 2:].split()  # state, ppid, ... starttime is field 22 of the whole line
+        if not after or after[0] == "Z" or len(after) < 20:
+            continue
+        try:
+            exe = os.readlink(f"{proc}/{name}/exe")
+        except OSError:
+            exe = ""
+        argv = [a for a in (_read(f"{proc}/{name}/cmdline") or "").split("\0") if a != ""]
+        found[int(name)] = (after[19], exe.replace(" (deleted)", ""), argv)
+    return found
+
+
+def is_chrome(exe):
+    return exe.startswith(CHROME_DIR)
+
+
+def parents(proc):
+    found = {}
+    for name in os.listdir(proc):
+        stat = _read(f"{proc}/{name}/stat") if name.isdigit() else None
+        if stat:
+            after = stat[stat.rfind(")") + 2:].split()
+            if len(after) > 1 and after[1].isdigit():
+                found[int(name)] = int(after[1])
+    return found
+
+
+def browsers(ours):
+    """Chrome's main process that serves the page tool's debug port (normally one)."""
+    flag = f"--remote-debugging-port={CDP_PORT}"
+    return {pid for pid, (_s, exe, argv) in ours.items()
+            if is_chrome(exe) and flag in argv and not any(a.startswith("--type=") for a in argv)}
+
+
+def chrome_tree(proc, ours):
+    """That Chrome and every Chrome process below it. Another Chrome is not the page tool's and is stopped like any program."""
+    tops, up, keep = browsers(ours), parents(proc), set()
+    for pid, (_s, exe, _a) in ours.items():
+        at = pid
+        for _ in range(64):
+            if at in tops:
+                if is_chrome(exe):
+                    keep.add(pid)
+                break
+            at = up.get(at)
+            if at is None:
+                break
+    return keep
+
+
+def tampered(proc, ours, known):
+    """Why the browser or the screen sharing cannot be trusted with a secret, or None."""
+    # Only a direct parent may trace a program (Yama 1+). Without that, a program of the bot could have put code into the
+    # desktop's own programs, which are not stopped.
+    if (_read(f"{proc}/sys/kernel/yama/ptrace_scope") or "0").strip() in ("", "0"):
+        return "Programs of the same user can look into each other here"
+    recorded = lambda pid: pid in ours and (str(pid), ours[pid][0]) in known
+    for pid in browsers(ours):
+        for a in ours[pid][2]:
+            if any(a == f or a.startswith(f + "=") for f in DENIED_FLAGS) or                     (a.startswith("--remote-debugging-address") and a != "--remote-debugging-address=127.0.0.1"):
+                return f"The browser was started with {a.split('=', 1)[0]}"
+        env = [e.split("=", 1) for e in (_read(f"{proc}/{pid}/environ") or "").split("\0") if "=" in e]
+        for key, value in env:
+            if key == "LD_LIBRARY_PATH" and all(p.startswith(CHROME_DIR.rstrip("/")) for p in value.split(":") if p):
+                continue  # Chrome's own start script points it at its own folder
+            if key.startswith("LD_") or key.lower() in PROXY_VARS or key == "SSLKEYLOGFILE":
+                return f"The browser was started with {key} set"
+    for pid, (_s, exe, argv) in ours.items():  # a copy that is not the desktop's own is stopped anyway
+        if recorded(pid) and os.path.basename(exe) == "x11vnc" and (not {"-localhost", "-novncconnect", "-noremote"} <= set(argv)
+                                                   or any(a.startswith("-connect") or a.startswith("-reflect") for a in argv)):
+            return "The screen sharing is from an older version and can be told to connect elsewhere"
+    if _read(POLICY) != POLICY_TEXT:
+        return "Chrome's Vault rules are not in place"
+    return None
+
+
+def write_policy():
+    if not os.path.isdir(os.path.dirname(os.path.dirname(POLICY))):
+        return  # Chrome is not installed
+    os.makedirs(os.path.dirname(POLICY), exist_ok=True)
+    with open(POLICY + ".tmp", "w") as f:
+        f.write(POLICY_TEXT)
+    os.chmod(POLICY + ".tmp", 0o644)
+    os.replace(POLICY + ".tmp", POLICY)
+
+
+def root_owned_script(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return path.startswith(("/usr/", "/opt/")) and st.st_uid == 0 and not st.st_mode & 0o022
+
+
+def system_program(exe, argv):
+    """True for a program the sandbox image or this app installed (not something the bot could have put there)."""
+    if not exe.startswith(SYSTEM_DIRS):
+        return False
+    base = os.path.basename(exe)
+    if base in NEVER:
+        return False
+    if base not in SHELLS and not base.startswith(VERSIONED):
+        return True
+    for arg in argv[1:]:
+        if arg.startswith("-"):
+            if arg in ("-c", "-m", "-e", "-"):
+                return False
+            continue
+        return root_owned_script(arg)
+    return False
+
+
+def snapshot(proc, uid, path):
+    lines = [f"{pid} {start}" for pid, (start, exe, argv) in sorted(procs(proc, uid).items()) if system_program(exe, argv)]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    return len(lines)
+
+
+def load_snapshot(path):
+    text = _read(path)
+    if text is None:
+        raise Quiet(3, "The sandbox did not record its own programs, so the bot's programs cannot be told apart.")
+    return {tuple(l.split()) for l in text.splitlines() if l.strip()}
+
+
+def strangers(proc, uid, known):
+    ours = procs(proc, uid)
+    keep = chrome_tree(proc, ours)
+    return {pid: p for pid, p in ours.items() if pid not in keep and (str(pid), p[0]) not in known}
+
+
+def debug_ports(proc, uid):
+    ports = set()
+    for _start, exe, argv in procs(proc, uid).values():
+        if is_chrome(exe):
+            for a in argv:
+                if a.startswith("--remote-debugging-port="):
+                    ports.add(int(a.split("=", 1)[1]))
+    return ports
+
+
+def port_holders(proc, port):
+    """Pids with a socket that listens on, or is connected to or from, loopback `port`."""
+    inodes = set()
+    for table in ("tcp", "tcp6"):
+        text = _read(f"{proc}/net/{table}") or ""
+        for line in text.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) > 9 and (int(parts[1].rsplit(":", 1)[1], 16) == port or int(parts[2].rsplit(":", 1)[1], 16) == port):
+                inodes.add(parts[9])
+    holders = set()
+    for name in os.listdir(proc):
+        if not name.isdigit():
+            continue
+        try:
+            for fd in os.listdir(f"{proc}/{name}/fd"):
+                try:
+                    link = os.readlink(f"{proc}/{name}/fd/{fd}")
+                except OSError:
+                    continue
+                if link.startswith("socket:[") and link[8:-1] in inodes:
+                    holders.add(int(name))
+        except OSError:
+            continue
+    return holders
+
+
+def fill(proc, uid, path, kill=os.kill, sleep=time.sleep):
+    known = load_snapshot(path)
+    # Checked before anything is stopped, so a refusal stops nothing. A port served by no Chrome (or by two) is not the page
+    # tool's browser as the app knows it: stopping "everything else" could then take Chrome's own processes.
+    ours = procs(proc, uid)
+    if len(browsers(ours)) != 1:
+        raise Quiet(6, f"No single browser serves the page tool's port {CDP_PORT}, so it is not safe to fill. Open the page again and retry.")
+    why = tampered(proc, ours, known)
+    if why:
+        raise Quiet(6, why + ", so it is not safe to fill. Restart the bot's computer and try again.")
+    killed = 0
+    for _ in range(6):
+        loose = strangers(proc, uid, known)
+        if not loose:
+            break
+        for pid in loose:
+            try:
+                kill(pid, getattr(signal, "SIGKILL", 9))
+            except OSError:
+                pass
+        killed += len(loose)
+        sleep(0.15)
+    else:
+        if strangers(proc, uid, known):
+            raise Quiet(4, "Some of the bot's programs would not stop.")
+    ours = procs(proc, uid)
+    keep = chrome_tree(proc, ours)
+    for port in debug_ports(proc, uid):
+        for pid in port_holders(proc, port):
+            p = ours.get(pid)
+            if p is not None and pid not in keep and (str(pid), p[0]) not in known:
+                raise Quiet(5, "Another program is connected to the browser's control port.")
+    return killed
+
+
+def main(argv):
+    proc, path = os.environ.get("PM_QUIET_PROC", "/proc"), os.environ.get("PM_QUIET_SNAPSHOT", SNAPSHOT)
+    if "PM_QUIET_UID" in os.environ:
+        uid = int(os.environ["PM_QUIET_UID"])
+    else:
+        import pwd
+
+        uid = pwd.getpwnam("pm").pw_uid
+    try:
+        if argv[1:] == ["snapshot"]:
+            write_policy()
+            print(json.dumps({"ok": True, "kept": snapshot(proc, uid, path)}))
+        elif argv[1:] == ["fill"]:
+            print(json.dumps({"ok": True, "killed": fill(proc, uid, path)}))
+        else:
+            raise Quiet(2, "usage: snapshot | fill")
+    except Quiet as e:
+        print(json.dumps({"ok": False, "code": e.code, "message": str(e)}))
+        return e.code
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

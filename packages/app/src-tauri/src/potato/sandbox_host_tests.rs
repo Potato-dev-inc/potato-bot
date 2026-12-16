@@ -13,7 +13,7 @@ use super::sandbox::manager::{Events, InstallView, Manager, NoEvents, WizardAnsw
 use super::sandbox::screen::{self, Audience, Mode, ScreenHub};
 use super::sandbox::wsl::SandboxName;
 use super::sandbox::{FakeSandbox, Recorded, Sandbox};
-use super::sandbox_host::{sync_into, usable_of, wire_into};
+use super::sandbox_host::{sync_into, sync_keeping, usable_of, wire_into};
 use super::service_tests::Rig;
 
 fn fake(installed: bool) -> Arc<dyn Sandbox> {
@@ -142,7 +142,7 @@ fn nothing_is_offered_until_the_sandbox_is_set_up_and_not_after_it_is_removed() 
 
     // made, not set up: no port, nothing for the panel
     assert!(sync_into(true, Some(&manager), &hub).is_none());
-    assert_eq!(link_error(&hub), "SANDBOX_NOT_INSTALLED");
+    assert_eq!(link_error(&hub), "SCREEN_NOT_RUNNING", "the panel has the sandbox and says it is not running");
 
     // the wizard's install ends: the manager says "changed" and the wiring follows
     let options = manager.prepare_install(&WizardAnswers { look: "ubuntu".to_string(), uses: vec!["coding".to_string()], ..WizardAnswers::default() }).unwrap();
@@ -158,7 +158,7 @@ fn nothing_is_offered_until_the_sandbox_is_set_up_and_not_after_it_is_removed() 
     // removed: both let go
     manager.remove("remove").unwrap();
     assert_eq!(*events.ports.lock(), vec![true, true, true, false], "removed: no port");
-    assert_eq!(link_error(&hub), "SANDBOX_NOT_INSTALLED");
+    assert_eq!(link_error(&hub), "SCREEN_NOT_RUNNING");
 }
 
 #[test]
@@ -171,6 +171,7 @@ fn labs_off_offers_nothing_even_when_a_sandbox_is_set_up() {
     assert_eq!(link_error(&hub), "SCREEN_NOT_RUNNING");
     assert!(sync_into(false, Some(&manager), &hub).is_none(), "switch off: no port");
     assert_eq!(link_error(&hub), "SANDBOX_NOT_INSTALLED", "switch off: the panel has no sandbox");
+    assert!(sync_into(true, None, &hub).is_none() && link_error(&hub) == "SANDBOX_NOT_INSTALLED", "no manager yet: nothing to give");
     assert!(usable_of(true, None).is_none(), "no manager yet");
 }
 
@@ -200,4 +201,41 @@ fn the_app_handle_is_given_to_the_sandbox_host_before_the_saved_settings_build_i
 #[test]
 fn a_release_build_never_looks_in_the_source_tree_for_the_guest_files() {
     assert!(super::sandbox_host::guest_root().is_none() || cfg!(test));
+}
+
+#[test]
+fn a_sync_during_a_transient_status_never_leaves_the_screen_without_a_source() {
+    let hub = ScreenHub::new();
+    hub.set_enabled(true);
+    let sandbox = Arc::new(FakeSandbox::new());
+    let manager = manager_of(sandbox.clone(), Arc::new(NoEvents));
+
+    // mid-restart: the status cannot be read (an Err is not "not installed"); the panel still has the sandbox
+    sandbox.fail_status(true);
+    let (port, unreadable) = sync_keeping(true, Some(&manager), &hub, None);
+    assert!(port.is_none() && unreadable, "nothing to keep yet, and the caller is told to look again");
+    assert_eq!(link_error(&hub), "SCREEN_NOT_RUNNING", "the hub has its source, not 'not set up yet'");
+
+    // the lifecycle change ends: the port is back
+    sandbox.fail_status(false);
+    let (port, unreadable) = sync_keeping(true, Some(&manager), &hub, None);
+    assert!(port.is_some() && !unreadable);
+    assert_eq!(link_error(&hub), "SCREEN_NOT_RUNNING");
+
+    // a later unreadable status keeps the port that was wired instead of unwiring it
+    sandbox.fail_status(true);
+    let (kept, _) = sync_keeping(true, Some(&manager), &hub, port.as_ref());
+    assert!(kept.is_some_and(|k| Arc::ptr_eq(&k.lease, hub.lease())), "the previous wiring is kept on an Err");
+}
+
+#[test]
+fn a_not_installed_moment_before_the_set_up_ends_still_gives_a_working_hub_and_the_port_recovers() {
+    let hub = ScreenHub::new();
+    hub.set_enabled(true);
+    let manager = manager_of(Arc::new(FakeSandbox::not_installed()), Arc::new(NoEvents));
+    assert!(sync_into(true, Some(&manager), &hub).is_none(), "not set up: no port");
+    assert_eq!(link_error(&hub), "SCREEN_NOT_RUNNING", "but the hub already has the sandbox");
+    let options = manager.prepare_install(&WizardAnswers { look: "ubuntu".to_string(), uses: vec!["coding".to_string()], ..WizardAnswers::default() }).unwrap();
+    manager.run_install(&options);
+    assert!(sync_into(true, Some(&manager), &hub).is_some(), "after the change the port is back");
 }

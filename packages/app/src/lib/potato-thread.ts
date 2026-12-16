@@ -2,16 +2,24 @@
 // phase keeps its client code here (time and day separators, the unread divider, tool activity, the quote event), not in
 // lib/potato.ts. No React in this file.
 import type { PotatoMessage } from './potato';
+import { getLocale, localized, t } from './i18n';
 
-export const THREAD_COPY = {
+export const THREAD_COPY = localized({
   messages: 'Messages',
+  more: 'More options',
   panelShortcut: 'Ctrl+Shift+B',
   today: 'Today',
   yesterday: 'Yesterday',
   newMessages: 'New',
   jump: 'Jump to latest',
+  needsAnswer: (n: number) => (n === 1 ? t('1 thing needs you') : t('{n} things need you', { n })),
   copy: 'Copy',
   copied: 'Copied',
+  copyFailed: 'Could not copy',
+  tryAgain: 'Try again',
+  askAgain: 'Ask again',
+  edit: 'Edit',
+  editLabel: 'Edit your message and send it again',
   reply: 'Reply',
   react: 'React',
   reactPick: 'Pick a reaction',
@@ -24,8 +32,8 @@ export const THREAD_COPY = {
   failed: 'Failed',
   gotResult: 'Got a result',
   quoting: 'Replying to',
-  empty: (name: string) => `Say hello to ${name}.`,
-};
+  empty: (name: string) => t('Say hello to {name}.', { name }),
+});
 
 // ---- time and day separators ----------------------------------------------------------------------
 
@@ -35,6 +43,7 @@ export const TIME_GAP_MS = 15 * 60 * 1000;
 /** "12:11 AM": built by hand so the words are the same on every machine. */
 export function clockLabel(at: number): string {
   const d = new Date(at);
+  if (getLocale() === 'zh-TW') return d.toLocaleTimeString('zh-TW', { hour: 'numeric', minute: '2-digit' });
   const h = d.getHours();
   const mm = String(d.getMinutes()).padStart(2, '0');
   return `${h % 12 === 0 ? 12 : h % 12}:${mm} ${h < 12 ? 'AM' : 'PM'}`;
@@ -59,6 +68,10 @@ export function dayLabel(at: number, now: number): string {
   if (days === 0) return THREAD_COPY.today;
   if (days === 1) return THREAD_COPY.yesterday;
   const d = new Date(at);
+  if (getLocale() === 'zh-TW') {
+    if (days > 1 && days < 7) return d.toLocaleDateString('zh-TW', { weekday: 'long' });
+    return d.toLocaleDateString('zh-TW', d.getFullYear() === new Date(now).getFullYear() ? { month: 'long', day: 'numeric' } : { year: 'numeric', month: 'long', day: 'numeric' });
+  }
   if (days > 1 && days < 7) return WEEKDAYS[d.getDay()];
   const base = `${MONTHS[d.getMonth()]} ${d.getDate()}`;
   return d.getFullYear() === new Date(now).getFullYear() ? base : `${base}, ${d.getFullYear()}`;
@@ -100,14 +113,15 @@ export interface ToolStep {
 
 export type ToolGroup = 'computer' | 'helper' | 'other';
 
-const TOOL_LABELS: Record<string, string> = {
+export const TOOL_LABELS: Record<string, string> = {
   computer_observe: 'Looked at the screen',
   computer_act: 'Used the mouse and keyboard',
   browser_navigate: 'Opened a page',
+  web_search: 'Searched the web',
   browser_snapshot: 'Read the page',
   browser_act: 'Used the page',
   ask_person_for_screen: 'Asked you for the screen',
-  ask_helper: 'Asked a helper',
+  ask_helper: 'Asked an agent',
   memory_search: 'Looked through its memory',
   memory_open: 'Opened a memory',
   memory_timeline: 'Looked through its memory',
@@ -121,23 +135,24 @@ export function toolGroup(tool: string): ToolGroup {
 }
 
 export function toolLabel(tool: string): string {
-  return TOOL_LABELS[tool] ?? `Used ${tool.replace(/_/g, ' ')}`;
+  const known = TOOL_LABELS[tool];
+  return known ? t(known) : t('Used {tool}', { tool: tool.replace(/_/g, ' ') });
 }
 
-const FAILURES: Record<string, string> = {
+export const FAILURES: Record<string, string> = {
   LEASE_LOST: 'The screen changed hands.',
   LEASE_NOT_HOLDER: 'It did not have the screen.',
   PERSON_HAS_SCREEN: 'You had the screen.',
   DAILY_LIMIT: 'Hit the daily limit.',
-  SANDBOX_DAILY_CAP: "Paused: the bot used today's computer actions. It goes on tomorrow, or when you raise the limit in Settings > Potato Bot.",
-  ACTION_LIMIT: "Paused: the bot used today's computer actions. It goes on tomorrow, or when you raise the limit in Settings > Potato Bot.",
+  SANDBOX_DAILY_CAP: "Paused: the helper used today's computer actions. It goes on tomorrow, or when you raise the limit in Settings > Potato Bot.",
+  ACTION_LIMIT: "Paused: the helper used today's computer actions. It goes on tomorrow, or when you raise the limit in Settings > Potato Bot.",
 };
 
 function failureWords(code: string): string {
   const known = FAILURES[code];
-  if (known) return known;
+  if (known) return t(known);
   const words = code.toLowerCase().replace(/_/g, ' ').trim();
-  return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}.` : 'It did not work.';
+  return words ? `${words.charAt(0).toUpperCase()}${words.slice(1)}.` : t('It did not work.');
 }
 
 const SUMMARY_MAX = 110;
@@ -145,10 +160,10 @@ const shorten = (text: string, max: number): string => (text.length > max ? `${t
 
 /** Text that is only a JSON object or list. Never shown as words. */
 export function isRawJson(text: string): boolean {
-  const t = text.trim();
-  if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']')))) return false;
+  const s = text.trim();
+  if (!((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('[') && s.endsWith(']')))) return false;
   try {
-    JSON.parse(t);
+    JSON.parse(s);
     return true;
   } catch {
     return false;
@@ -202,28 +217,28 @@ export function previewLine(line: string): string {
   const text = line.trim();
   const step = toolStep({ id: '', text });
   if (step) {
-    const head = step.group === 'computer' ? 'Used the computer' : step.group === 'helper' ? 'Started a helper' : step.label;
-    return step.ok ? head : `${head} · failed`;
+    const head = step.group === 'computer' ? t('Used the computer') : step.group === 'helper' ? t('Started an agent') : step.label;
+    return step.ok ? head : t('{head} · failed', { head });
   }
   if (/^[{[]/.test(text)) return THREAD_COPY.gotResult;
   return line;
 }
 
 export function stepsWord(n: number): string {
-  return n === 1 ? '1 step' : `${n} steps`;
+  return n === 1 ? t('1 step') : t('{n} steps', { n });
 }
 
-/** The one line over a run of steps: "Used the computer · 3 steps", "Started a helper". */
+/** The one line over a run of steps: "Used the computer · 3 steps", "Started an agent". */
 export function activityTitle(steps: readonly ToolStep[]): string {
   const n = steps.length;
   const groups = new Set(steps.map((s) => s.group));
   const failed = steps.filter((s) => !s.ok).length;
   let head: string;
-  if (groups.size === 1 && groups.has('computer')) head = `Used the computer · ${stepsWord(n)}`;
-  else if (groups.size === 1 && groups.has('helper')) head = n === 1 ? 'Started a helper' : `Asked helpers · ${stepsWord(n)}`;
+  if (groups.size === 1 && groups.has('computer')) head = t('Used the computer · {steps}', { steps: stepsWord(n) });
+  else if (groups.size === 1 && groups.has('helper')) head = n === 1 ? t('Started an agent') : t('Asked agents · {steps}', { steps: stepsWord(n) });
   else if (n === 1) head = steps[0].label;
-  else head = `Used tools · ${stepsWord(n)}`;
-  return failed > 0 ? `${head} · ${failed} failed` : head;
+  else head = t('Used tools · {steps}', { steps: stepsWord(n) });
+  return failed > 0 ? t('{head} · {failed} failed', { head, failed }) : head;
 }
 
 // ---- reply: quote into the composer -----------------------------------------------------------------
@@ -249,6 +264,22 @@ export function emitQuote(botId: string, text: string, target: Pick<Window, 'dis
   target.dispatchEvent(new CustomEvent<PotatoQuoteDetail>(POTATO_QUOTE_EVENT, { detail: { botId, text: quoteExcerpt(text) } }));
 }
 
+/** The window event the Edit button sends: the composer swaps its box for this text (it does not rewrite the thread). */
+export const POTATO_EDIT_EVENT = 'pm:potato-edit';
+
+export function emitEdit(botId: string, text: string, target: Pick<Window, 'dispatchEvent'> = window): void {
+  target.dispatchEvent(new CustomEvent<PotatoQuoteDetail>(POTATO_EDIT_EVENT, { detail: { botId, text } }));
+}
+
+/** The latest line the person typed (not a file), the one Edit and the Up arrow bring back. Null when there is none. */
+export function lastEditable<M extends { from: { kind: string }; kind: string; text: string; file?: unknown; chart?: unknown }>(messages: readonly M[]): M | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.from.kind === 'you' && m.kind === 'text' && !m.file && !m.chart && m.text.trim() !== '') return m;
+  }
+  return null;
+}
+
 // ---- a failed step: Try again or Take control ------------------------------------------------------
 
 /** What "Try again" sends, as the person. The same words the composer would send. */
@@ -258,14 +289,15 @@ export const TAKE_CONTROL_LABEL = 'Take control';
 export const FAILED_STEP_FALLBACK = "Couldn't finish that step";
 
 /** The plain verb of each tool, as the folded line says it: "Couldn't open the page". */
-const PLAIN_VERBS: Record<string, string> = {
+export const PLAIN_VERBS: Record<string, string> = {
   computer_observe: 'look at the screen',
   computer_act: 'use the mouse and keyboard',
   browser_navigate: 'open the page',
+  web_search: 'search the web',
   browser_snapshot: 'read the page',
   browser_act: 'click on the page',
   ask_person_for_screen: 'ask you for the screen',
-  ask_helper: 'ask a helper',
+  ask_helper: 'ask an agent',
   memory_search: 'search its memory',
   memory_open: 'open a memory',
   memory_timeline: 'read its memory',
@@ -289,5 +321,5 @@ export function failedStepOffer(steps: readonly ToolStep[], before: ToolStep | n
   const previous = steps.length >= 2 ? steps[steps.length - 2] : before;
   const twice = previous !== null && !previous.ok && previous.tool === last.tool;
   const verb = PLAIN_VERBS[last.tool];
-  return { text: verb ? `Couldn't ${verb}` : FAILED_STEP_FALLBACK, action: twice ? 'take-control' : 'try-again' };
+  return { text: verb ? t("Couldn't {verb}", { verb: t(verb) }) : t(FAILED_STEP_FALLBACK), action: twice ? 'take-control' : 'try-again' };
 }

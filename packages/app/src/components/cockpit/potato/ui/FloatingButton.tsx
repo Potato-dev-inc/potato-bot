@@ -7,14 +7,16 @@ export interface FloatingButtonProps {
   label: string;
   title?: string;
   pressed?: boolean;
+  /** For a button that opens a small menu: whether it is open. */
+  expanded?: boolean;
   onClick: () => void;
   className?: string;
   children: ReactNode;
 }
 
-export function FloatingButton({ label, title, pressed, onClick, className = '', children }: FloatingButtonProps) {
+export function FloatingButton({ label, title, pressed, expanded, onClick, className = '', children }: FloatingButtonProps) {
   return (
-    <button type="button" className={`ck-potato-float ${className}`.trim()} aria-label={label} title={title ?? label} aria-pressed={pressed} onClick={onClick}>
+    <button type="button" className={`ck-potato-float ${className}`.trim()} aria-label={label} title={title ?? label} aria-pressed={pressed} aria-expanded={expanded} onClick={onClick}>
       {children}
     </button>
   );

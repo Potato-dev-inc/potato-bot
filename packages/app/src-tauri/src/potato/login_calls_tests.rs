@@ -73,7 +73,7 @@ fn the_password_goes_on_the_page_tool_s_stdin_after_the_front_origin_matches_and
     let done = fill(&f).expect("signed in");
     assert!(!done.login_box_still_shown);
     let calls = f.fake.calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls.len(), 2, "no quiet step, no reload, nothing else for a sign-in: {calls:?}");
     assert_eq!(calls[0], Recorded::Browser(vec!["origin".to_string()]));
     assert!(matches!(calls[1], Recorded::BrowserLogin(n) if n > PASSWORD.len()));
     // The password is in the stdin of the one login call, and in nothing the fake recorded as a command or an argument.
@@ -222,11 +222,44 @@ fn the_front_origin_is_read_from_the_browser_and_is_none_when_it_cannot_be() {
 }
 
 #[test]
-fn forget_asks_the_page_tool_to_clear_that_origin_only() {
+fn the_www_twin_gets_the_real_origin_handed_over_only_after_the_site_check() {
+    let f = fixture("twin");
+    let mut r = request();
+    r.origin = "https://instagram.com".to_string();
+    f.fake.queue_browser_replies(&[&origin_reply("https://www.instagram.com"), SIGNED_IN]);
+    f.calls.login_fill(&f.port, BOT, DM, r).expect("signed in");
+    let sent: serde_json::Value = serde_json::from_slice(&f.fake.login_stdin()[0]).unwrap();
+    assert_eq!(sent["origin"].as_str(), Some("https://www.instagram.com"));
+    for front in ["https://m.instagram.com", "https://www.www.instagram.com", "https://evilinstagram.com"] {
+        let f = fixture("twin-no");
+        let mut r = request();
+        r.origin = "https://instagram.com".to_string();
+        f.fake.queue_browser_replies(&[&origin_reply(front)]);
+        assert_eq!(f.calls.login_fill(&f.port, BOT, DM, r).unwrap_err().code, "LOGIN_WRONG_SITE", "{front}");
+        assert!(f.fake.login_stdin().is_empty(), "{front}");
+    }
+}
+
+#[test]
+fn forget_clears_the_card_site_and_its_www_twin() {
+    let f = fixture("forget-twin");
+    f.fake.queue_browser_replies(&[r#"{"ok":true,"cookiesCleared":1}"#, r#"{"ok":true,"cookiesCleared":2}"#]);
+    assert_eq!(f.calls.forget_site(&f.port, "https://x.com"), Ok(3));
+    let want = |o: &str| Recorded::Browser(vec!["forget".to_string(), json!({"origin": o}).to_string()]);
+    assert_eq!(f.fake.calls(), vec![want("https://x.com"), want("https://www.x.com")]);
+    let f = fixture("forget-twin2");
+    f.fake.queue_browser_replies(&[r#"{"ok":true,"cookiesCleared":0}"#, r#"{"ok":true,"cookiesCleared":0}"#]);
+    f.calls.forget_site(&f.port, "https://www.x.com").unwrap();
+    assert_eq!(f.fake.calls(), vec![want("https://www.x.com"), want("https://x.com")]);
+}
+
+#[test]
+fn forget_asks_the_page_tool_to_clear_that_origin_and_its_twin_only() {
     let f = fixture("forget");
-    f.fake.queue_browser_replies(&[r#"{"ok":true,"cookiesCleared":4}"#]);
+    f.fake.queue_browser_replies(&[r#"{"ok":true,"cookiesCleared":4}"#, r#"{"ok":true,"cookiesCleared":0}"#]);
     assert_eq!(f.calls.forget_site(&f.port, SITE), Ok(4));
-    assert_eq!(f.fake.calls(), vec![Recorded::Browser(vec!["forget".to_string(), json!({"origin": SITE}).to_string()])]);
+    assert_eq!(f.fake.calls().len(), 2);
+    assert_eq!(f.fake.calls()[0], Recorded::Browser(vec!["forget".to_string(), json!({"origin": SITE}).to_string()]));
 }
 
 #[test]

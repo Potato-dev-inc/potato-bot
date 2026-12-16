@@ -67,6 +67,11 @@ fn new_code() -> String {
     bytes.iter().map(|b| CHARSET[(*b as usize) % CHARSET.len()] as char).collect()
 }
 
+/// Made by the Discord door. Only the persisted marker counts: a name is free text a pairing code can choose.
+fn is_discord(d: &PersistedDevice) -> bool {
+    d.discord
+}
+
 fn clean_name(name: &str) -> String {
     let cleaned: String = name.chars().filter(|c| !c.is_control()).take(60).collect();
     let cleaned = cleaned.trim().to_string();
@@ -118,7 +123,38 @@ impl MobilePairingStore {
         }
         let (caps, relink) = (pending.caps, pending.relink.clone());
         self.pending = None;
+        Ok(self.issue_grant(device_name, caps, relink, now))
+    }
 
+    /// A phone signed in with Discord. `same_browser` is the device id this browser or app was given last time: when it is a
+    /// Discord-made device that still exists, it gets a new token and keeps its place (the old token stops working) instead of a
+    /// second device. Otherwise it is a new device. Then Discord-made devices over `max` are removed, least recently seen first,
+    /// never the one just issued. Returns the grant and the ids removed (the caller closes their streams and push).
+    pub fn sign_in_discord(&mut self, label: &str, caps: Caps, same_browser: Option<&str>, max: usize, now: u64) -> (PhoneGrant, Vec<String>) {
+        let relink = same_browser.filter(|id| self.devices.iter().any(|d| d.id == *id && is_discord(d))).map(str::to_string);
+        let grant = self.issue_grant(label, caps, relink, now);
+        let mut mine: Vec<(u64, String)> = Vec::new();
+        for d in self.devices.iter_mut() {
+            if d.id == grant.device_id {
+                d.discord = true;
+                d.name = clean_name(label);
+            } else if is_discord(d) {
+                mine.push((d.last_seen.unwrap_or(d.paired_at), d.id.clone()));
+            }
+        }
+        mine.sort();
+        let over = (mine.len() + 1).saturating_sub(max);
+        let gone: Vec<String> = mine.into_iter().take(over).map(|(_, id)| id).collect();
+        self.devices.retain(|d| !gone.contains(&d.id));
+        let _ = self.persist();
+        for id in &gone {
+            DEVICE_VIEW.write().remove(id);
+            events::emit(SecurityEvent::DeviceRevoked { device_id: id.clone() });
+        }
+        (PhoneGrant { name: clean_name(label), ..grant }, gone)
+    }
+
+    fn issue_grant(&mut self, device_name: &str, caps: Caps, relink: Option<String>, now: u64) -> PhoneGrant {
         use rand::RngCore;
         let mut raw = [0_u8; 32];
         OsRng.fill_bytes(&mut raw);
@@ -146,7 +182,9 @@ impl MobilePairingStore {
                     caps,
                     exp: Some(exp),
                     last_seen: Some(now),
-                    control_computer: false,
+                    // The person showed the pairing QR at the PC: that is the yes. The switch in Settings > Phone turns it off.
+                    control_computer: true,
+                    discord: false,
                 });
                 (device_id, name, false, caps)
             }
@@ -156,7 +194,7 @@ impl MobilePairingStore {
         if !relinked {
             events::emit(SecurityEvent::DevicePaired { device_id: device_id.clone(), caps: caps.list() });
         }
-        Ok(PhoneGrant { device_id, token, name, relinked })
+        PhoneGrant { device_id, token, name, relinked }
     }
 
     /// The key a phone and this PC both know before pairing: SHA-256 of the live pairing code. `None`: no live code.
@@ -330,6 +368,17 @@ mod tests {
         let raw = decode_b64(&g.token).unwrap();
         assert_eq!(s.device_hello_key(&g.device_id).unwrap(), Sha256::digest(&raw).to_vec());
         assert!(s.device_hello_key("nobody").is_none());
+    }
+
+    #[test]
+    fn a_pairing_phone_named_like_the_discord_door_is_not_discord_made() {
+        let mut s = store("fake-discord-name");
+        let c = s.mint_phone_code("x".into(), Caps::all(), None).unwrap();
+        let plain = s.redeem_phone_code(&c.code, "Phone (Discord)").unwrap().device_id;
+        let (again, gone) = s.sign_in_discord("Me", Caps::all(), Some(&plain), 1, now_secs());
+        assert_ne!(again.device_id, plain, "a pairing phone is never reused by a Discord sign-in");
+        assert!(gone.is_empty(), "and the Discord cap does not count or evict it");
+        assert!(s.phone_devices().iter().any(|d| d.id == plain), "the pairing phone stays paired");
     }
 
     #[test]

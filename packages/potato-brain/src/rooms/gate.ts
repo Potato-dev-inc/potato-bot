@@ -61,7 +61,7 @@ export const silence: Stage = (f, s) => {
   return b === "budget" ? { kind: "pass", why: "silence_budget" } : b === "cooldown" ? { kind: "pass", why: "cooldown" } : "next";
 };
 export const responder: Stage = (f) =>
-  firstResponder(f.line.id, f.roster) === f.me.id ? "next" : { kind: "pass", why: "not_first_responder" };
+  firstResponder(f.line.id, f.awake ? f.roster.filter((m) => m.kind !== "bot" || f.awake!.includes(m.id)) : f.roster) === f.me.id ? "next" : { kind: "pass", why: "not_first_responder" };
 export const heuristic: Stage = (f) => {
   const quiet = leftAlone(f);
   // The person talked to the group and named nobody: the first responder answers, even to "hi". Silence here looked

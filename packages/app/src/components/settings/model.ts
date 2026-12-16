@@ -8,8 +8,9 @@ import type { ReactNode } from 'react';
 import type { Settings } from '@puppet-master/shared';
 import type { UpdateCheckResult } from '../../lib/app-update';
 import type { SettingsPatch } from '../../lib/settings';
+import { t } from '../../lib/i18n';
 
-export const SECTION_IDS = ['general', 'agents', 'models', 'keys', 'bridge', 'phone', 'potato'] as const;
+export const SECTION_IDS = ['general', 'agents', 'models', 'keys', 'bridge', 'phone', 'potato', 'vault'] as const;
 export type SectionId = (typeof SECTION_IDS)[number];
 
 /** `later` is the read-only "Coming later" page; it is not a section of settings. */
@@ -76,7 +77,7 @@ export interface RowDef {
   /** A link left where a row used to be. Never searched (the real row is), and has no setting of its own. */
   pointer?: boolean;
   /** An early feature's own row: shown (and searched) only while this Labs flag is on. Hidden otherwise, as if it did not exist. */
-  labsFlag?: 'potato_sandbox_enabled' | 'acp_chat_enabled' | 'model_bridge_enabled' | 'spaces_enabled';
+  labsFlag?: 'potato_sandbox_enabled' | 'potato_handoff_enabled' | 'acp_chat_enabled' | 'model_bridge_enabled' | 'spaces_enabled';
   render: (env: SettingsEnv) => ReactNode;
 }
 
@@ -86,6 +87,8 @@ export interface SectionDef {
   /** One quiet line under the page title. */
   blurb: string;
   rows: RowDef[];
+  /** A small icon in the menu, left of the title. */
+  icon?: 'vault';
   /** An early feature's section: shown in the menu and in search only while this Labs flag is on. */
   labsFlag?: 'potato_bot_enabled';
 }
@@ -94,7 +97,7 @@ export interface SectionDef {
  * The sections a person sees now: those of an early feature appear only while its switch is on, and so do the rows that
  * name a switch of their own (the sandbox's rows need Potato Bot on too, because they live in its section).
  */
-export function visibleSections(sections: SectionDef[], settings: { potato_bot_enabled?: boolean; potato_sandbox_enabled?: boolean; acp_chat_enabled?: boolean; model_bridge_enabled?: boolean; spaces_enabled?: boolean } | null): SectionDef[] {
+export function visibleSections(sections: SectionDef[], settings: { potato_bot_enabled?: boolean; potato_sandbox_enabled?: boolean; potato_handoff_enabled?: boolean; acp_chat_enabled?: boolean; model_bridge_enabled?: boolean; spaces_enabled?: boolean } | null): SectionDef[] {
   return sections
     .filter((s) => !s.labsFlag || settings?.[s.labsFlag] === true)
     .map((s) => (s.rows.some((r) => r.labsFlag) ? { ...s, rows: s.rows.filter((r) => !r.labsFlag || settings?.[r.labsFlag] === true) } : s));
@@ -136,7 +139,14 @@ function wordScore(row: RowDef, typed: string): number {
   return Math.max(...candidates.map((word) => wordScoreExact(row, word)));
 }
 
+const CJK = /[㐀-鿿]/;
+
 function wordScoreExact(row: RowDef, word: string): number {
+  // Chinese has no spaces, so a typed word is a piece of the shown label or hint, in the language in use.
+  if (CJK.test(word)) {
+    if (t(row.label).includes(word)) return 4;
+    return t(row.hint ?? '').includes(word) ? 1 : 0;
+  }
   const label = words(row.label);
   if (label.includes(word)) return 4;
   if (label.some((w) => w.startsWith(word))) return 3;

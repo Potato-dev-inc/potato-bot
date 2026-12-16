@@ -19,6 +19,7 @@ import {
   voicesInLanguage,
   type SpeechVoiceLike,
 } from '../../../lib/potato-speech';
+import { t } from '../../../lib/i18n';
 import type { RowDef, SettingsEnv } from '../model';
 import { Btn, FieldLabel, FieldSelect, Note, SettingBlock, SettingRow } from '../settings-ui';
 import { NumberControl } from '../controls';
@@ -45,7 +46,7 @@ function VoiceRow({ transport, onSaved, setError }: { transport: PotatoTransport
         if (live) setSaved(normalizeVoice(found.voice));
       })
       .catch((error) => {
-        if (live) setError(plainError(error, 'Could not read the voice settings.'));
+        if (live) setError(plainError(error, t('Could not read the voice settings.')));
       });
     return () => {
       live = false;
@@ -79,18 +80,18 @@ function VoiceRow({ transport, onSaved, setError }: { transport: PotatoTransport
         setSaved(normalizeVoice(out.voice));
         onSaved();
       })
-      .catch((error) => setError(plainError(error, VOICE_COPY.failed)));
+      .catch((error) => setError(plainError(error, t(VOICE_COPY.failed))));
   };
 
   return (
-    <SettingBlock label="Voice" description="The voice that reads replies. Only the voices on this PC are listed.">
+    <SettingBlock label="Reading voice" description="The voice that reads replies. Only the voices on this PC are listed.">
       {!speechSupported() ? (
         <Note>{VOICE_COPY.noSpeech}</Note>
       ) : (
         <>
           <FieldLabel>
-            Language
-            <FieldSelect aria-label="Voice language" value={language} disabled={!saved || voices.length === 0} onChange={(e) => setLanguage(e.target.value)}>
+            {t('Language')}
+            <FieldSelect aria-label={t('Voice language')} value={language} disabled={!saved || voices.length === 0} onChange={(e) => setLanguage(e.target.value)}>
               {languages.map((code) => (
                 <option key={code} value={code}>
                   {code}
@@ -99,9 +100,9 @@ function VoiceRow({ transport, onSaved, setError }: { transport: PotatoTransport
             </FieldSelect>
           </FieldLabel>
           <FieldLabel>
-            Voice
-            <FieldSelect aria-label="Voice" value={value} disabled={!saved || voices.length === 0} onChange={(e) => pick(e.target.value)}>
-              <option value="">{VOICE_COPY.systemDefault}</option>
+            {t('Reading voice')}
+            <FieldSelect aria-label={t('Voice')} value={value} disabled={!saved || voices.length === 0} onChange={(e) => pick(e.target.value)}>
+              <option value="">{t(VOICE_COPY.systemDefault)}</option>
               {choices.map((v) => (
                 <option key={v.voiceURI} value={v.voiceURI}>
                   {v.name}
@@ -131,7 +132,7 @@ function RateRow({ transport, onSaved, setError }: { transport: PotatoTransport;
   return (
     <SettingRow label="Speed" description="How fast replies are read. 100% is normal speed.">
       <NumberControl
-        aria-label="Speed in percent"
+        aria-label={t('Speed in percent')}
         value={saved?.ratePercent ?? DEFAULT_RATE}
         min={50}
         max={200}
@@ -148,7 +149,7 @@ function RateRow({ transport, onSaved, setError }: { transport: PotatoTransport;
               setSaved(normalizeVoice(out.voice));
               onSaved();
             })
-            .catch((error) => setError(plainError(error, VOICE_COPY.failed)));
+            .catch((error) => setError(plainError(error, t(VOICE_COPY.failed))));
         }}
       />
     </SettingRow>
@@ -166,10 +167,10 @@ function TestRow({ transport }: { transport: PotatoTransport }) {
     }
     try {
       const voice = normalizeVoice((await transport.settingsGet()).voice);
-      const said = speakReply('potato-voice-test', SAMPLE_TEXT, { voiceUri: voice.voiceUri, ratePercent: voice.ratePercent }, true);
+      const said = speakReply('potato-voice-test', t(SAMPLE_TEXT), { voiceUri: voice.voiceUri, ratePercent: voice.ratePercent }, true);
       setResult(said ? null : { ok: false, text: VOICE_COPY.testFailed });
     } catch (error) {
-      setResult({ ok: false, text: plainError(error, VOICE_COPY.testFailed) });
+      setResult({ ok: false, text: plainError(error, t(VOICE_COPY.testFailed)) });
     }
   };
   return (
@@ -186,10 +187,10 @@ export function makePotatoVoiceRows(transport: PotatoTransport = tauriPotatoTran
   return [
     {
       id: 'potato-voice',
-      label: 'Voice',
+      label: 'Reading voice',
       hint: 'The voice that reads replies out loud. Only the voices on this PC are listed.',
       keywords: `${KEYWORDS} language voice pick`,
-      group: 'Voice',
+      group: 'Read aloud',
       render: (env: SettingsEnv) => <VoiceRow transport={transport} onSaved={env.markSaved} setError={env.setError} />,
     },
     {
@@ -197,7 +198,7 @@ export function makePotatoVoiceRows(transport: PotatoTransport = tauriPotatoTran
       label: 'Speed',
       hint: 'How fast replies are read. From 50% to 200%.',
       keywords: `${KEYWORDS} faster slower`,
-      group: 'Voice',
+      group: 'Read aloud',
       render: (env: SettingsEnv) => <RateRow transport={transport} onSaved={env.markSaved} setError={env.setError} />,
     },
     {
@@ -205,7 +206,7 @@ export function makePotatoVoiceRows(transport: PotatoTransport = tauriPotatoTran
       label: 'Test voice',
       hint: 'Says one short sentence with the voice above.',
       keywords: `${KEYWORDS} sample hear`,
-      group: 'Voice',
+      group: 'Read aloud',
       render: () => <TestRow transport={transport} />,
     },
   ];

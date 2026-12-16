@@ -2,9 +2,11 @@
 // src-tauri/src/potato/{service,store}.rs and src-tauri/src/commands/potato.rs, in camelCase. Desktop only:
 // the page talks to Tauri commands and to the `potato://changed` event; the phone and the bridge never see this.
 // Nothing here draws. `fakePotatoTransport` is the in-memory twin for tests (the pattern of `fakeCompanionTransport`).
+import type { SavedLogin, VaultItem, VaultList } from './vault';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isTauri } from './cockpit-api';
+import { getLocale, localized, t } from './i18n';
 import type { WorkRunView } from './potato-work';
 import { fakeArtifactTransport, tauriArtifactTransport, type ArtifactKind, type ArtifactTransport, type FakeArtifactSeed } from './potato-artifacts';
 
@@ -22,10 +24,14 @@ export type BrainState =
   | 'needs_key'
   | 'needs_node'
   | 'missing_program'
+  | 'needs_agent'
   | 'daily_limit'
   | 'agents';
 
-export type BrainKind = 'deepseek' | 'go' | 'agents' | 'custom';
+/** Where a new person gets a key: the bot's default brain is DeepSeek. */
+export const GET_KEY_URL = 'https://platform.deepseek.com/api_keys';
+
+export type BrainKind = 'deepseek' | 'go' | 'agents' | 'custom' | 'acp' | 'anthropic' | 'anthropic_plan';
 
 export interface MoodNow {
   mood: string;
@@ -48,6 +54,8 @@ export interface PotatoBotView {
   typing: boolean;
   /** The live step list of the turn running now (or the one that just ended). Absent or null: just the thinking row. */
   work?: WorkRunView | null;
+  /** The reply text the running turn has written so far. Absent or null: nothing is streaming. The saved reply replaces it. */
+  partial?: string | null;
   mood: MoodNow | null;
   provider: string | null;
   unread: number;
@@ -75,6 +83,8 @@ export interface PotatoSettings {
   custom?: { baseUrl: string; model: string };
   /** The model of the Go brain (an id from the plan). Missing or empty: the brain's default. */
   goModel?: string;
+  /** The Claude tier both Claude brains use: sonnet, haiku or opus. Missing or empty: Sonnet. */
+  anthropicModel?: string;
   /** Read replies aloud: the system voice, its speed, and the bots that read their replies. Missing: the defaults. */
   voice?: PotatoVoice;
 }
@@ -116,9 +126,16 @@ export interface PotatoDecisionCard {
   connector?: string;
   /** A sign-in card: the https origin the bot asked to sign in to. Its buttons are Sign in, Take over and Not now. */
   login?: string;
+  /** A Vault card: `payment` (a saved card the app fills into the page in front) or `identity` (details the bot asks to use).
+   *  `site` and `amount` are the bot's own words, shown as its claim. */
+  vault?: { kind: 'payment' | 'identity'; site?: string | null; amount?: string | null; item?: string | null };
   /** An approval that may be answered Always allow: it names exactly one command class and that class is not a destroying
    *  one (never rm or force-push). Absent otherwise; the app shows the button only when this is true. */
   canAlwaysAllow?: boolean;
+  /** A card a phone notification started: its choices are always Yes, No, Other, Dismiss (in English; translate them). */
+  wake?: { app: string; todo: string; notebook?: string };
+  /** A "Save this workflow?" card: the whole workflow text, shown as it is (line breaks kept). */
+  detail?: string;
   /** Result rows only: `allow_once`, `allow_job`, `always_allow`, `deny`, `choice:N` (N from 0) or `cancelled`. */
   answer?: string;
 }
@@ -170,6 +187,20 @@ export interface PotatoJobFile {
 }
 
 /** The files a job changed. Changes made by a terminal command are never in it. */
+/** A live card of a watch (`potato::watch::live`): one per app, rows at once, buttons from a fixed set. */
+export interface PotatoLiveCard {
+  id: string;
+  app: string;
+  rows: { id: string; at: number; line: string; fold: boolean }[];
+  hidden: number;
+  more: number;
+  headline: string;
+  summary: string;
+  buttons: string[];
+  dismissed: { at: number; count: number; ignored: number; used?: boolean } | null;
+  offer: { by: string; value: string } | null;
+}
+
 export interface PotatoJobFiles {
   jobId: string;
   files: PotatoJobFile[];
@@ -185,6 +216,12 @@ export interface PotatoJob {
   step: string;
   /** When it started (epoch milliseconds). */
   startedMs: number;
+  /** Working time of the turns that ended. Time the PC was off is not in it. Absent: the bar counts from `startedMs`. */
+  workedMs?: number;
+  /** When the open turn began, if one is open: the bar adds the time since. */
+  turnStartedMs?: number | null;
+  /** Steps finished in all. */
+  stepsTotal?: number;
   /** What it has spent so far, in nano-dollars. */
   spendNano: number;
   /** `running` and `waiting` show the bar; the others are over. */
@@ -205,6 +242,10 @@ export interface PotatoMessage {
   paneId?: string;
   /** A reply's estimated cost in nano-dollars (`potato/reply_cost.rs`). Absent when there is none. */
   costNano?: number;
+  /** The backup model that wrote this reply, when the main model did not answer. */
+  answeredBy?: string;
+  /** The model that wrote this reply (shown in the reply's details). */
+  model?: string;
   /** A file the bot sent (`send_file`): the card with Open and Save. Absent on every other message. */
   file?: PotatoFileCard;
   /** A chart the bot drew (`render_plot`). Absent on every other message. */
@@ -219,6 +260,8 @@ export interface PotatoMessage {
   change?: PotatoSettingChange;
   /** A peer card: this bot wrote to, or was written to by, another of your bots. `text` is the message. Absent on every other message. */
   peer?: PotatoPeerCard;
+  /** Files you attached: the bubble shows a chip (name and size) for each, never the saved path or the file's text. */
+  attachments?: Array<{ name: string; bytes: number; image: boolean; file: string }>;
   /** A hand-off card in a group: a task one bot gave another. Absent on every other message. */
   handoff?: PotatoHandoff;
 }
@@ -300,6 +343,8 @@ export interface PotatoTransport {
   undoSetting?(botId: string, changeId: string): Promise<void>;
   /** Archive (true) or restore (false) a bot's chat. Only the list changes: no message is removed. */
   setArchived(botId: string, archived: boolean): Promise<void>;
+  /** "Delete bot…": removes the bot, its chats, memory, routines, skills, files and keys for good. No Undo, nothing in Recently deleted. */
+  eraseBot?(botId: string): Promise<void>;
   /** "Change folder": the names of the recent projects a helper may work in (names, never paths). */
   helperFolders(botId: string): Promise<string[]>;
   /** Start on a helper card. `folder` is a project name from `helperFolders`; without it the card's own folder is used. */
@@ -321,12 +366,23 @@ export interface PotatoTransport {
   loginOrigin(botId: string, cardId: string): Promise<PotatoLoginOrigin>;
   /** Sign out on a sign-in card: the site's cookies and stored data leave the bot's browser. */
   forgetSite(botId: string, cardId: string): Promise<{ cookiesCleared: number }>;
+  /** The Vault logins saved for exactly the sign-in card's site (no secret). Optional: absent means none are offered. */
+  vaultLoginMatches?(botId: string, cardId: string): Promise<SavedLogin[]>;
+  /** One click: signs in with a saved login. Takes ids only; the app reads the password and fills the page. */
+  useSavedLogin?(botId: string, cardId: string, itemId: string): Promise<PotatoCardAnswered>;
+  /** The saved cards (metadata only) a payment card can offer. */
+  vaultCards?(): Promise<VaultItem[]>;
+  /** Fill and pay on a payment card with the saved card the person picked. The answer is only recorded if the page was filled. */
+  fillPayment?(botId: string, cardId: string, itemId: string): Promise<PotatoCardAnswered>;
   /** The cards of a bot that still wait for an answer, oldest first. */
   openCards(botId: string): Promise<PotatoOpenCard[]>;
   /** The bot's job, for the job bar. Optional: a transport without it shows no bar. Rejects or answers null when there is none. */
   job?(botId: string): Promise<PotatoJob | null>;
   /** The files the bot's job changed with its file tools, each with Restore. Null when the bot has no job. Optional like `job`. */
   jobFiles?(botId: string): Promise<PotatoJobFiles | null>;
+  /** The live cards of the bot's watches, and a press on one (`look`, `reply`, `dismiss`, `do`, `undo`, `rule_yes`, `rule_no`). Optional. */
+  liveCards?(botId: string): Promise<PotatoLiveCard[]>;
+  liveAct?(botId: string, cardId: string, act: string): Promise<void>;
   /** Restore on one file: the old content goes back (or a file the job made is removed). Only the person can; the bot has no such tool. */
   restoreJobFile?(botId: string, jobId: string, fileId: string): Promise<PotatoJobFile>;
   /** "Install Node.js": the agent installer's `node` tool, in a window the person watches. */
@@ -348,7 +404,7 @@ export interface PotatoTransport {
 export function plainError(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const text = raw.replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, '').trim();
-  return text || fallback;
+  return t(text || fallback);
 }
 
 export const tauriPotatoTransport: PotatoTransport = {
@@ -363,6 +419,7 @@ export const tauriPotatoTransport: PotatoTransport = {
   toggleReaction: (botId, messageId, emoji) => invoke<string[]>('potato_toggle_reaction', { botId, messageId, emoji }),
   undoSetting: (botId, changeId) => invoke<void>('potato_setting_undo', { botId, changeId }),
   setArchived: (botId, archived) => invoke<void>('potato_bot_archive', { botId, archived }),
+  eraseBot: (botId) => invoke<void>('potato_bot_delete_forever', { botId }),
   helperFolders: (botId) => invoke<string[]>('potato_helper_folders', { botId }),
   helperStart: (botId, requestId, folder) => invoke<HelperStarted>('potato_helper_start', { botId, requestId, folder: folder ?? null }),
   helperDecline: (botId, requestId) => invoke<void>('potato_helper_decline', { botId, requestId }),
@@ -372,9 +429,15 @@ export const tauriPotatoTransport: PotatoTransport = {
   confirmLogin: (botId, cardId) => invoke<PotatoCardAnswered>('potato_confirm_login', { botId, cardId }),
   loginOrigin: (botId, cardId) => invoke<PotatoLoginOrigin>('potato_login_origin', { botId, cardId }),
   forgetSite: (botId, cardId) => invoke<{ cookiesCleared: number }>('potato_forget_site', { botId, cardId }),
+  vaultLoginMatches: (botId, cardId) => invoke<SavedLogin[]>('potato_vault_login_matches', { botId, cardId }),
+  useSavedLogin: (botId, cardId, itemId) => invoke<PotatoCardAnswered>('potato_vault_use_login', { botId, cardId, itemId }),
+  vaultCards: async () => (await invoke<VaultList>('vault_list')).items.filter((i) => i.kind === 'card'),
+  fillPayment: (botId, cardId, itemId) => invoke<PotatoCardAnswered>('potato_vault_fill_payment', { botId, cardId, itemId }),
   openCards: (botId) => invoke<PotatoOpenCard[]>('potato_open_cards', { botId }),
   job: (botId) => invoke<PotatoJob | null>('potato_job_get', { botId }),
   jobFiles: (botId) => invoke<PotatoJobFiles | null>('potato_job_files', { botId }),
+  liveCards: (botId) => invoke<PotatoLiveCard[]>('potato_live_cards', { botId }),
+  liveAct: (botId, cardId, act) => invoke<void>('potato_live_act', { botId, cardId, act }),
   restoreJobFile: (botId, jobId, fileId) => invoke<PotatoJobFile>('potato_job_file_restore', { botId, jobId, fileId }),
   installNode: async () => {
     await invoke('potato_install_node');
@@ -392,15 +455,16 @@ export const tauriPotatoTransport: PotatoTransport = {
 
 // ---- copy ---------------------------------------------------------------------------------------
 
-export const PERSONA_LABEL: Record<TalkPersona, string> = { fish: 'Fish', potato: 'Potato', pro: 'Professional' };
+/** The ids stay `fish` / `potato` / `pro`; the display names are read through the current language. */
+export const PERSONA_LABEL: Record<TalkPersona, string> = localized({ fish: 'Fish', potato: 'Potato', pro: 'Professional' });
 
-const BRAIN_LABEL: Record<BrainKind, string> = { deepseek: 'DeepSeek', go: 'OpenCode Go', agents: 'My TUI agent', custom: 'API provider' };
+export const BRAIN_LABEL: Record<BrainKind, string> = { deepseek: 'DeepSeek', go: 'OpenCode Go', agents: 'My TUI agent', custom: 'API provider', acp: 'Agent in its computer', anthropic: 'Claude (API key)', anthropic_plan: 'Claude (my plan)' };
 
 export function brainLabel(kind: BrainKind): string {
-  return BRAIN_LABEL[kind] ?? BRAIN_LABEL.deepseek;
+  return t(BRAIN_LABEL[kind] ?? BRAIN_LABEL.deepseek);
 }
 
-const STATE_WORD: Record<BrainState, string> = {
+export const STATE_WORD: Record<BrainState, string> = {
   off: 'Off',
   idle: 'Idle',
   starting: 'Starting',
@@ -410,12 +474,14 @@ const STATE_WORD: Record<BrainState, string> = {
   needs_key: 'Needs a key',
   needs_node: 'Needs Node.js',
   missing_program: 'Not installed',
+  needs_agent: 'Needs set up',
   daily_limit: 'Limit reached',
   agents: 'Through my agents',
 };
 
 export function brainStateWord(state: BrainState): string {
-  return STATE_WORD[state] ?? '';
+  const word = STATE_WORD[state];
+  return word ? t(word) : '';
 }
 
 /** Cents as dollars: `$0.50`. */
@@ -424,59 +490,79 @@ export function dollars(cents: number): string {
 }
 
 /** `Genki`: the mood word with a capital letter. */
+const MOOD_WORDS: Record<string, () => string> = { sleepy: () => t('Sleepy'), hungry: () => t('Hungry'), genki: () => t('Genki'), tsundere: () => t('Tsundere') };
+
 export function moodWord(mood: string): string {
-  return mood ? mood.charAt(0).toUpperCase() + mood.slice(1) : '';
+  return MOOD_WORDS[mood]?.() ?? (mood ? mood.charAt(0).toUpperCase() + mood.slice(1) : '');
 }
 
 /** `Genki · energy 72`: text only (spec section 4). */
 export function moodLine(mood: MoodNow): string {
-  return `${moodWord(mood.mood)} · energy ${Math.round(mood.energy)}`;
+  return t('{mood} · energy {energy}', { mood: moodWord(mood.mood), energy: Math.round(mood.energy) });
 }
 
 export const COPY = {
-  emptyList: 'No bots yet. Make one to start chatting.',
-  composer: (name: string) => `Message ${name}`,
-  typing: (name: string) => `${name} is typing…`,
-  limit: (name: string, cents: number) => `${name} has used today's limit (${dollars(cents)}). Raise it in Settings or wait until tomorrow.`,
-  stopped: (name: string) => `${name}'s brain stopped.`,
-  noKey: (name: string) => `Add this bot's model key in Settings to talk with ${name}.`,
-  needsNode: "Potato Bot's built-in Node.js is missing, so the bot cannot start. Reinstall Potato Bot (or install Node.js 20 or newer), then press Check again.",
-  agentsOnly: 'Mood and personas need the DeepSeek or OpenCode Go brain.',
-  missingProgram: "Potato Bot's brain is missing from this install. Reinstall Puppet Master to get it back.",
+  get emptyList() {
+    return t('No bots yet. Make one to start chatting.');
+  },
+  composer: (name: string) => t('Message {name}', { name }),
+  composerNoKey: (name: string) => t('Add your AI key first, then say hello to {name}', { name }),
+  typing: (name: string) => t('{name} is typing…', { name }),
+  limit: (name: string, cents: number) => t("{name} has used today's limit ({amount}). Raise it in Settings or wait until tomorrow.", { name, amount: dollars(cents) }),
+  stopped: (name: string) => t("{name}'s brain stopped.", { name }),
+  noKey: (name: string) => t('{name} needs an AI key to reply. Add one to start chatting.', { name }),
+  get needsNode() {
+    return t("Potato Bot's built-in Node.js is missing, so the bot cannot start. Reinstall Potato Bot (or install Node.js 20 or newer), then press Check again.");
+  },
+  get agentsOnly() {
+    return t('Mood and personas need the DeepSeek or OpenCode Go brain.');
+  },
+  get needsAgent() {
+    return t("This brain is not ready yet. Open Advanced and check that its agent is set up and its computer is on.");
+  },
+  get missingProgram() {
+    return t("Potato Bot's brain is missing from this install. Reinstall Potato Bot to get it back.");
+  },
 };
 
 /** The sentence for the last error code the brain reported, or null when it is not worth a card. */
 export function errorSentence(name: string, code: string | null): string | null {
   switch (code) {
     case 'PROVIDER_AUTH':
-      return `${name} could not use the model key. Check it in Settings.`;
+      return t('{name} could not use the AI key. Check it in Settings.', { name });
     case 'PROVIDER_LIMIT':
-      return 'The model is out of balance or too busy. Try again later.';
+      return t('The model is out of balance or too busy. Try again later.');
     case 'PROVIDER_DOWN':
-      return 'The model is not answering right now. Try again in a minute.';
+      return t('The model is not answering right now. Try again in a minute.');
     case 'JOB_STOPPED':
       // The app's own code for a turn that died after doing work (the brain's cause is in the log): the work is kept.
-      return `${name}'s job stopped on an error. Say continue and ${name} will pick it up.`;
+      return t("{name}'s job stopped on an error. Say continue and {name} will pick it up.", { name });
     case 'NETWORK':
-      return `${name} could not reach the internet.`;
+      return t('{name} could not reach the internet.', { name });
     case 'PERSONA_TOO_BIG':
-      return `${name}'s persona text is too long.`;
+      return t("{name}'s persona text is too long.", { name });
     case 'SURFACE_AUTH':
     case 'INTERNAL':
-      return `Something went wrong inside ${name}'s brain.`;
+      return t("Something went wrong inside {name}'s brain.", { name });
     default:
       return null;
   }
+}
+
+/** A time to the minute: rows that show only a day, a clock time or "in 5 minutes" get the same value for a whole minute, so they can be skipped. */
+export function floorMinute(ms: number): number {
+  return Math.floor(ms / 60_000) * 60_000;
 }
 
 /** Today: the clock. Another day: the short date. */
 export function formatWhen(at: number, now: number): string {
   const when = new Date(at);
   const today = new Date(now);
+  const zh = getLocale() === 'zh-TW';
   if (when.toDateString() === today.toDateString()) {
-    return when.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return when.toLocaleTimeString(zh ? 'zh-TW' : 'en-US', { hour: 'numeric', minute: '2-digit' });
   }
-  return when.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return when.toLocaleDateString(zh ? 'zh-TW' : 'en-US', { month: zh ? 'long' : 'short', day: 'numeric' });
 }
 
 // ---- the fake -----------------------------------------------------------------------------------
@@ -496,10 +582,14 @@ export interface FakePotatoSeed {
   jobs?: Record<string, PotatoJob | null>;
   /** The files each bot's job changed (`jobFiles`). Default: none. */
   jobFiles?: Record<string, PotatoJobFiles | null>;
+  /** The live cards each bot shows (`liveCards`). A press changes them like the engine does. */
+  liveCards?: Record<string, PotatoLiveCard[]>;
   /** The files the bots made or received (see `fakeArtifactTransport`). */
   artifacts?: FakeArtifactSeed;
   /** The sign-in card: the origin the fake browser has in front (null: none), and a sentence Sign in fails with. */
   login?: { origin?: string | null; signInError?: string };
+  /** The Vault, for the sign-in and payment cards: logins saved for the card's site, saved cards, and a sentence Fill and pay fails with. */
+  vault?: { logins?: SavedLogin[]; cards?: VaultItem[]; payError?: string };
 }
 
 export interface FakePotatoTransport extends PotatoTransport {
@@ -525,6 +615,7 @@ export function fakePotatoTransport(seed: FakePotatoSeed = {}): FakePotatoTransp
     ...seed.state,
   };
   const files: Record<string, PotatoJobFiles | null> = structuredClone(seed.jobFiles ?? {});
+  const live: Record<string, PotatoLiveCard[]> = structuredClone(seed.liveCards ?? {});
   const threads = new Map<string, PotatoMessage[]>(Object.entries(seed.messages ?? {}).map(([id, list]) => [id, list.map((m) => ({ ...m }))]));
   const listeners = new Set<(botId: string | null) => void>();
   const calls: FakePotatoTransport['calls'] = [];
@@ -639,6 +730,13 @@ export function fakePotatoTransport(seed: FakePotatoSeed = {}): FakePotatoTransp
         if (archived) bot.brainState = 'idle';
         emit(botId);
       }),
+    eraseBot: (botId) =>
+      log('eraseBot', [botId], () => {
+        find(botId);
+        state.bots = state.bots.filter((b) => b.id !== botId);
+        threads.delete(botId);
+        emit(botId);
+      }),
     helperFolders: (botId) => log('helperFolders', [botId], () => [...(seed.folders ?? ['demo-a', 'demo-b'])]),
     helperStart: (botId, requestId, folder) =>
       log('helperStart', [botId, requestId, folder], () => {
@@ -659,10 +757,10 @@ export function fakePotatoTransport(seed: FakePotatoSeed = {}): FakePotatoTransp
         const card = thread(botId).find((m) => m.kind === 'decision_card' && m.requestId === cardId);
         if (!card) throw new Error('POTATO_CARD_NONE: There is no such card.');
         if (thread(botId).some((m) => m.kind === 'decision_result' && m.requestId === cardId)) throw new Error('POTATO_CARD_ANSWERED: That card was already answered.');
-        if (card.card?.login && answer.trim() === '0') throw new Error('POTATO_CARD_BAD_ANSWER: Sign in works only from the Sign in button, which fills the page. Nothing was answered.');
+        if ((card.card?.login || card.card?.vault?.kind === 'payment') && answer.trim() === '0') throw new Error('POTATO_CARD_BAD_ANSWER: That button works only from the card own button, which fills the page. Nothing was answered.');
         if (card.card?.kind !== 'question' && !['allow_once', 'allow_job', 'deny'].includes(answer.trim())) throw new Error("POTATO_CARD_BAD_ANSWER: That is not one of this card's answers.");
         const wire = card.card?.kind === 'question' ? `choice:${answer}` : answer;
-        thread(botId).push({ ...message({ kind: 'note' }, 'decision_result', 'Answered.'), requestId: cardId, card: { kind: card.card?.kind ?? 'approval', why: '', choices: [], ...(card.card?.login ? { login: card.card.login } : {}), answer: wire } });
+        thread(botId).push({ ...message({ kind: 'note' }, 'decision_result', 'Answered.'), requestId: cardId, card: { kind: card.card?.kind ?? 'approval', why: '', choices: [], ...(card.card?.login ? { login: card.card.login } : {}), ...(card.card?.vault ? { vault: card.card.vault } : {}), answer: wire } });
         emit(botId);
         return { cardId, answer: wire, jobResumed: false, turnStarted: true };
       }),
@@ -697,14 +795,49 @@ export function fakePotatoTransport(seed: FakePotatoSeed = {}): FakePotatoTransp
       }),
     loginOrigin: (botId, cardId) =>
       log('loginOrigin', [botId, cardId], () => {
-        const site = thread(botId).find((m) => m.kind === 'decision_card' && m.requestId === cardId)?.card?.login ?? '';
+        const asked = thread(botId).find((m) => m.kind === 'decision_card' && m.requestId === cardId)?.card;
+        const site = asked?.login ?? asked?.vault?.site ?? '';
         const origin = seed.login?.origin ?? null;
         return { site, origin, matches: origin !== null && origin === site };
       }),
     forgetSite: (botId, cardId) => log('forgetSite', [botId, cardId], () => ({ cookiesCleared: 2 })),
+    vaultLoginMatches: (botId, cardId) => log('vaultLoginMatches', [botId, cardId], () => structuredClone(seed.vault?.logins ?? [])),
+    useSavedLogin: (botId, cardId, itemId) =>
+      log('useSavedLogin', [botId, cardId, itemId], () => {
+        const card = thread(botId).find((m) => m.kind === 'decision_card' && m.requestId === cardId);
+        if (!card?.card?.login) throw new Error('POTATO_CARD_BAD_ANSWER: That is not a sign-in card.');
+        if (seed.login?.signInError) throw new Error(seed.login.signInError);
+        thread(botId).push({ ...message({ kind: 'note' }, 'decision_result', 'Signed in.'), requestId: cardId, card: { kind: 'question', why: '', choices: [], login: card.card.login, answer: 'choice:0' } });
+        emit(botId);
+        return { cardId, answer: 'choice:0', jobResumed: false, turnStarted: true };
+      }),
+    vaultCards: () => log('vaultCards', [], () => structuredClone(seed.vault?.cards ?? [])),
+    fillPayment: (botId, cardId, itemId) =>
+      log('fillPayment', [botId, cardId, itemId], () => {
+        const card = thread(botId).find((m) => m.kind === 'decision_card' && m.requestId === cardId);
+        if (card?.card?.vault?.kind !== 'payment') throw new Error('POTATO_CARD_BAD_ANSWER: That is not a payment card.');
+        if (seed.vault?.payError) throw new Error(seed.vault.payError);
+        thread(botId).push({ ...message({ kind: 'note' }, 'decision_result', 'Filled.'), requestId: cardId, card: { kind: 'question', why: '', choices: [], vault: card.card.vault, answer: 'choice:0' } });
+        emit(botId);
+        return { cardId, answer: 'choice:0', jobResumed: false, turnStarted: true };
+      }),
     openCards: (botId) => log('openCards', [botId], () => []),
     job: (botId) => log('job', [botId], () => seed.jobs?.[botId] ?? null),
     jobFiles: (botId) => log('jobFiles', [botId], () => structuredClone(files[botId] ?? null)),
+    liveCards: (botId) => log('liveCards', [botId], () => structuredClone(live[botId] ?? [])),
+    liveAct: (botId, cardId, act) =>
+      log('liveAct', [botId, cardId, act], () => {
+        const card = (live[botId] ?? []).find((c) => c.id === cardId);
+        if (!card) throw new Error('POTATO_WATCH_NOT_FOUND: That card is gone.');
+        if (act === 'dismiss') {
+          card.dismissed = { at: Date.now(), count: card.rows.length + card.hidden + card.more, ignored: 0 };
+          card.offer = { by: 'category', value: 'likes' };
+        } else if (act === 'undo') (card.dismissed = null), (card.offer = null);
+        else if (act === 'rule_yes' || act === 'rule_no') card.offer = null;
+        else if (act === 'look' || act === 'do') card.dismissed = { at: Date.now(), count: card.rows.length, ignored: 0, used: true };
+        else if (act !== 'reply') throw new Error('BAD_ARGS: That is not a button of this card.');
+        emit(botId);
+      }),
     restoreJobFile: (botId, jobId, fileId) =>
       log('restoreJobFile', [botId, jobId, fileId], () => {
         const list = files[botId];

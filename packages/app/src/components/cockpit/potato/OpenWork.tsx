@@ -2,32 +2,33 @@
 // an add field behind the "+" button. The helper jobs still running for the bot show under the items (read-only: they end
 // by themselves). Errors stay inline. After a change the list is read again; if that read fails, the change is kept and
 // the card says so.
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { plainError } from '../../../lib/potato';
 import { tauriOpenWorkTransport, type OpenWorkItem, type OpenWorkTransport, type OpenWorkView } from '../../../lib/potato-open-work';
+import { localized, t } from '../../../lib/i18n';
 import { PanelSection } from './ui/PanelSection';
 import { Glyph } from './ui/Glyph';
 import { StatusPill } from './ui/StatusPill';
 
-export const OPEN_WORK_COPY = {
+export const OPEN_WORK_COPY = localized({
   title: 'Open work',
   add: 'Add an item',
   placeholder: 'What should it do?',
   addButton: 'Add',
-  empty: 'Nothing open right now.',
+  empty: 'Nothing open right now. Tap + to add something the bot should do.',
   complete: 'Complete',
   reopen: 'Reopen',
   remove: 'Remove',
   working: 'Working',
-  helper: (project: string) => `A helper is working in ${project}.`,
+  helper: (project: string) => t('An agent is working in {project}.', { project }),
   open: 'Open',
-  showMore: (count: number) => `Show all ${count}`,
+  showMore: (count: number) => t('Show all {count}', { count }),
   loadFailed: 'Could not load the list.',
   addFailed: 'Could not add it.',
   changeFailed: 'Could not change that item.',
   removeFailed: 'Could not remove it.',
   savedNotRefreshed: 'Saved, but the list could not refresh.',
-};
+});
 
 /** The list shows this many items; "Show all" opens the rest. */
 export const SHOWN_AT_FIRST = 8;
@@ -37,9 +38,11 @@ export interface OpenWorkProps {
   transport?: OpenWorkTransport;
   /** Opens a running helper's pane on the main screen. Absent: no Open button. */
   onOpenPane?: (paneId: string) => void;
+  /** False while the panel's tab is hidden; it reads again when it shows. */
+  active?: boolean;
 }
 
-export function OpenWork({ botId, transport = tauriOpenWorkTransport, onOpenPane }: OpenWorkProps) {
+export function OpenWork({ botId, transport = tauriOpenWorkTransport, onOpenPane, active = true }: OpenWorkProps) {
   const [view, setView] = useState<OpenWorkView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -71,6 +74,14 @@ export function OpenWork({ botId, transport = tauriOpenWorkTransport, onOpenPane
       live = false;
     };
   }, [load]);
+
+  // The panel keeps this tab mounted while hidden: read again when it shows, so a helper started in chat appears.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    const shown = active && !wasActive.current;
+    wasActive.current = active;
+    if (shown) void load();
+  }, [active, load]);
 
   /** Runs one change, then reads the list again. */
   const change = async (failed: string, run: () => Promise<unknown>): Promise<boolean> => {
@@ -136,7 +147,7 @@ export function OpenWork({ botId, transport = tauriOpenWorkTransport, onOpenPane
           </button>
         </form>
       )}
-      {view === null && !error && <p className="ck-sub ck-potato-psec-hint">Loading…</p>}
+      {view === null && !error && <p className="ck-loading ck-sub ck-potato-psec-hint">{t('Loading…')}</p>}
       {view !== null && items.length === 0 && helpers.length === 0 && <p className="ck-sub ck-potato-psec-hint">{OPEN_WORK_COPY.empty}</p>}
       {shown.length > 0 && (
         <ul className="ck-potato-todo">

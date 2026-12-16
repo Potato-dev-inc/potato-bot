@@ -122,7 +122,7 @@ pub fn size_word(bytes: usize) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else if bytes >= 1024 {
-        format!("{} KB", (bytes + 512) / 1024)
+        format!("{} KB", ((bytes + 512) / 1024).min(1023))
     } else {
         format!("{bytes} B")
     }
@@ -147,11 +147,11 @@ fn inspect(file: &Incoming, bytes: &[u8]) -> Result<(Kind, String, Option<String
         return Err(bad(format!("{name} is not a picture Potato Bot can keep (png, jpg, gif or webp).")));
     }
     if bytes.contains(&0) {
-        return Err(bad(format!("{name} is not a text file.")));
+        return Err(bad(format!("{name} is not a picture or a plain text file, so Potato Bot cannot read it. Try png, jpg, gif, webp, txt, md or csv.")));
     }
     match String::from_utf8(bytes.to_vec()) {
         Ok(text) => Ok((Kind::Text, name, Some(text))),
-        Err(_) => Err(bad(format!("{name} is not a text file."))),
+        Err(_) => Err(bad(format!("{name} is not a picture or a plain text file, so Potato Bot cannot read it. Try png, jpg, gif, webp, txt, md or csv."))),
     }
 }
 
@@ -235,7 +235,8 @@ pub fn compose(text: &str, saved: &[Saved]) -> Result<String, StoreError> {
         .iter()
         .map(|f| {
             let what = if f.kind == Kind::Image { "image" } else { "file" };
-            format!("[Attached {what}: {} ({}), {}]", f.name, size_word(f.bytes), where_words(f))
+            let quoted = if f.text.as_deref().is_some_and(|b| !b.trim().is_empty()) { " Its text is quoted below." } else { "" };
+            format!("[Attached {what}: {} ({}), {}]{quoted}", f.name, size_word(f.bytes), where_words(f))
         })
         .collect();
     let mut out = String::new();
@@ -322,6 +323,9 @@ pub struct Prepared {
     pub saved: Vec<Saved>,
     pub message: String,
     pub images: Vec<ImagePart>,
+    /// What the thread shows: the person's own words, and a chip per file.
+    pub shown: String,
+    pub chips: Vec<super::store::AttachChip>,
 }
 
 /// Up to 4 of the saved pictures, ready for the brain.
@@ -346,7 +350,8 @@ pub fn prepare(root: &Path, bot: &str, text: &str, files: &[Incoming], stamp: i6
     match compose(text, &saved) {
         Ok(message) => {
             let images = images_of(root, bot, &saved);
-            Ok(Prepared { saved, message, images })
+            let chips = saved.iter().map(|f| super::store::AttachChip { name: f.name.clone(), bytes: f.bytes, image: f.kind == Kind::Image, file: file_name_of(&f.rel).to_string() }).collect();
+            Ok(Prepared { shown: text.trim().to_string(), chips, saved, message, images })
         }
         Err(e) => {
             forget(root, bot, &saved);

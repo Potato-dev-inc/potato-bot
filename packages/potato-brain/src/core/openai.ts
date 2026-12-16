@@ -1,3 +1,4 @@
+import { USER_AGENT } from "../version.ts";
 import type { ChatRequest, ChatResult, Msg, Provider, ToolCall, Usage } from "../types.ts";
 import { estimateTokens } from "./budget.ts";
 import { modelSeesImages } from "./models.ts";
@@ -17,7 +18,17 @@ export interface OpenAIOptions {
   thinking?: "auto" | "enabled" | "disabled";
   /** low | high | max — DeepSeek maps medium/xhigh/ultra itself */
   reasoningEffort?: string;
+  /** Another model on the same key and base URL, tried when this one stalls or is down. "" or the main model: none. */
+  fallbackModel?: string;
+  /** No chunk of the reply for this long (ms) means the model is not answering. Default 60 s. */
+  stallMs?: number;
 }
+
+/** The reason of a model that stopped sending: retried once, then the backup model. */
+export const STALL_REASON = "model stalled";
+const DEFAULT_STALL_MS = 60_000;
+/** After a switch to the backup model, the next calls stay on it this long (a turn has many rounds). */
+const BACKUP_STICKY_MS = 5 * 60_000;
 
 interface UsageShape {
   prompt_tokens?: number;
@@ -202,7 +213,106 @@ async function bodyMeansTooLong(res: Response): Promise<boolean> {
 /** A server fault or an unreadable reply is worth one more try; 4xx (401, 402, 403, 429 too) and a lost network are not. */
 function retryable(err: CodedError): boolean {
   if (err.status !== undefined) return err.status >= 500;
-  return err.reason === "unreadable reply";
+  return err.reason === "unreadable reply" || err.reason === STALL_REASON;
+}
+
+interface Message {
+  content?: string;
+  reasoning_content?: string;
+  tool_calls?: unknown;
+}
+interface Completion {
+  choices?: Array<{ message?: Message; finish_reason?: string }>;
+  usage?: UsageShape;
+}
+interface StreamChunk {
+  usage?: UsageShape;
+  error?: unknown;
+  choices?: Array<{
+    finish_reason?: string | null;
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+    };
+  }>;
+}
+
+/**
+ * Reads a server-sent-events reply into the same shape a plain JSON reply has, so everything after it is one path.
+ * `onChunk` runs at every read (the stall timer); `onText` gets the content so far. Throws "unreadable reply" when
+ * the stream carries an error or ends without a finish.
+ */
+async function readStream(body: ReadableStream<Uint8Array>, onChunk: () => void, onText: (soFar: string) => void): Promise<Completion> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let reasoning = "";
+  let finish: string | undefined;
+  let usage: UsageShape | undefined;
+  let done = false;
+  const calls: Array<{ id?: string; name: string; args: string } | undefined> = [];
+  const unreadable = (): CodedError => new CodedError("PROVIDER_DOWN", "unreadable reply", undefined, "unreadable reply");
+
+  const line = (raw: string): void => {
+    const text = raw.trim();
+    if (!text.startsWith("data:")) return;
+    const payload = text.slice(5).trim();
+    if (payload === "[DONE]") {
+      done = true;
+      return;
+    }
+    let chunk: StreamChunk;
+    try {
+      chunk = JSON.parse(payload) as StreamChunk;
+    } catch {
+      throw unreadable();
+    }
+    if (chunk.error) throw unreadable();
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (typeof choice.finish_reason === "string") finish = choice.finish_reason;
+    const delta = choice.delta;
+    if (!delta) return;
+    if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
+    if (typeof delta.content === "string" && delta.content !== "") {
+      content += delta.content;
+      onText(content);
+    }
+    for (const part of delta.tool_calls ?? []) {
+      const at = typeof part.index === "number" ? part.index : Math.max(0, calls.length - 1);
+      const call = (calls[at] ??= { name: "", args: "" });
+      if (typeof part.id === "string" && part.id !== "") call.id = part.id;
+      if (typeof part.function?.name === "string") call.name += part.function.name;
+      if (typeof part.function?.arguments === "string") call.args += part.function.arguments;
+    }
+  };
+
+  for (;;) {
+    const { value, done: end } = await reader.read();
+    onChunk();
+    if (value) buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const l of lines) line(l);
+    if (end || done) break;
+  }
+  buffer += decoder.decode();
+  if (buffer !== "") line(buffer);
+  void reader.cancel().catch(() => {});
+  if (finish === undefined && !done) throw unreadable();
+  const tool_calls = calls.flatMap((c) => (c ? [{ ...(c.id ? { id: c.id } : {}), function: { name: c.name, arguments: c.args } }] : []));
+  return {
+    choices: [
+      {
+        message: { content, ...(reasoning === "" ? {} : { reasoning_content: reasoning }), ...(tool_calls.length > 0 ? { tool_calls } : {}) },
+        ...(finish === undefined ? {} : { finish_reason: finish }),
+      },
+    ],
+    ...(usage ? { usage } : {}),
+  };
 }
 
 function safeFinish(raw: unknown): string {
@@ -258,6 +368,20 @@ export class OpenAICompatProvider implements Provider {
   private extraHeaders: Record<string, string>;
   private thinking: "auto" | "enabled" | "disabled";
   private reasoningEffort: string;
+  private fallbackModel: string;
+  /** Until this time (ms) every call goes to the backup model: the main one just failed. */
+  private backupUntil = 0;
+  /** For tests: act as if the main model just failed. */
+  backupUntilForTest(at: number): void {
+    this.backupUntil = at;
+  }
+  /** A new turn tries the main model first (the backup keeps only the rounds of the turn that needed it). */
+  startTurn(): void {
+    this.backupUntil = 0;
+  }
+
+  /** A field so tests can shorten it. */
+  stallMs: number;
 
   constructor(opts: OpenAIOptions) {
     this.name = opts.name ?? "openai-compatible";
@@ -267,13 +391,50 @@ export class OpenAICompatProvider implements Provider {
     this.extraHeaders = opts.headers ?? {};
     this.thinking = opts.thinking ?? "auto";
     this.reasoningEffort = (opts.reasoningEffort ?? "").trim().toLowerCase();
+    const backup = (opts.fallbackModel ?? "").trim();
+    this.fallbackModel = backup === opts.model ? "" : backup;
+    this.stallMs = opts.stallMs ?? DEFAULT_STALL_MS;
   }
 
   /** Retry pause for a 5xx or unreadable reply. A field so tests can shorten it. */
   retryDelayMs = 1000;
 
+  /**
+   * The main model, with the backup model behind it: when the main one stalls or is down (after its own retry),
+   * the same request goes to the backup on the same key. Auth and limit errors never switch (same key, same balance).
+   * After a switch the backup keeps the next calls for a while, so every round of a turn does not wait out a stall.
+   */
   async chat(req: ChatRequest): Promise<ChatResult> {
-    const model = req.model ?? this.defaultModel;
+    const main = req.model ?? this.defaultModel;
+    const backup = this.fallbackModel;
+    if (backup === "" || backup === main) return this.chatOn(req, main);
+    if (Date.now() < this.backupUntil) {
+      try {
+        return await this.chatOn(req, backup);
+      } catch (err) {
+        // The backup is down too: the main model may be back, so ask it before giving up.
+        if (!(err instanceof CodedError) || err.code !== "PROVIDER_DOWN" || req.signal?.aborted) throw err;
+        this.backupUntil = 0;
+        return this.chatOn(req, main);
+      }
+    }
+    try {
+      return await this.chatOn(req, main);
+    } catch (err) {
+      if (!(err instanceof CodedError) || err.code !== "PROVIDER_DOWN" || req.signal?.aborted) throw err;
+      try {
+        const res = await this.chatOn(req, backup);
+        // Lands in the bot's log: a reply written by another model must never be a silent swap.
+        console.error(`[provider] fell back from ${main} to ${backup}: ${err.reason ?? "model down"}`);
+        this.backupUntil = Date.now() + BACKUP_STICKY_MS;
+        return res;
+      } catch {
+        throw err;
+      }
+    }
+  }
+
+  private async chatOn(req: ChatRequest, model: string): Promise<ChatResult> {
     const budget = req.maxTokens ?? 400;
 
     let first: Attempt;
@@ -297,15 +458,42 @@ export class OpenAICompatProvider implements Provider {
   }
 
   private async attempt(req: ChatRequest, model: string, maxTokens: number, retry: boolean): Promise<Attempt> {
+    // A stall timer, not a total cap: it restarts at every chunk, so a long answer that keeps coming is never cut.
+    const stop = new AbortController();
+    let stalled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        stalled = true;
+        stop.abort();
+      }, this.stallMs);
+    };
+    const onStop = (): void => stop.abort();
+    if (req.signal?.aborted) stop.abort();
+    else req.signal?.addEventListener("abort", onStop, { once: true });
+    const finish = (): void => {
+      clearTimeout(timer);
+      req.signal?.removeEventListener("abort", onStop);
+    };
+    const thinking = this.thinking === "auto" && req.noThinking && this.name === "deepseek" ? "disabled" : this.thinking;
+    // A new try starts the text over.
+    req.onDelta?.("");
+    let hidden = false;
+    const stallError = (): CodedError => new CodedError("PROVIDER_DOWN", `${this.name}: ${STALL_REASON}`, undefined, STALL_REASON);
+
     let res: Response;
     try {
+      arm();
       res = await fetch(`${this.baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${this.apiKey}`,
-          "User-Agent": "fishd/0.1",
+          "User-Agent": USER_AGENT,
           ...this.extraHeaders,
+          // Go: one stable session per conversation (routing and prompt caching), not one per brain process.
+          ...("x-opencode-session" in this.extraHeaders && req.meta?.session ? { "x-opencode-session": req.meta.session } : {}),
         },
         body: JSON.stringify({
           model,
@@ -325,20 +513,24 @@ export class OpenAICompatProvider implements Provider {
           temperature: req.temperature ?? 1.0,
           max_tokens: maxTokens,
           // On the larger retry, thinking goes off, but only where the provider is known to take the field.
-          ...(this.thinking === "auto" ? {} : { thinking: { type: retry ? "disabled" : this.thinking } }),
+          ...(thinking === "auto" ? {} : { thinking: { type: retry ? "disabled" : thinking } }),
           ...(this.reasoningEffort === "" || this.reasoningEffort === "auto"
             ? {}
             : { reasoning_effort: this.reasoningEffort }),
-          stream: false,
+          stream: true,
+          stream_options: { include_usage: true },
         }),
-        signal: req.signal,
+        signal: stop.signal,
       });
     } catch {
+      finish();
+      if (stalled) throw stallError();
       // the cause can carry the url or headers; the code is all that leaves
       throw new CodedError("NETWORK", `${this.name}: network error`, undefined, "network error");
     }
 
     if (!res.ok) {
+      finish();
       // The body is never read: it can echo the request or the account.
       // Only a 400/413 body is looked at, for the one question "was the request too long?"; none of it is kept or passed on.
       if ((res.status === 400 || res.status === 413) && (await bodyMeansTooLong(res))) {
@@ -348,17 +540,25 @@ export class OpenAICompatProvider implements Provider {
       throw new CodedError(codeForStatus(res.status), `${this.name} ${res.status}`, res.status, `http ${res.status}`);
     }
 
-    let data: {
-      choices?: Array<{
-        message?: { content?: string; reasoning_content?: string; tool_calls?: unknown };
-        finish_reason?: string;
-      }>;
-      usage?: UsageShape;
-    };
+    let data: Completion;
     try {
-      data = (await res.json()) as typeof data;
-    } catch {
+      arm();
+      if ((res.headers.get("content-type") ?? "").includes("text/event-stream") && res.body) {
+        data = await readStream(res.body, arm, (soFar) => {
+          // A tool call printed as text is never shown.
+          if (soFar.includes("DSML")) hidden = true;
+          if (!hidden) req.onDelta?.(soFar);
+        });
+      } else {
+        data = (await res.json()) as Completion;
+      }
+    } catch (err) {
+      if (stalled) throw stallError();
+      if (req.signal?.aborted) throw new CodedError("NETWORK", `${this.name}: network error`, undefined, "network error");
+      if (err instanceof CodedError) throw err;
       throw new CodedError("PROVIDER_DOWN", `${this.name}: unreadable reply`, undefined, "unreadable reply");
+    } finally {
+      finish();
     }
 
     const choice = data.choices?.[0];

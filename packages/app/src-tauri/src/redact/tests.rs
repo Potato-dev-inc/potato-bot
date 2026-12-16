@@ -161,3 +161,42 @@ fn strict_mode_loses_the_user_name_in_a_wsl_home_path() {
     // Transcripts keep paths (the default strength), as they do for `C:\Users\<name>`.
     assert_eq!(text_with(line, &ctx()).as_str(), line);
 }
+
+#[test]
+fn one_time_codes_and_recovery_phrases_are_masked_but_plain_numbers_stay() {
+    let phrase12 = "legal winner thank year wave sausage worth useful legal winner thank yellow";
+    let masked: &[(&str, &str)] = &[
+        ("Your OTP is 482913, do not share", "482913"),
+        ("verification code: 12345678", "12345678"),
+        ("Security code 654321 expires soon", "654321"),
+        ("the code is 908172", "908172"),
+        ("驗證碼：482913", "482913"),
+        ("验证码 482913", "482913"),
+    ];
+    for (input, needle) in masked {
+        let out = text_with(input, &ctx());
+        assert!(!out.as_str().contains(needle), "{input:?} -> {out}");
+        assert!(out.as_str().contains(MASK), "{input:?} -> {out}");
+    }
+    let phrases = [format!("my seed phrase: {phrase12}"), format!("Recovery phrase is {phrase12} ok"), format!("助記詞 {phrase12}")];
+    for input in &phrases {
+        let out = text_with(input, &ctx());
+        assert!(!out.as_str().contains("sausage"), "{input:?} -> {out}");
+        assert!(out.as_str().contains(MASK), "{input:?} -> {out}");
+    }
+    for input in [
+        "I have 482913 apples and order 4811920 shipped on 2026-12-13",
+        "Call 0912 345 678 or room 12345678 at the office",
+        "The code in this file is 123456 lines long",
+        "The recovery phrase menu has three words",
+        "pick a short sentence of eleven words like this one right here please",
+        "Version 1.0.20 build 41198f3 costs 12000 dollars",
+        "i need more bug fixes it seems unstable idk i havent really used it much but it seems unstable",
+        "note
+legal winner thank year wave sausage worth useful legal winner thank yellow
+bye",
+    ] {
+        let out = text_with(input, &ctx());
+        assert_eq!(out.as_str(), input, "false positive: {out}");
+    }
+}

@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { ARTIFACT_COPY, KIND_LABEL, hasContent, sizeLabel, versionLabel, type Artifact, type ArtifactPreview as Preview } from '../../../lib/potato-artifacts';
 import { formatWhen } from '../../../lib/potato';
 import { ArtifactSandbox } from './ArtifactSandbox';
+import { t } from '../../../lib/i18n';
 
 export interface ArtifactPreviewProps {
   /** The version on show; null: nothing is selected. */
@@ -44,8 +45,8 @@ export function ArtifactPreview({ preview, botName, now, onOpenVersion, onDownlo
       </header>
 
       {asking && (
-        <div className="ck-artifact-confirm" role="group" aria-label={`Delete version ${a.version} of ${a.name}`}>
-          <p>{`Delete version ${a.version} of ${a.name}? ${ARTIFACT_COPY.removeAsk}`}</p>
+        <div className="ck-artifact-confirm" role="group" aria-label={t('Delete version {version} of {name}', { version: a.version, name: a.name })}>
+          <p>{t('Delete version {version} of {name}? {ask}', { version: a.version, name: a.name, ask: ARTIFACT_COPY.removeAsk })}</p>
           <div className="ck-artifact-actions">
             <button type="button" className="ck-btn ck-btn--secondary" onClick={() => setAsking(false)}>
               {ARTIFACT_COPY.cancel}

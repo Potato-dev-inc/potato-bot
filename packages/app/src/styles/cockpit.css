@@ -1,20 +1,21 @@
 /* Cockpit window. Everything is scoped under .cockpit. Monochrome tokens from mockups/ui-proposal/STYLE.md. */
 
 .cockpit {
-  --bg: #1b1a19;
-  --bg-side: #211f1e;
-  --bg-raised: #292725;
-  --bg-float: rgba(52, 50, 47, 0.88);
-  --fill: rgba(255, 248, 240, 0.055);
-  --fill-hover: rgba(255, 248, 240, 0.09);
-  --fill-active: rgba(255, 248, 240, 0.14);
-  --sep: rgba(255, 248, 240, 0.1);
-  --label: #f4f2ef;
-  --label-2: rgba(244, 242, 239, 0.68);
-  --label-3: rgba(244, 242, 239, 0.58);
-  --label-4: rgba(244, 242, 239, 0.26);
-  --primary-bg: #f4f2ef;
-  --primary-fg: #1b1a19;
+  --bg: #141414;
+  --bg-side: #0a0a0a;
+  --bg-raised: #1c1c1c;
+  --bg-bubble: #1f1f1f;
+  --bg-float: rgba(34, 34, 34, 0.9);
+  --fill: rgba(255, 255, 255, 0.05);
+  --fill-hover: rgba(255, 255, 255, 0.08);
+  --fill-active: rgba(255, 255, 255, 0.12);
+  --sep: rgba(255, 255, 255, 0.08);
+  --label: #ffffff;
+  --label-2: rgba(255, 255, 255, 0.72);
+  --label-3: #8a8a8a;
+  --label-4: rgba(255, 255, 255, 0.26);
+  --primary-bg: #ffffff;
+  --primary-fg: #0a0a0a;
   --focus: 0 0 0 3px rgba(242, 154, 60, 0.4);
   --accent: #f29a3c;
   --accent-hover: #f7ad5c;
@@ -22,7 +23,7 @@
   --accent-soft: rgba(242, 154, 60, 0.14);
   --accent-line: #f29a3c;
   --accent-fg: #1b1409;
-  --raise-hi: inset 0 1px 0 rgba(255, 248, 240, 0.06);
+  --raise-hi: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --scrim: rgba(0, 0, 0, 0.5);
   --float-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.45);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -37,6 +38,7 @@
   --bg: #ffffff;
   --bg-side: #f5f5f7;
   --bg-raised: #ffffff;
+  --bg-bubble: #f0f0f2;
   --bg-float: rgba(250, 250, 252, 0.82);
   --fill: rgba(0, 0, 0, 0.04);
   --fill-hover: rgba(0, 0, 0, 0.06);
@@ -56,6 +58,7 @@
   --accent-line: #d4690b;
   --accent-fg: #ffffff;
   --raise-hi: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --scrim: rgba(0, 0, 0, 0.5);
   --float-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 12px 32px rgba(0, 0, 0, 0.14);
 }
 
@@ -71,13 +74,20 @@
   font-size: 13px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  /* clip, not hidden: a script's scrollIntoView cannot move the whole app and leave a black band. */
+  overflow: clip;
+  overscroll-behavior: none;
 }
 
 .cockpit *,
 .cockpit *::before,
 .cockpit *::after {
   box-sizing: border-box;
+}
+
+/* The Potato Bot page: the bot list is the only sidebar. */
+.cockpit.ck-cockpit--potato {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* Not inside the inline Settings view: it brings its own button styles (and older Tailwind blocks). */
@@ -92,9 +102,34 @@
 }
 
 .cockpit button:focus-visible,
-.cockpit input:focus-visible {
+.cockpit input:focus-visible,
+.cockpit select:focus-visible,
+.cockpit textarea:not(.ck-potato-field):focus-visible {
   outline: none;
   box-shadow: var(--focus);
+}
+
+/* One quiet scrollbar for every scroller on the page: no arrow buttons, a thin thumb. No scrollbar-width here: it would turn these rules off. */
+.cockpit ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.cockpit ::-webkit-scrollbar-button {
+  display: none;
+}
+.cockpit ::-webkit-scrollbar-track,
+.cockpit ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.cockpit ::-webkit-scrollbar-thumb {
+  background: var(--fill-active);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.cockpit ::-webkit-scrollbar-thumb:hover {
+  background: var(--label-4);
+  background-clip: padding-box;
 }
 
 .cockpit button:disabled:not(:where(.settings *)) {
@@ -268,17 +303,6 @@
 .cockpit .ck-row.is-active {
   position: relative;
   background: var(--fill-active);
-}
-/* Accent: the active-row marker, a 2px bar at the left edge. */
-.cockpit .ck-row.is-active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--accent-line);
 }
 /* Accent: the Potato Bot identity in the sidebar (its icon). */
 .cockpit .ck-row-glyph--icon.ck-row-glyph--potato {
@@ -799,7 +823,7 @@
   pointer-events: auto;
   border: 0;
   background: transparent;
-  color: var(--label-1);
+  color: var(--label);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -807,11 +831,11 @@
   border-radius: 6px;
 }
 .cockpit .ck-toast-action:hover {
-  background: var(--fill-2, rgba(128, 128, 128, 0.18));
+  background: var(--fill-hover);
 }
 .cockpit .ck-toast-action:focus-visible {
-  outline: 2px solid var(--label-2);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: var(--focus);
 }
 .cockpit .ck-palette-input {
   width: 100%;
@@ -886,7 +910,7 @@
   position: absolute;
   left: 50%;
   bottom: 20px;
-  z-index: 60;
+  z-index: 120; /* above every sheet and scrim, so a message is never hidden behind one */
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -908,6 +932,22 @@
   gap: 12px;
 }
 
+/* Toasts (Undo after a delete, errors) go top-right on this page, under the thread head. The bottom middle is the
+   message box and its Send / Stop button, which a toast must never cover. */
+.cockpit.ck-cockpit--potato .ck-toasts {
+  top: 60px;
+  right: 16px;
+  bottom: auto;
+  left: auto;
+  transform: none;
+  align-items: flex-end;
+  max-width: calc(100% - 32px);
+}
+.cockpit.ck-cockpit--potato .ck-toast {
+  max-width: min(420px, 100%);
+  border-radius: 16px;
+}
+
 @keyframes ck-pop {
   from {
     opacity: 0;
@@ -919,6 +959,27 @@
   }
 }
 /* Potato Bot work steps (cockpit-potato-work.css) */
+/* The one loading line: a small turning ring and the words. Every "Loading…" on the Potato page uses it. */
+.cockpit .ck-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cockpit .ck-loading::before {
+  content: '';
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--label-4);
+  border-top-color: var(--label);
+  animation: ck-work-spin 800ms linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cockpit .ck-loading::before {
+    animation: none;
+  }
+}
 @keyframes ck-work-spin {
   to {
     transform: rotate(360deg);

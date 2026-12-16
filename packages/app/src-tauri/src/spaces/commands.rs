@@ -137,6 +137,13 @@ pub async fn space_forget(app: AppHandle, space: String) -> Result<Value, String
 }
 
 #[tauri::command]
+pub async fn space_destroy(app: AppHandle, space: String) -> Result<Value, String> {
+    let svc = ready(&app)?;
+    svc.delete_space(&space).await?;
+    Ok(svc.view())
+}
+
+#[tauri::command]
 pub async fn space_block(app: AppHandle, space: String, member: String, on: bool) -> Result<Value, String> {
     ready(&app)?.block(&space, &member, on)
 }

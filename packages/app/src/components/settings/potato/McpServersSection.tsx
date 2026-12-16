@@ -4,16 +4,17 @@
 import { useEffect, useState } from 'react';
 import { plainError } from '../../../lib/potato';
 import { MCP_NAME_PATTERN, tauriMcpTransport, type McpOverview, type McpServerView, type McpTestResult, type McpTransport } from '../../../lib/potato-mcp';
+import { localized, t } from '../../../lib/i18n';
 import { Switch } from '../controls';
 import { Btn, FieldInput, Note, SettingBlock, SettingRow } from '../settings-ui';
 
-export const MCP_COPY = {
+export const MCP_COPY = localized({
   heading: 'MCP servers',
   intro: 'These tools let the bot use programs on its computer.',
   warning: "Custom servers run inside the bot's computer and can reach what that computer's walls allow.",
   nameError: 'Use 1 to 32 characters: lowercase letters, numbers, - and _.',
-  status: { off: 'Off', ready: 'Ready', starting: 'Starting', failed: 'Failed', unknown: 'Not checked' } as Record<string, string>,
-};
+  status: localized({ off: 'Off', ready: 'Ready', starting: 'Starting', failed: 'Failed', unknown: 'Not checked' } as Record<string, string>),
+});
 
 /** Arguments: one per line; blank lines are dropped. */
 export function parseArgs(text: string): string[] {
@@ -35,25 +36,26 @@ export function parseEnv(text: string): Record<string, string> | null {
 
 function ServerRow({ server, busy, test, onToggle, onTest, onRemove }: { server: McpServerView; busy: boolean; test: McpTestResult | undefined; onToggle: (on: boolean) => void; onTest: () => void; onRemove: () => void }) {
   const bits = [MCP_COPY.status[server.status] ?? server.status];
-  if (server.toolCount !== null) bits.push(`${server.toolCount} tools`);
-  const description = [bits.join(' · '), server.note, server.envKeys.length ? `Keys: ${server.envKeys.join(', ')}` : null].filter(Boolean).join('. ');
+  if (server.toolCount !== null) bits.push(t('{n} tools', { n: server.toolCount }));
+  const description = [bits.join(' · '), server.note, server.envKeys.length ? t('Keys: {keys}', { keys: server.envKeys.join(', ') }) : null].filter(Boolean).join('. ');
   return (
     <SettingBlock label={server.name} description={description}>
       <div className="pot-mcp-actions">
-        <Switch checked={server.enabled} onChange={onToggle} label={`Enable ${server.name}`} disabled={busy} />
-        <Btn small aria-label={`Test ${server.name}`} disabled={busy} onClick={onTest}>
-          Test
+        <Switch checked={server.enabled} onChange={onToggle} label={t('Enable {name}', { name: server.name })} disabled={busy} />
+        <Btn small aria-label={t('Test {name}', { name: server.name })} disabled={busy} onClick={onTest}>
+          {t('Test')}
         </Btn>
-        <Btn small aria-label={`Remove ${server.name}`} disabled={busy} onClick={onRemove}>
-          Remove
+        <Btn small aria-label={t('Remove {name}', { name: server.name })} disabled={busy} onClick={onRemove}>
+          {t('Remove')}
         </Btn>
       </div>
-      {test && <Note role={test.ok ? 'status' : 'alert'}>{test.ok ? (test.tools.length ? `Tools: ${test.tools.join(', ')}` : 'Works, no tools listed.') : (test.error ?? 'The test failed.')}</Note>}
+      {test && <Note role={test.ok ? 'status' : 'alert'}>{test.ok ? (test.tools.length ? t('Tools: {tools}', { tools: test.tools.join(', ') }) : t('Works, no tools listed.')) : (test.error ?? t('The test failed.'))}</Note>}
     </SettingBlock>
   );
 }
 
-export function McpServersSection({ botId, transport = tauriMcpTransport }: { botId: string; transport?: McpTransport }) {
+/** `heading: false` when the sheet around it already has this title. */
+export function McpServersSection({ botId, transport = tauriMcpTransport, heading = true }: { botId: string; transport?: McpTransport; heading?: boolean }) {
   const [overview, setOverview] = useState<McpOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -68,7 +70,7 @@ export function McpServersSection({ botId, transport = tauriMcpTransport }: { bo
     let live = true;
     transport.overview(botId).then(
       (o) => live && setOverview(o),
-      (e: unknown) => live && setError(plainError(e, 'Could not load MCP servers.')),
+      (e: unknown) => live && setError(plainError(e, t('Could not load MCP servers.'))),
     );
     return () => {
       live = false;
@@ -92,10 +94,10 @@ export function McpServersSection({ botId, transport = tauriMcpTransport }: { bo
   const submit = async () => {
     setFormError(null);
     if (!MCP_NAME_PATTERN.test(name)) return setFormError(MCP_COPY.nameError);
-    if (!command.trim()) return setFormError('Enter the command to run.');
+    if (!command.trim()) return setFormError(t('Enter the command to run.'));
     const parsed = parseEnv(env);
-    if (!parsed) return setFormError('Write each key as KEY=value, one per line.');
-    const ok = await run(() => transport.add(botId, { name, command: command.trim(), args: parseArgs(args), env: parsed }), 'Could not add that server.');
+    if (!parsed) return setFormError(t('Write each key as KEY=value, one per line.'));
+    const ok = await run(() => transport.add(botId, { name, command: command.trim(), args: parseArgs(args), env: parsed }), t('Could not add that server.'));
     if (ok) {
       setName('');
       setCommand('');
@@ -109,9 +111,9 @@ export function McpServersSection({ botId, transport = tauriMcpTransport }: { bo
     setError(null);
     try {
       const result = await transport.test(botId, server);
-      setTests((t) => ({ ...t, [server]: result }));
+      setTests((was) => ({ ...was, [server]: result }));
     } catch (e) {
-      setError(plainError(e, 'Could not test that server.'));
+      setError(plainError(e, t('Could not test that server.')));
     } finally {
       setBusy(false);
     }
@@ -119,33 +121,33 @@ export function McpServersSection({ botId, transport = tauriMcpTransport }: { bo
 
   return (
     <div className="pot-mcp">
-      <h3>{MCP_COPY.heading}</h3>
+      {heading && <h3>{MCP_COPY.heading}</h3>}
       <p>{MCP_COPY.intro}</p>
       {error && <Note role="alert">{error}</Note>}
-      {!overview && !error && <Note>Loading…</Note>}
+      {!overview && !error && <Note>{t('Loading…')}</Note>}
       {overview && (
         <>
-          <SettingRow label="Computer" description={overview.builtin.ready ? 'Ready' : (overview.builtin.reason ?? 'Not ready')} />
+          <SettingRow label={t('Computer')} description={overview.builtin.ready ? t('Ready') : (overview.builtin.reason ?? t('Not ready'))} />
           {overview.catalog.filter((c) => !c.connector).map((c) => (
-            <SettingRow key={c.id} label={c.title} description={c.description}>
+            <SettingRow key={c.id} label={t(c.title)} description={t(c.description)}>
               {c.installed ? (
-                <span className="st-value">Added</span>
+                <span className="st-value">{t('Added')}</span>
               ) : (
-                <Btn aria-label={`Add ${c.title}`} disabled={busy} onClick={() => void run(() => transport.catalogAdd(botId, c.id), 'Could not add that server.')}>
-                  Add
+                <Btn aria-label={t('Add {title}', { title: c.title })} disabled={busy} onClick={() => void run(() => transport.catalogAdd(botId, c.id), t('Could not add that server.'))}>
+                  {t('Add')}
                 </Btn>
               )}
             </SettingRow>
           ))}
-          <SettingBlock label="Add your own" description="Arguments: one per line. Keys: KEY=value, one per line.">
-            <FieldInput aria-label="Server name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
-            <FieldInput aria-label="Server command" placeholder="command" value={command} onChange={(e) => setCommand(e.target.value)} />
-            <textarea className="st-field is-mono" aria-label="Server arguments" placeholder="arguments, one per line" rows={3} value={args} onChange={(e) => setArgs(e.target.value)} />
-            <textarea className="st-field is-mono" aria-label="Server keys" placeholder="KEY=value, one per line" rows={3} value={env} onChange={(e) => setEnv(e.target.value)} />
+          <SettingBlock label={t('Add your own')} description={t('Arguments: one per line. Keys: KEY=value, one per line.')}>
+            <FieldInput aria-label={t('Server name')} placeholder={t('name')} value={name} onChange={(e) => setName(e.target.value)} />
+            <FieldInput aria-label={t('Server command')} placeholder={t('command')} value={command} onChange={(e) => setCommand(e.target.value)} />
+            <textarea className="st-field is-mono" aria-label={t('Server arguments')} placeholder={t('arguments, one per line')} rows={3} value={args} onChange={(e) => setArgs(e.target.value)} />
+            <textarea className="st-field is-mono" aria-label={t('Server keys')} placeholder={t('KEY=value, one per line')} rows={3} value={env} onChange={(e) => setEnv(e.target.value)} />
             <Note>{MCP_COPY.warning}</Note>
             {formError && <Note role="alert">{formError}</Note>}
             <Btn primary disabled={busy} onClick={() => void submit()}>
-              Add server
+              {t('Add server')}
             </Btn>
           </SettingBlock>
           {overview.servers.filter((s) => !s.connector).map((s) => (
@@ -154,9 +156,9 @@ export function McpServersSection({ botId, transport = tauriMcpTransport }: { bo
               server={s}
               busy={busy}
               test={tests[s.name]}
-              onToggle={(on) => void run(() => transport.setEnabled(botId, s.name, on), 'Could not change that server.')}
+              onToggle={(on) => void run(() => transport.setEnabled(botId, s.name, on), t('Could not change that server.'))}
               onTest={() => void runTest(s.name)}
-              onRemove={() => void run(() => transport.remove(botId, s.name), 'Could not remove that server.')}
+              onRemove={() => void run(() => transport.remove(botId, s.name), t('Could not remove that server.'))}
             />
           ))}
         </>

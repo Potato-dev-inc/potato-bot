@@ -21,6 +21,14 @@ pub const DEV_LABS_KEYS: &[&str] = &[
     "model_bridge_enabled",
     "spaces_enabled",
     "potato_lend_app_enabled",
+    "potato_panacea_enabled",
+    "potato_life_enabled",
+    "potato_watch_enabled",
+    "potato_handoff_enabled",
+    "potato_workflows_enabled",
+    "potato_templates_enabled",
+    "potato_template_locks_enabled",
+    "potato_duet_enabled",
 ];
 
 /// Tests turn the override on through this; it is off in every test unless a test sets it.
@@ -92,6 +100,14 @@ const PATCHABLE_KEYS: &[&str] = &[
     "model_bridge_enabled",
     "spaces_enabled",
     "potato_lend_app_enabled",
+    "potato_panacea_enabled",
+    "potato_life_enabled",
+    "potato_watch_enabled",
+    "potato_handoff_enabled",
+    "potato_workflows_enabled",
+    "potato_templates_enabled",
+    "potato_template_locks_enabled",
+    "potato_duet_enabled",
 ];
 
 pub fn default_public_settings() -> Value {
@@ -129,6 +145,20 @@ pub fn default_public_settings() -> Value {
         "potato_sandbox_enabled": true,
         // Lend an App (Labs, Windows): lend an open app to your bot. Off until chosen.
         "potato_lend_app_enabled": false,
+        // Panacea computer (Labs, needs the sandbox): a second bot computer you can add and drive yourself. Off until chosen.
+        "potato_panacea_enabled": false,
+        // Life notebooks, phone wake-ups and job handoff (Labs, need Potato Bot). Off until chosen.
+        "potato_life_enabled": false,
+        "potato_watch_enabled": false,
+        "potato_handoff_enabled": false,
+        // Live workflows (Labs, need Potato Bot): flowcharts of what a bot does, run by the app. Off until chosen.
+        "potato_workflows_enabled": false,
+        // Share and import helper templates (Labs, needs Workflows): a pack file or link, previewed first, installed paused. Off until chosen.
+        "potato_templates_enabled": false,
+        // Lock a template with keys (Labs, needs Templates): seller keys, one PC each, a 7-day lease. Off until chosen.
+        "potato_template_locks_enabled": false,
+        // The "New look" (Duet) for Potato Bot (Labs): paper colours, soft cards, face avatars. Off until chosen.
+        "potato_duet_enabled": false,
         // Bot groups (Labs, needs Potato Bot): one chat with several of your bots. Off until chosen.
         "potato_groups_enabled": false,
         // Chat over the Agent Client Protocol (Labs): agents driven through a protocol instead of a terminal
@@ -218,11 +248,14 @@ pub fn public_settings_from_store_file(file: &Value) -> Value {
 }
 
 /// Load the saved public settings into `AppState` (no-op when the file is missing or unreadable).
+/// The saved settings file, or an empty one on a first run (nothing saved yet): the defaults must still reach the
+/// Labs owners, or a fresh install starts with Potato Bot "off" until the person saves a setting.
+fn read_store_file(path: &std::path::Path) -> Value {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_else(|| json!({}))
+}
+
 pub fn load_saved_public_settings(app: &AppHandle) {
-    let path = crate::app_paths::app_data_dir().join("settings.json");
-    let Some(file) = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
-        return;
-    };
+    let file = read_store_file(&crate::app_paths::app_data_dir().join("settings.json"));
     let merged = public_settings_from_store_file(&file);
     if let Some(state) = app.try_state::<AppState>() {
         *state.public_settings.lock() = merged.clone();
@@ -235,6 +268,12 @@ pub fn load_saved_public_settings(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_run_with_no_settings_file_reads_as_the_defaults() {
+        let file = read_store_file(std::path::Path::new("Z:/no/such/settings.json"));
+        assert_eq!(public_settings_from_store_file(&file)["potato_bot_enabled"], true);
+    }
 
     #[test]
     fn saved_settings_override_defaults_and_ignore_unknown_or_null_keys() {
@@ -339,6 +378,26 @@ mod tests {
         assert_eq!(default_public_settings()["spaces_enabled"], json!(false));
         assert_eq!(with_dev_labs(&default_public_settings(), true)["spaces_enabled"], json!(true));
         assert_eq!(with_dev_labs(&default_public_settings(), false)["spaces_enabled"], json!(false));
+    }
+
+    #[test]
+    fn life_labs_switches_are_off_by_default_patchable_and_on_in_dev_builds() {
+        for key in ["potato_life_enabled", "potato_watch_enabled", "potato_handoff_enabled", "potato_workflows_enabled", "potato_templates_enabled", "potato_template_locks_enabled"] {
+            assert_eq!(DEV_LABS_KEYS.iter().filter(|k| **k == key).count(), 1);
+            assert!(PATCHABLE_KEYS.contains(&key));
+            assert_eq!(default_public_settings()[key], json!(false));
+            assert_eq!(with_dev_labs(&default_public_settings(), true)[key], json!(true));
+            assert_eq!(with_dev_labs(&default_public_settings(), false)[key], json!(false));
+        }
+    }
+
+    #[test]
+    fn panacea_labs_switch_is_off_by_default_patchable_and_on_in_dev_builds() {
+        assert_eq!(DEV_LABS_KEYS.iter().filter(|k| **k == "potato_panacea_enabled").count(), 1);
+        assert!(PATCHABLE_KEYS.contains(&"potato_panacea_enabled"));
+        assert_eq!(default_public_settings()["potato_panacea_enabled"], json!(false));
+        assert_eq!(with_dev_labs(&default_public_settings(), true)["potato_panacea_enabled"], json!(true));
+        assert_eq!(with_dev_labs(&default_public_settings(), false)["potato_panacea_enabled"], json!(false));
     }
 
     #[test]

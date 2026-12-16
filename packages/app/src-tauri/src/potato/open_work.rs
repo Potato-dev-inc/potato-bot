@@ -274,7 +274,14 @@ pub fn call(root: &Path, bot: &str, tool: &str, args: &Value) -> StoreResult<Val
             Ok(json!({ "item": item_json(&item) }))
         }
         "scratchpad_update" => {
-            let item = set_text(root, bot, &tool_id(args)?, &tool_text(args)?)?;
+            let (id, mut text) = (tool_id(args)?, tool_text(args)?);
+            // wake-core: the bot cannot take the mark off a line that came from a notification; only the owner can, in the app.
+            let old = list(root, bot)?.into_iter().find(|i| i.id == id).map(|i| i.text).unwrap_or_default();
+            if super::watch::has_todo_mark(&old) && !super::watch::has_todo_mark(&text) {
+                let head = old.split_inclusive(" notification) ").next().unwrap_or_default();
+                text = format!("{head}{text}").chars().take(MAX_TEXT_CHARS).collect();
+            }
+            let item = set_text(root, bot, &id, &text)?;
             Ok(json!({ "item": item_json(&item) }))
         }
         "scratchpad_complete" => {

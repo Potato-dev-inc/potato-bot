@@ -33,7 +33,7 @@ function setInput(el: HTMLInputElement, value: string) {
 }
 
 function makeButton(): HTMLButtonElement | undefined {
-  return Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Make group') as HTMLButtonElement | undefined;
+  return Array.from(host.querySelectorAll('button')).find((b) => b.textContent === 'Make team') as HTMLButtonElement | undefined;
 }
 
 async function mount(bots = BOTS, onDone = vi.fn(), onCancel = vi.fn(), transport = fakeRoomsTransport()) {
@@ -71,7 +71,7 @@ describe('NewGroupSheet', () => {
 
   it('shows only the sentence and Cancel when there are fewer than 2 bots', async () => {
     await mount([{ id: 'fish', name: 'Fish' }]);
-    expect(host.textContent).toContain('You need at least 2 bots to make a group.');
+    expect(host.textContent).toContain('You need at least 2 helpers to make a team.');
     expect(makeButton()).toBeUndefined();
   });
 
@@ -79,5 +79,15 @@ describe('NewGroupSheet', () => {
     const { onCancel } = await mount();
     await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(onCancel).toHaveBeenCalled();
+  });
+});
+
+describe('NewGroupSheet layout', () => {
+  it('keeps what is wrong with the group in the foot, beside the button, not in the scrolling list', async () => {
+    await mount();
+    const foot = host.querySelector('.ck-potato-starters-foot') as HTMLElement;
+    expect(foot.textContent).toContain('Give the group a name.');
+    expect(host.querySelector('form')?.textContent).not.toContain('Give the group a name.');
+    expect(host.querySelector('.ck-potato-newgroup-sheet .ck-potato-newgroup-list input[type="checkbox"]')).not.toBeNull();
   });
 });

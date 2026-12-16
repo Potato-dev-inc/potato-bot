@@ -2,6 +2,7 @@
 // here and nowhere else (no tool the bot can call reaches it). The section says plainly what the list does not cover.
 import { useEffect, useState } from 'react';
 import { SITES_COPY, type SiteLimit } from '../../../lib/potato-botsettings';
+import { t } from '../../../lib/i18n';
 import { AdvancedSection } from './AdvancedSection';
 
 export interface AdvancedSitesProps {
@@ -52,7 +53,7 @@ export function AdvancedSites({ limit, onSave }: AdvancedSitesProps) {
           className={`ck-potato-switch${limit.enabled ? ' is-on' : ''}`}
           onClick={() => void run({ enabled: !limit.enabled, sites: limit.sites }, limit.enabled ? SITES_COPY.switchedOff : SITES_COPY.switchedOn)}
         >
-          <span className="ck-potato-adv-sr">{limit.enabled ? 'On' : 'Off'}</span>
+          <span className="ck-potato-adv-sr">{limit.enabled ? t('On') : t('Off')}</span>
         </button>
       </div>
       <textarea

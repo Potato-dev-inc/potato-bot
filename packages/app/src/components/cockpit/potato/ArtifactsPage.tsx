@@ -18,6 +18,7 @@ import {
 } from '../../../lib/potato-artifacts';
 import { ArtifactPreview } from './ArtifactPreview';
 import '../../../styles/cockpit-potato-artifacts.css';
+import { t } from '../../../lib/i18n';
 
 export interface ArtifactsPageProps {
   bots: { id: string; name: string }[];
@@ -81,7 +82,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
       (error) => {
         if (alive) {
           setRows([]);
-          setListError(plainError(error, 'Could not read the artifacts.'));
+          setListError(plainError(error, t('Could not read the artifacts.')));
         }
       },
     );
@@ -116,7 +117,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
       (error) => {
         if (alive) {
           setPreview(null);
-          setPreviewError(plainError(error, 'Could not open the file.'));
+          setPreviewError(plainError(error, t('Could not open the file.')));
         }
       },
     );
@@ -137,7 +138,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
       await transport.download(a.bot, a.id, dest);
       onNotify(ARTIFACT_COPY.downloaded(a.name));
     } catch (error) {
-      onNotify(plainError(error, 'Could not download the file.'));
+      onNotify(plainError(error, t('Could not download the file.')));
     }
   };
 
@@ -145,7 +146,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
     try {
       await transport.reveal(a.bot, a.id);
     } catch (error) {
-      onNotify(plainError(error, 'Could not open the folder.'));
+      onNotify(plainError(error, t('Could not open the folder.')));
     }
   };
 
@@ -156,7 +157,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
       setReloads((n) => n + 1);
       onNotify(ARTIFACT_COPY.deleted(a.name));
     } catch (error) {
-      onNotify(plainError(error, 'Could not delete the file.'));
+      onNotify(plainError(error, t('Could not delete the file.')));
     }
   };
 
@@ -199,7 +200,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <div className="ck-artifacts-chips" role="group" aria-label="Bot">
+          <div className="ck-artifacts-chips" role="group" aria-label={t('Bot')}>
             <Chip pressed={!bot} onClick={() => setBot(undefined)}>
               {ARTIFACT_COPY.allBots}
             </Chip>
@@ -209,7 +210,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
               </Chip>
             ))}
           </div>
-          <div className="ck-artifacts-chips" role="group" aria-label="Kind">
+          <div className="ck-artifacts-chips" role="group" aria-label={t('Kind')}>
             <Chip pressed={!kind} onClick={() => setKind(undefined)}>
               {ARTIFACT_COPY.allKinds}
             </Chip>
@@ -223,8 +224,8 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
       )}
 
       <div className="ck-artifacts-body">
-        <div className={`ck-artifacts-list is-${view}`} aria-label="Files">
-          {rows === null && <p className="ck-sub ck-artifacts-note">{ARTIFACT_COPY.loading}</p>}
+        <div className={`ck-artifacts-list is-${view}`} aria-label={t('Files')}>
+          {rows === null && <p className="ck-loading ck-sub ck-artifacts-note">{ARTIFACT_COPY.loading}</p>}
           {listError && (
             <p role="alert" className="ck-artifacts-note">
               {listError}
@@ -245,7 +246,7 @@ export function ArtifactsPage({ bots, transport, onClose, onNotify }: ArtifactsP
                 <span className="ck-artifact-row-main">
                   <span className="ck-artifact-row-name">{r.name}</span>
                   <span className="ck-sub ck-artifact-row-meta">
-                    {`${botName(r.bot)} · ${formatWhen(r.created, now)}${r.versions > 1 ? ` · ${r.versions} versions` : ''}`}
+                    {r.versions > 1 ? t('{bot} · {when} · {n} versions', { bot: botName(r.bot), when: formatWhen(r.created, now), n: r.versions }) : t('{bot} · {when}', { bot: botName(r.bot), when: formatWhen(r.created, now) })}
                   </span>
                 </span>
               </button>

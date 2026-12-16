@@ -80,7 +80,7 @@ describe('sidebar: Spaces row and page', () => {
     expect(host.textContent).not.toContain('Chat with friends in small groups');
     await act(async () => spacesRow()!.click());
     await act(async () => {});
-    expect(host.textContent).toContain('Chat with friends in small groups, computer to computer. No server keeps your messages.');
+    expect(host.textContent).toContain('A space is a shared room for you, your friends and your bots.');
     expect(spacesRow()!.getAttribute('aria-current')).toBe('page');
   });
 });

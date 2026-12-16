@@ -8,11 +8,12 @@ import {
 } from '../../lib/spaces';
 import { AddBotSheet } from './AddBotSheet';
 import { botLimit, limitLine } from './botLimit';
+import { t } from '../../lib/i18n';
 
 export const NON_OWNER_CHIP = "Bots here can chat and read their memory. Only a bot's owner can use its tools.";
-export const waitingText = (name: string) => `Waiting for the space owner's computer: ${name}`;
-export const answeredText = (n: number, cap: number) => `Answered ${n} of ${cap} today.`;
-export const heldBackText = (n: number) => `Held back ${n} ${n === 1 ? 'reply' : 'replies'} today because they looked private.`;
+export const waitingText = (name: string) => t("Waiting for the space owner's computer: {name}", { name });
+export const answeredText = (n: number, cap: number) => t('Answered {n} of {cap} today.', { n, cap });
+export const heldBackText = (n: number) => (n === 1 ? t('Held back 1 reply today because they looked private.') : t('Held back {n} replies today because they looked private.', { n }));
 export const MAX_BOTS_PER_PERSON = 10;
 
 type Run = (call: Promise<SpaceBotList>) => Promise<void>;
@@ -33,27 +34,27 @@ function BotItem({ bot, canRemove, space, run }: { bot: SpaceBotRow; canRemove: 
       <div className="ck-spaces-bot-head">
         <span className="ck-spaces-bot-name">{bot.name}</span>
         <span className="ck-spaces-bot-state">
-          <span className="ck-spaces-role">{bot.mine ? 'Your bot' : `Owner: ${bot.ownerName}`}</span>
-          {bot.silenced && <span className="ck-spaces-role">Silenced</span>}
-          {bot.muted && <span className="ck-spaces-role">Hidden here</span>}
+          <span className="ck-spaces-role">{bot.mine ? t('Your bot') : t('Owner: {name}', { name: bot.ownerName })}</span>
+          {bot.silenced && <span className="ck-spaces-role">{t('Silenced')}</span>}
+          {bot.muted && <span className="ck-spaces-role">{t('Hidden here')}</span>}
         </span>
       </div>
       {bot.mine && (
         <fieldset className="ck-spaces-bot-own">
-          <legend>Your bot's settings</legend>
-          <div role="radiogroup" aria-label={`When ${bot.name} answers`} className="ck-spaces-choice">
+          <legend>{t("Your bot's settings")}</legend>
+          <div role="radiogroup" aria-label={t('When {name} answers', { name: bot.name })} className="ck-spaces-choice">
             {([['called', 'Only when called'], ['helps', 'When it helps']] as [BotMode, string][]).map(([m, label]) => (
               <label key={m}>
-                <input type="radio" name={`mode-${bot.id}`} checked={bot.mode === m} onChange={() => patch({ mode: m })} /> {label}
+                <input type="radio" name={`mode-${bot.id}`} checked={bot.mode === m} onChange={() => patch({ mode: m })} /> {t(label)}
               </label>
             ))}
           </div>
           <label className="ck-spaces-check">
             <input type="checkbox" role="switch" className="ck-spaces-switch" checked={bot.memory === true}
-              onChange={(e) => patch({ memory: e.target.checked })} /> Memory
+              onChange={(e) => patch({ memory: e.target.checked })} /> {t('Memory')}
           </label>
           <label className="ck-spaces-field">
-            <span>Daily limit</span>
+            <span>{t('Daily limit')}</span>
             <input type="number" min={0} inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)}
               onBlur={commitCap} onKeyDown={(e) => { if (e.key === 'Enter') commitCap(); }} />
           </label>
@@ -61,24 +62,26 @@ function BotItem({ bot, canRemove, space, run }: { bot: SpaceBotRow; canRemove: 
           <p className="ck-spaces-hint">{heldBackText(bot.heldBackToday)}</p>
           <label className="ck-spaces-check">
             <input type="checkbox" role="switch" className="ck-spaces-switch" checked={bot.silenced === true}
-              onChange={(e) => patch({ silenced: e.target.checked })} /> Silence this bot
+              onChange={(e) => patch({ silenced: e.target.checked })} /> {t('Silence this bot')}
           </label>
+          <p className="ck-spaces-hint">{t('A silenced bot stays here but answers no one until you turn this off.')}</p>
         </fieldset>
       )}
       <div className="ck-spaces-bot-actions">
         <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" aria-pressed={bot.muted} onClick={() => patch({ muted: !bot.muted })}>
-          {bot.muted ? 'Show on this computer' : 'Hide on this computer'}
+          {bot.muted ? t('Show on this computer') : t('Hide on this computer')}
         </button>
         {canRemove && !removing && (
-          <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" onClick={() => setRemoving(true)}>Remove bot</button>
+          <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" onClick={() => setRemoving(true)}>{t('Remove bot')}</button>
         )}
       </div>
+      <p className="ck-spaces-hint">{t('Hiding only changes what you see on this computer. Everyone else still sees this bot.')}</p>
       {removing && (
-        <div className="ck-spaces-bot-confirm" role="group" aria-label={`Remove ${bot.name}?`}>
-          <span>Remove {bot.name} from this space?</span>
-          <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={() => setRemoving(false)}>Keep</button>
+        <div className="ck-spaces-bot-confirm" role="group" aria-label={t('Remove {name}?', { name: bot.name })}>
+          <span>{t('Remove {name} from this space?', { name: bot.name })}</span>
+          <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={() => setRemoving(false)}>{t('Keep')}</button>
           <button type="button" className="ck-btn ck-btn--primary ck-btn--sm is-danger"
-            onClick={() => { setRemoving(false); void run(spaceBotRemove(space, bot.id)); }}>Yes, remove</button>
+            onClick={() => { setRemoving(false); void run(spaceBotRemove(space, bot.id)); }}>{t('Yes, remove')}</button>
         </div>
       )}
     </li>
@@ -109,20 +112,20 @@ function OwnerRules({ list, channels, space, run, focusSignal }: { list: SpaceBo
     return [...set];
   });
   return (
-    <section className="ck-spaces-group ck-spaces-bot-rules" aria-label="Space owner settings">
-      <h3 className="ck-spaces-group-title">Space owner settings</h3>
+    <section className="ck-spaces-group ck-spaces-bot-rules" aria-label={t('Space owner settings')}>
+      <h3 className="ck-spaces-group-title">{t('Space owner settings')}</h3>
       <div className="ck-spaces-card">
         <label className="ck-spaces-field">
-          <span>Bots per person</span>
+          <span>{t('Bots per person')}</span>
           <select ref={perRef} value={per} onChange={(e) => setPer(Number(e.target.value))}>
             {Array.from({ length: MAX_BOTS_PER_PERSON + 1 }, (_, n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </label>
         <fieldset className="ck-spaces-bot-own">
-          <legend>Allowed channels</legend>
-          <div role="radiogroup" aria-label="Allowed channels" className="ck-spaces-choice">
-            <label><input type="radio" name="bot-channels" checked={only === null} onChange={() => setOnly(null)} /> All channels</label>
-            <label><input type="radio" name="bot-channels" checked={only !== null} onChange={() => setOnly(only ?? live.map((c) => c.id))} /> Only these</label>
+          <legend>{t('Allowed channels')}</legend>
+          <div role="radiogroup" aria-label={t('Allowed channels')} className="ck-spaces-choice">
+            <label><input type="radio" name="bot-channels" checked={only === null} onChange={() => setOnly(null)} /> {t('All channels')}</label>
+            <label><input type="radio" name="bot-channels" checked={only !== null} onChange={() => setOnly(only ?? live.map((c) => c.id))} /> {t('Only these')}</label>
           </div>
           {only !== null && live.map((c) => (
             <label key={c.id} className="ck-spaces-check">
@@ -131,7 +134,7 @@ function OwnerRules({ list, channels, space, run, focusSignal }: { list: SpaceBo
           ))}
         </fieldset>
         <div className="ck-spaces-row is-actions">
-          <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={() => void run(spaceBotRules(space, per, only))}>Save bot rules</button>
+          <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={() => void run(spaceBotRules(space, per, only))}>{t('Save bot rules')}</button>
         </div>
       </div>
     </section>
@@ -172,13 +175,16 @@ export function BotPanel({ space, spaceName, channels, onClose }: BotPanelProps)
   const othersBots = list?.bots.some((b) => !b.mine) ?? false;
   return (
     <Sheet labelledBy={titleId} role="dialog" onClose={onClose} className="ck-spaces-sheet is-wide">
-      <h2 id={titleId} className="ck-spaces-sheet-title">Bots in {spaceName}</h2>
+      <h2 id={titleId} className="ck-spaces-sheet-title">{t('Bots in {name}', { name: spaceName })}</h2>
       <div className="ck-spaces-sheet-scroll">
-        {!list && !error && <p className="ck-spaces-hint" role="status">Loading bots…</p>}
+        {!list && !error && <p className="ck-spaces-hint" role="status">{t('Loading bots…')}</p>}
         {list && (
           <>
-            {othersBots && <p className="ck-spaces-chip">{NON_OWNER_CHIP}</p>}
-            {list.bots.length === 0 && <p className="ck-spaces-sheet-body">No bots in this space yet.</p>}
+            <p className="ck-spaces-sheet-body ck-spaces-intro">
+              {t("Bots here are Potato bots that people added. They answer when someone types @ and their name, and only on their owner's computer.")}
+            </p>
+            {othersBots && <p className="ck-spaces-chip">{t(NON_OWNER_CHIP)}</p>}
+            {list.bots.length === 0 && <p className="ck-spaces-sheet-body">{t('No bots in this space yet.')}</p>}
             {list.bots.length > 0 && (
               <ul className="ck-spaces-bots">
                 {list.bots.map((b) => (
@@ -193,7 +199,7 @@ export function BotPanel({ space, spaceName, channels, onClose }: BotPanelProps)
                 {limit && <p className="ck-spaces-row-text">{limitLine(limit)}</p>}
                 {/* Stays pressable at the limit: the sheet it opens says what is already here and what to do. */}
                 <button type="button" className="ck-btn ck-btn--primary" disabled={list.addBlocked !== null} onClick={() => setAdding(true)}>
-                  Add my bot
+                  {t('Add my bot')}
                 </button>
               </div>
             </div>
@@ -203,7 +209,7 @@ export function BotPanel({ space, spaceName, channels, onClose }: BotPanelProps)
       </div>
       {error && <p className="ck-spaces-sheet-status is-error" role="alert">{error}</p>}
       <div className="ck-sheet-actions">
-        <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose}>Close</button>
+        <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose}>{t('Close')}</button>
       </div>
     </Sheet>
   );

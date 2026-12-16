@@ -88,7 +88,7 @@ test("no .env is read when PM_POTATO_URL is set", () => {
       );
 
     assert.deepEqual(read({}), ["from-dotenv", 111], "a plain run still reads .env");
-    assert.deepEqual(read({ PM_POTATO_URL: "http://127.0.0.1:1" }), ["deepseek-chat", 1000]);
+    assert.deepEqual(read({ PM_POTATO_URL: "http://127.0.0.1:1" }), ["deepseek-chat", 4000]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

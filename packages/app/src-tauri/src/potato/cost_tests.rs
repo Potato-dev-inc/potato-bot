@@ -59,7 +59,7 @@ fn the_limit_is_kept_between_5_cents_and_20_dollars() {
     assert_eq!(clamp_limit_cents(0), 5);
     assert_eq!(clamp_limit_cents(50), 50);
     assert_eq!(clamp_limit_cents(1_000_000), 2_000);
-    assert_eq!(DEFAULT_LIMIT_CENTS, 50);
+    assert_eq!(DEFAULT_LIMIT_CENTS, 200);
     assert_eq!(dollars(50), "$0.50");
     assert_eq!(dollars(2_000), "$20.00");
     assert_eq!(dollars(5), "$0.05");
@@ -191,4 +191,31 @@ fn the_eighty_percent_action_warning_is_given_once_per_bot_and_day_and_never_at_
     spend_sandbox_actions(&root, "2026-11-02", "a", 100, 100).unwrap();
     assert!(!warn("2026-11-02", "a", 100), "at the cap the cap has its own words");
     assert!(day_of(&root, "2026-11-01", "a").unwrap().actions_warned);
+}
+
+#[test]
+fn a_raised_limit_gives_the_pause_note_again_when_it_is_reached() {
+    let root = temp("rearm");
+    let say = |completion: u64, cents: u32| charge(&root, "2026-11-01", "nimbus", "app", "deepseek-flash", tokens(0, completion, 0, 0), cents).unwrap();
+    assert!(say(500_000, 50).limit_now);
+    assert!(!say(10_000, 50).limit_now);
+    // the limit goes up to $1.00: not reached yet, so the old "limit reached" mark goes
+    rearm_limit_notes(&root, "2026-11-01", "nimbus", Some(100)).unwrap();
+    let again = say(10_000, 100);
+    assert!(!again.limit_now && again.budget == Budget::Under);
+    assert!(say(800_000, 100).limit_now, "the new limit pauses once more");
+}
+
+#[test]
+fn anthropic_models_are_priced_by_tier_and_do_not_raise_the_price_of_an_unknown_model() {
+    let sonnet = price_of("claude-sonnet-5-5");
+    assert_eq!((sonnet.input_miss, sonnet.output), (2_000, 10_000));
+    assert_eq!(price_of("claude-haiku-5-5").output, 500);
+    assert_eq!(price_of("claude-opus-5-5").output, 20_000);
+    assert_eq!(price_of("Claude-Opus-4-8").output, 25_000);
+    // a tier that is not listed is charged as the dearest Claude, never as a free model
+    assert_eq!(price_of("claude-future-9").output, 25_000);
+    // the Go plan's models are still charged at the dearest non-Claude row
+    assert_eq!(price_of("glm-5.3").output, price_of("deepseek-reasoner").output);
+    assert_eq!(highest_price().output, price_of("deepseek-reasoner").output);
 }

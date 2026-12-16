@@ -598,9 +598,22 @@ impl AcpSession {
         }
     }
 
+    /// Notes a setting to put back when the agent starts (no request now): used for a model saved before the app was closed.
+    pub fn seed_desired_config(&self, config_id: &str, value: Value) {
+        self.with_core(|core, _| {
+            core.desired_config.entry(config_id.to_string()).or_insert(value);
+        });
+    }
+
     /// After a restart the agent forgets what the person picked (model, mode): put it back.
     fn reapply_config(&self, conn: &AcpConnection, session_id: &str, desired: &BTreeMap<String, Value>) {
         for (id, value) in desired {
+            // A model the agent no longer offers is left alone (it keeps its own), never sent.
+            let offered_now = self.with_core(|core, _| core.state.config_options().to_vec());
+            if super::chat::choice::model_option_id(&offered_now).as_deref() == Some(id.as_str()) && value.as_str().map_or(true, |v| super::chat::choice::offered_model(&offered_now, v).is_none()) {
+                tracing::warn!(session = %self.key, config = %id, "acp: the saved model is not offered any more, not restored");
+                continue;
+            }
             let current = self.with_core(|core, _| {
                 core.state.config_options().iter().find(|o| o.get("id").and_then(Value::as_str) == Some(id)).and_then(|o| o.get("currentValue").cloned())
             });

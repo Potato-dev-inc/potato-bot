@@ -1,3 +1,4 @@
+import { CARD_WAIT_TEXT } from "./question-tools.ts";
 import type { ExtraTool } from "./loop.ts";
 import type { SandboxReply } from "./sandbox-tools.ts";
 import { escapePromptData } from "../lifted/prompt-data.ts";
@@ -57,7 +58,7 @@ export function requestConnectorTool(opts: {
       }
       if (!reply.ok) return { text: `${REQUEST_CONNECTOR_NAME} did not run [${reply.error.code}]: ${reply.error.message}`, isError: true };
       const made = (reply.result as { card?: unknown } | undefined)?.card === true;
-      if (made) return { text: "Waiting for your answer on the card above.", endTurn: true };
+      if (made) return { text: CARD_WAIT_TEXT, endTurn: true };
       return { text: `${escapePromptData(JSON.stringify(reply.result))}` };
     },
   };
@@ -132,7 +133,7 @@ export function addMcpServerTool(opts: {
           linkReply = { ok: false, error: { code: "MCP_FAILED", message: "The app did not answer." } };
         }
         if (!linkReply.ok) return { text: `${ADD_MCP_SERVER_NAME} did not run [${linkReply.error.code}]: ${linkReply.error.message}`, isError: true };
-        if ((linkReply.result as { card?: unknown } | undefined)?.card === true) return { text: "Waiting for your answer on the card above.", endTurn: true };
+        if ((linkReply.result as { card?: unknown } | undefined)?.card === true) return { text: CARD_WAIT_TEXT, endTurn: true };
         return { text: `${escapePromptData(JSON.stringify(linkReply.result))}` };
       }
       let reply: SandboxReply;

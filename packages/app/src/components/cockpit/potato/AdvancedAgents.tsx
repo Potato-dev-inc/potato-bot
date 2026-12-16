@@ -2,12 +2,15 @@
 // summary (name, command, what it installs, the two notes), and approves it. Then the agent can be picked as this bot's brain.
 // Nothing here runs an agent; the engine does, in the sandbox, only for the owner's own messages.
 import { useCallback, useEffect, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import type { SecretsApi } from '../../../lib/secrets';
 import { ApiKeyField } from '../../settings/ApiKeyField';
+import { tauriProvidersTransport, type Provider, type ProvidersTransport } from '../../../lib/potato-providers';
 import { AGENTS_COPY, agentErrorText, tauriAgentsTransport, type AgentSummary, type AgentsTransport, type AgentsView } from '../../../lib/potato-agents';
 
-export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secrets }: { botId: string; transport?: AgentsTransport; secrets?: SecretsApi }) {
+export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secrets, providers = tauriProvidersTransport }: { botId: string; transport?: AgentsTransport; secrets?: SecretsApi; providers?: ProvidersTransport }) {
   const [view, setView] = useState<AgentsView | null>(null);
+  const [providerList, setProviderList] = useState<Provider[]>([]);
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState('');
   const [summary, setSummary] = useState<AgentSummary | null>(null);
@@ -19,11 +22,22 @@ export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secret
     transport
       .get(botId)
       .then((next) => live && setView(next))
-      .catch(() => live && setView(null));
+      .catch(() => live && (setView(null), setError(t('Could not read the agents in the sandbox.'))));
     return () => {
       live = false;
     };
   }, [botId, transport]);
+
+  useEffect(() => {
+    let live = true;
+    providers
+      .list()
+      .then((next) => live && setProviderList(next))
+      .catch(() => live && setProviderList([]));
+    return () => {
+      live = false;
+    };
+  }, [providers]);
 
   const run = useCallback(
     async (call: () => Promise<AgentsView>, fallback: string): Promise<boolean> => {
@@ -49,7 +63,7 @@ export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secret
     try {
       setSummary(await transport.check(text));
     } catch (cause) {
-      setError(agentErrorText(cause, 'That definition could not be read.'));
+      setError(agentErrorText(cause, t('That definition could not be read.')));
     } finally {
       setBusy(false);
     }
@@ -57,7 +71,7 @@ export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secret
 
   const approve = async () => {
     if (!summary) return;
-    const ok = await run(() => transport.add(botId, text, summary.fingerprint), 'Could not add that agent.');
+    const ok = await run(() => transport.add(botId, text, summary.fingerprint), t('Could not add that agent.'));
     if (ok) {
       setAdding(false);
       setText('');
@@ -89,7 +103,7 @@ export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secret
                   {view.brainAgent === agent.id ? (
                     <span className="ck-sub"> {AGENTS_COPY.inUse}</span>
                   ) : (
-                    <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => void run(() => transport.pick(botId, agent.id), 'Could not pick that agent.')}>
+                    <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => void run(() => transport.pick(botId, agent.id), t('Could not pick that agent.'))}>
                       {AGENTS_COPY.use}
                     </button>
                   )}
@@ -97,16 +111,39 @@ export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secret
                     type="button"
                     className="ck-btn ck-btn--plain"
                     disabled={busy}
-                    aria-label={`${AGENTS_COPY.remove} ${agent.label}`}
-                    onClick={() => void run(() => transport.remove(botId, agent.id), 'Could not remove that agent.')}
+                    aria-label={t('Remove {name}', { name: agent.label })}
+                    onClick={() => void run(() => transport.remove(botId, agent.id), t('Could not remove that agent.'))}
                   >
                     {AGENTS_COPY.remove}
                   </button>
+                  {(providerList.length > 0 || agent.provider) && (
+                    <div className="ck-potato-adv-agentprovider">
+                      <label className="ck-sub">
+                        {AGENTS_COPY.provider}{' '}
+                        <select
+                          className="ck-potato-adv-input"
+                          aria-label={t('Provider for {name}', { name: agent.label })}
+                          value={agent.provider ?? ''}
+                          disabled={busy}
+                          onChange={(event) => void run(() => transport.setProvider(botId, agent.id, event.target.value || null), t('Could not pick that provider.'))}
+                        >
+                          <option value="">{AGENTS_COPY.noProvider}</option>
+                          {providerList.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                          {agent.provider && !providerList.some((p) => p.id === agent.provider) && <option value={agent.provider}>{t('A provider that was removed')}</option>}
+                        </select>
+                      </label>
+                      <p className="ck-sub">{AGENTS_COPY.providerLine}</p>
+                    </div>
+                  )}
                   {agent.secrets.length > 0 && (
-                    <div className="ck-potato-adv-agentsecrets" role="group" aria-label={`Values for ${agent.label}`}>
+                    <div className="ck-potato-adv-agentsecrets" role="group" aria-label={t('Values for {name}', { name: agent.label })}>
                       <p className="ck-sub">{AGENTS_COPY.secretsLine}</p>
                       {agent.secrets.map((secret) => (
-                        <ApiKeyField key={secret.key} label={`${agent.label}: ${secret.env}`} name={secret.key} placeholder={`Value for ${secret.env}`} api={secrets} />
+                        <ApiKeyField key={secret.key} label={`${agent.label}: ${secret.env}`} name={secret.key} placeholder={t('Value for {name}', { name: secret.env })} api={secrets} />
                       ))}
                     </div>
                   )}
@@ -137,19 +174,19 @@ export function AdvancedAgents({ botId, transport = tauriAgentsTransport, secret
             {AGENTS_COPY.check}
           </button>
           {summary && (
-            <div className="ck-potato-adv-agentsummary" role="region" aria-label="Agent summary">
+            <div className="ck-potato-adv-agentsummary" role="region" aria-label={t('Agent summary')}>
               <p>
                 <strong>{summary.label}</strong> ({summary.id})
               </p>
               {summary.description && <p className="ck-sub">{summary.description}</p>}
               <p>
-                Runs: <code>{summary.command}</code>
+                {t('Runs:')} <code>{summary.command}</code>
               </p>
               <p className="ck-sub">{summary.installs}</p>
-              {summary.envNames.length > 0 && <p className="ck-sub">Sets: {summary.envNames.join(', ')}</p>}
+              {summary.envNames.length > 0 && <p className="ck-sub">{t('Sets: {names}', { names: summary.envNames.join(', ') })}</p>}
               {summary.secretNames.length > 0 && (
                 <p className="ck-sub">
-                  {AGENTS_COPY.asks}: {summary.secretNames.join(', ')}
+                  {t('{label}: {names}', { label: AGENTS_COPY.asks, names: summary.secretNames.join(', ') })}
                 </p>
               )}
               {summary.notes.map((note) => (

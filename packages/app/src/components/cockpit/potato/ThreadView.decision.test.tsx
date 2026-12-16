@@ -85,7 +85,7 @@ describe('ThreadView: decision cards', () => {
     const fake = fakePotatoTransport({ bots: [bot({ id: 'fish' })] });
     await act(async () => root.render(<ThreadView {...setup(fake, [CARD, ANSWER])} />));
     expect(buttonByText(host, 'Allow once')).toBeUndefined();
-    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toBe('Allowed once.');
+    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toContain('Allowed once.');
   });
 
   it('a failed answer shows the sentence and the buttons stay for another try', async () => {

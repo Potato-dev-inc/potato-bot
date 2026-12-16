@@ -5,7 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { redactSecrets } from "../src/lifted/redact-secrets.ts";
+import { redactPartial, redactSecrets } from "../src/lifted/redact-secrets.ts";
 
 test("hides a longer value whole when a shorter one appears inside it", () => {
   assert.equal(redactSecrets("password=hunter123xyz", ["123", "hunter123xyz"]), "password=[redacted]");
@@ -62,4 +62,12 @@ test("hides a percent-encoded form of a secret, including form encoding and lowe
 test("leaves text alone when no form of a secret is present", () => {
   assert.equal(redactSecrets("nothing to see here", ["hunter123xyz"]), "nothing to see here");
   assert.equal(redactSecrets("", ["hunter123xyz"]), "");
+});
+
+test("redactPartial holds back a tail that is only the start of a secret", () => {
+  const key = "sk-live-abcdef123456";
+  assert.equal(redactPartial("my key is sk-live-abc", [key]), "my key is ");
+  assert.equal(redactPartial("my key is sk-l", [key]), "my key is ");
+  assert.equal(redactPartial(`key ${key} done`, [key]), "key [redacted] done");
+  assert.equal(redactPartial("hello sk", [key]), "hello sk");
 });

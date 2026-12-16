@@ -134,6 +134,7 @@
   min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--accent-fg);
   font-size: 11px; font-weight: 600; text-align: center;
 }
+.cockpit .ck-spaces-empty { flex: 1; display: grid; place-items: center; margin: 0; }
 .cockpit .ck-spaces-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 
 /* Header: the name and one quiet status line on the left, small plain buttons on the right. */
@@ -467,3 +468,17 @@
 .cockpit .ck-spaces-addrow { padding: 8px 0; }
 .cockpit .ck-spaces-addrow .ck-spaces-row-text { flex: 1 1 160px; }
 .cockpit .ck-spaces-limit { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+
+/* Header faces: the first three members as small initials, and how many people are here. */
+.cockpit .ck-spaces-faces { display: inline-flex; align-items: center; margin-right: 6px; color: var(--label-3); font-size: 12px; white-space: nowrap; }
+.cockpit .ck-spaces-face { width: 20px; height: 20px; margin-right: -5px; display: inline-grid; place-items: center; border-radius: 50%; background: var(--fill-active); border: 2px solid var(--bg); color: var(--label-2); font-size: 10px; font-weight: 600; }
+.cockpit .ck-spaces-faces-count { margin-left: 10px; }
+@media (max-width: 700px) { .cockpit .ck-spaces-faces-count { display: none; } }
+/* The three steps on the empty page. */
+.cockpit .ck-spaces-steps { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; color: var(--label-2); font-size: 13px; line-height: 1.4; }
+.cockpit .ck-spaces-steps li::marker { color: var(--label-3); }
+.cockpit .ck-spaces-banner .ck-btn { flex: none; }
+.cockpit .ck-spaces-intro { margin: 0 0 4px; }
+.cockpit .ck-spaces-head .ck-spaces-btn.is-primary { background: var(--primary-bg); color: var(--primary-fg); }
+.cockpit .ck-spaces-head .ck-spaces-btn.is-primary:hover:not(:disabled) { background: var(--primary-bg); color: var(--primary-fg); opacity: 0.88; }
+.cockpit .ck-spaces-steps { list-style: decimal; }

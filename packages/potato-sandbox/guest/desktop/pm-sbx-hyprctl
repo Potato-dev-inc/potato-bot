@@ -1,0 +1,15 @@
+#!/bin/sh
+# Puppet Master original. Stand-in for `hyprctl` on the Panacea computer (labwc, not Hyprland): Panacea's scripts and its Compositor
+# component call hyprctl. The few calls that matter map to labwc (starting an app, closing the active window); every other call answers
+# nothing and succeeds, which Panacea reads as "no data". Installed as /usr/local/bin/hyprctl by the image build.
+case "$1" in
+  dispatch)
+    shift
+    case "$*" in
+      exec\ *) cmd=${*#exec }; setsid sh -c "$cmd" >/dev/null 2>&1 </dev/null & ;;
+      killactive|*window.close*) exec python3 -I /usr/local/bin/pm-sbx-toplevel close >/dev/null ;;
+      *) echo ok ;;
+    esac
+    ;;
+  *) exit 0 ;;
+esac

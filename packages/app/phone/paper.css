@@ -1,0 +1,267 @@
+/* Paper: a look only the phone has (theme.js PHONE_THEMES). Unlike a colour theme it brings its OWN surfaces: warm paper, ink lines,
+   serif titles, orange only as a small accent. Every rule sits under :root[data-theme='paper'], so no other theme can change
+   (src/phone/paper.test.ts checks that, the contrast of both token blocks, and that nothing here is a gradient, glass or a left stripe).
+   Shapes mean things: notched ticket = a question for you, stamp = your answer, folded page = a file, punched tag = wakes the bot,
+   potato = waiting for you. Raw colours live only in the two token blocks below. */
+
+/* ---- tokens: light paper ---- */
+:root[data-theme='paper'] {
+  --bg: #f3eee4;
+  --bg2: #fffdf8;
+  --bg3: #e8e0d0;
+  --fg: #222225;
+  --fg2: #5a564e;
+  --fg3: #625d54;
+  --line: #d6ccba;
+  --solid: #222225;
+  --on-solid: #fffdf8;
+  --mine: #fffdf8;
+  --on-mine: #222225;
+  --bubble: #f3eee4;
+  --shadow: none;
+  --danger: #a3241c;
+  --acc: #222225;
+  --on-acc: #fffdf8;
+  --accent: #f0a845;
+  --accent-fg: #222225;
+  --pf-ink: #222225;
+  --pf-glint: transparent;
+  --pf-cut: #222225;
+  --pf-spot: .2;
+  --bot-1: #eedeba; --bot-1-l: #eedeba;
+  --bot-2: #d9e6d6; --bot-2-l: #d9e6d6;
+  --bot-3: #f6d8ca; --bot-3-l: #f6d8ca;
+  --bot-4: #d7e2ee; --bot-4-l: #d7e2ee;
+  --bot-5: #e2d9ec; --bot-5-l: #e2d9ec;
+  --bot-6: #f3e6a6; --bot-6-l: #f3e6a6;
+  --st-run-c: #222225;
+  --st-wait-c: #f0a845;
+  --st-err-c: #a3241c;
+  --st-sleep-c: #625d54;
+  --pp-rule: #e4dccd;
+  --pp-warm: #f0a845;
+  --pp-due: #8a4705;
+  --pp-sh: rgba(34, 34, 37, .2);
+  --pp-disc: #222225;
+  --pp-knob: #222225;
+  --pp-fold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Cpath d='M0 0H20V20z' fill='%23f3eee4'/%3E%3Cpath d='M.75 0V15.25a4 4 0 0 0 4 4H20z' fill='%23fffdf8' stroke='%23222225' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --pp-tag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M17 .75H47.25V47.25H17L.75 31V17z' fill='none' stroke='%23222225' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --pp-potato: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='20 60 472 372' color='%23f0a845'%3E%3Cg fill='none' stroke='currentColor' stroke-width='24' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg%3E%3Cpath d='M186 354C185 357 182 368 180 373C178 378 177 381 175 384C173 388 171 391 170 395C169 399 168 406 167 408'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M331 354C332 357 337 367 340 372C343 377 345 381 347 385C349 389 351 392 354 396C357 401 363 409 365 412'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M89 270C86 272 74 281 69 285C63 290 60 293 56 297C52 301 48 306 45 309C43 311 42 312 41 313'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M231 172C226 172 211 173 203 173C194 174 187 174 178 174C170 175 160 175 152 178C143 180 135 184 128 189C120 194 114 200 108 208C103 215 99 225 96 234C92 243 89 253 89 262C88 271 90 280 94 289C97 298 105 306 111 313C117 320 123 327 130 332C137 337 146 341 154 344C162 347 171 348 178 349C186 350 193 351 199 352C206 353 212 354 218 354C224 355 229 355 235 355C241 355 246 355 251 355C257 355 262 356 268 356C274 357 280 357 287 358C294 358 298 358 307 357C315 356 331 355 339 353C347 352 349 353 356 350C362 347 371 341 378 335C384 329 391 322 396 314C401 306 403 297 405 288C407 279 409 271 408 262C408 253 405 243 402 234C399 226 394 219 389 211C385 204 381 197 375 191C370 185 362 178 355 174C347 170 338 169 331 167C323 164 317 160 310 159C303 157 295 157 289 157C282 157 277 157 271 157C265 157 259 156 252 156C246 157 236 159 233 160'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M233 165L201 162L169 159L179 137L197 110L214 125L242 99L261 125L291 107L324 86L329 110L334 135L339 152'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M165 255L165 257L164 260L162 262L160 263L158 264L155 265L153 264L150 263L148 262L147 260L146 257L145 255L146 252L147 250L148 248L150 246L153 245L155 245L158 245L160 246L162 248L164 250L165 252Z' fill='currentColor' stroke-width='1.6'/%3E%3Cpath d='M351 257L351 260L350 262L348 264L346 266L344 266L341 267L338 266L336 266L334 264L332 262L331 260L331 257L331 254L332 252L334 250L336 248L338 247L341 247L344 247L346 248L348 250L350 252L351 254Z' fill='currentColor' stroke-width='1.6'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M302 290C302 294 300 299 297 302C294 306 289 310 283 312C277 314 269 314 262 315C255 316 248 316 241 316C235 316 228 315 221 314C215 314 208 313 202 311C196 309 190 307 186 304C182 302 179 299 179 296C178 293 179 289 183 287C186 285 195 283 202 282C209 281 217 281 223 281C230 281 235 281 241 281C248 280 254 279 261 279C268 278 276 277 282 277C288 277 294 278 297 281C300 283 303 287 302 290Z' fill='currentColor' stroke-width='6'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M410 249C413 249 422 249 426 250C431 251 434 253 437 254C441 256 445 258 449 260C453 262 460 265 463 266'/%3E%3C/g%3E%3Cg%3E%3Cpath d='M455 192C455 194 456 198 456 203C457 207 457 214 458 220C459 226 460 232 461 238C461 243 461 248 462 255C462 262 463 271 464 278C464 285 464 290 465 296C465 302 465 308 465 314C465 319 465 327 465 329'/%3E%3Cpath d='M469 170C469 173 469 177 468 180C467 182 464 185 462 187C459 189 456 191 452 191C448 192 443 193 440 192C437 190 434 185 433 181C432 178 432 172 433 169C434 166 436 164 438 161C440 159 441 155 443 154C446 153 449 153 452 154C454 154 457 156 460 157C462 159 465 161 466 163C468 165 469 167 469 170Z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+  color-scheme: light;
+}
+/* ---- tokens: dark paper (the same names, every one set again) ---- */
+:root[data-theme='paper'][data-scheme='dark'] {
+  --bg: #1c1a17;
+  --bg2: #27241f;
+  --bg3: #353027;
+  --fg: #ece5d6;
+  --fg2: #b5ad9d;
+  --fg3: #a8a090;
+  --line: #4d463b;
+  --solid: #ece5d6;
+  --on-solid: #1c1a17;
+  --mine: #27241f;
+  --on-mine: #ece5d6;
+  --bubble: #1c1a17;
+  --shadow: none;
+  --danger: #ff9a8a;
+  --acc: #ece5d6;
+  --on-acc: #1c1a17;
+  --accent: #f0a845;
+  --accent-fg: #222225;
+  --pf-ink: #ece5d6;
+  --pf-glint: transparent;
+  --pf-cut: #ece5d6;
+  --pf-spot: .25;
+  --bot-1: #5b4a27; --bot-1-l: #5b4a27;
+  --bot-2: #34482f; --bot-2-l: #34482f;
+  --bot-3: #5c352a; --bot-3-l: #5c352a;
+  --bot-4: #2b3d54; --bot-4-l: #2b3d54;
+  --bot-5: #463a5c; --bot-5-l: #463a5c;
+  --bot-6: #5a5326; --bot-6-l: #5a5326;
+  --st-run-c: #ece5d6;
+  --st-wait-c: #f0a845;
+  --st-err-c: #ff9a8a;
+  --st-sleep-c: #a8a090;
+  --pp-rule: #3a352d;
+  --pp-warm: #f0a845;
+  --pp-due: #f0b266;
+  --pp-sh: rgba(0, 0, 0, .45);
+  --pp-disc: #0f0e0c;
+  --pp-knob: #222225;
+  --pp-fold: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Cpath d='M0 0H20V20z' fill='%231c1a17'/%3E%3Cpath d='M.75 0V15.25a4 4 0 0 0 4 4H20z' fill='%2327241f' stroke='%23ece5d6' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --pp-tag: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='48'%3E%3Cpath d='M17 .75H47.25V47.25H17L.75 31V17z' fill='none' stroke='%23ece5d6' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+  color-scheme: dark;
+}
+
+/* ---- type: titles are serif; body text stays the phone's own font ---- */
+:root[data-theme='paper'] h1, :root[data-theme='paper'] .brand-name, :root[data-theme='paper'] .sheet > h2, :root[data-theme='paper'] .status-inner h2, :root[data-theme='paper'] .info-head h2 { font-family: Georgia, "Times New Roman", "Noto Serif", serif; font-weight: 700; letter-spacing: 0; }
+:root[data-theme='paper'] h1, :root[data-theme='paper'] .brand-name { font-size: 20px; }
+:root[data-theme='paper'] .section { text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 700; color: var(--fg2); }
+:root[data-theme='paper'] ::placeholder { color: var(--fg2); opacity: 1; }
+
+/* ---- shared parts ---- */
+:root[data-theme='paper'] .btn { border: 1.5px solid var(--fg); border-radius: 22px; background: var(--bg2); font-weight: 600; }
+:root[data-theme='paper'] .btn.primary { background: var(--solid); color: var(--on-solid); border-color: var(--solid); }
+:root[data-theme='paper'] .btn.danger-text { border-color: var(--danger); background: transparent; color: var(--danger); }
+:root[data-theme='paper'] .round-btn, :root[data-theme='paper'] .search-pill { border: 1.5px solid var(--fg); background: var(--bg2); }
+:root[data-theme='paper'] .icon-btn:active, :root[data-theme='paper'] .row:active, :root[data-theme='paper'] .bar-title.tap:active { background: var(--bg3); }
+:root[data-theme='paper'] .dot[data-state] { border-color: var(--fg); }
+:root[data-theme='paper'] .dot[data-state="offline"] { border-color: var(--fg3); }
+:root[data-theme='paper'] .count { background: var(--solid); color: var(--on-solid); }
+:root[data-theme='paper'] .tag { background: var(--pp-warm); color: var(--pp-knob); border: 1.5px solid var(--fg); }
+:root[data-theme='paper'] .tag.tag-err { background: transparent; color: var(--danger); border-color: var(--danger); }
+:root[data-theme='paper'] .netbar, :root[data-theme='paper'] .quiet-line { background: var(--bg3); color: var(--fg); }
+:root[data-theme='paper'] .banner.share { background: var(--bg2); border: 1px solid var(--line); }
+/* the switch keeps its 60x44 touch box; the track drawn inside it is slimmer */
+:root[data-theme='paper'] .switch, :root[data-theme='paper'] .switch[aria-checked="true"] { background: transparent; border: 0; }
+:root[data-theme='paper'] .switch::before { content: ""; position: absolute; left: 3px; right: 3px; top: 7px; bottom: 7px; border-radius: 15px; border: 1.5px solid var(--fg); background: var(--bg); }
+:root[data-theme='paper'] .switch .knob { top: 12px; left: 9px; width: 20px; height: 20px; background: var(--fg); box-shadow: none; }
+:root[data-theme='paper'] .switch[aria-checked="true"]::before { background: var(--pp-warm); }
+:root[data-theme='paper'] .switch[aria-checked="true"] .knob { background: var(--pp-knob); transform: translateX(22px); }
+:root[data-theme='paper'] .seg { border: 1.5px solid var(--fg); border-radius: 24px; background: var(--bg2); }
+:root[data-theme='paper'] .seg-btn { border-radius: 22px; }
+:root[data-theme='paper'] .seg-btn[aria-checked="true"] { background: var(--solid); color: var(--on-solid); box-shadow: none; }
+:root[data-theme='paper'] .toast { border-radius: 22px; }
+
+/* the header: plain, the title in the middle with nothing drawn round it */
+:root[data-theme='paper'] .head { background: var(--bg); border-bottom: 0; }
+:root[data-theme='paper'] .screen .bar-title { border: 0; background: transparent; box-shadow: none; text-align: center; align-items: center; }
+:root[data-theme='paper'] .screen .bar-title .pf-head, :root[data-theme='paper'] .screen .bar-title .title-line { justify-content: center; }
+:root[data-theme='paper'] .screen .icon-btn.back { border: 0; background: transparent; box-shadow: none; }
+
+/* characters: each bot is its own potato, a soft colour with an ink outline (never a letter in a circle) */
+:root[data-theme='paper'] .pf-body, :root[data-theme='paper'] .pf-extra { stroke: var(--pf-cut); stroke-width: 1.6; stroke-linejoin: round; paint-order: stroke; }
+:root[data-theme='paper'] .pf-line { stroke: var(--pf-cut); }
+:root[data-theme='paper'] .avatar, :root[data-theme='paper'] .chan-hash, :root[data-theme='paper'] .profile-dot { background: var(--bg3); border: 1.5px solid var(--fg); }
+:root[data-theme='paper'] .avatar.pf-av { background: transparent; border: 0; }
+:root[data-theme='paper'] .avatar-ch { color: var(--fg); }
+:root[data-theme='paper'] .who-bot { color: var(--fg2); }
+
+/* sheets and their groups: ruled note cards */
+:root[data-theme='paper'] .sheet { border-top: 1.5px solid var(--fg); }
+:root[data-theme='paper'] .group, :root[data-theme='paper'] .lf-note, :root[data-theme='paper'] .status-inner .notice { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; box-shadow: none; }
+:root[data-theme='paper'] .look-group > .group { background: none; border: 0; }
+:root[data-theme='paper'] .list-row + .list-row { border-top-color: var(--pp-rule); }
+:root[data-theme='paper'] .theme-opt { border: 1px solid var(--line); border-radius: 12px; }
+:root[data-theme='paper'] .theme-opt[aria-checked="true"] { border: 1.5px solid var(--fg); }
+:root[data-theme='paper'] .theme-dots i { box-shadow: 0 0 0 1px var(--fg3); }
+:root[data-theme='paper'] .find-input, :root[data-theme='paper'] .lf-input, :root[data-theme='paper'] .card-other, :root[data-theme='paper'] .worker-input { border: 1.5px solid var(--fg); background: var(--bg2); }
+/* the box you are typing in: a heavier ink line */
+:root[data-theme='paper'] .find-input:focus, :root[data-theme='paper'] .lf-input:focus, :root[data-theme='paper'] .card-other:focus, :root[data-theme='paper'] .composer textarea:focus { border-color: var(--fg); box-shadow: 0 0 0 1.5px var(--fg); }
+
+/* ---- POTATO: sits on what is waiting for you ---- */
+:root[data-theme='paper'] .wait-mark, :root[data-theme='paper'] .cards > .card > :first-child::before, :root[data-theme='paper'] .msg > .card > :first-child::before {
+  content: ""; display: block; box-sizing: border-box; position: absolute; right: 14px; top: -22px; width: 44px; height: 44px; border-radius: 50%; pointer-events: none;
+  border: 2.5px solid var(--bg2); background: var(--pp-disc) var(--pp-potato) center / 28px no-repeat;
+}
+@media (prefers-reduced-motion: no-preference) {
+:root[data-theme='paper'] .wait-mark, :root[data-theme='paper'] .cards > .card > :first-child::before, :root[data-theme='paper'] .msg > .card > :first-child::before { animation: pp-bob 2.6s ease-in-out infinite; }
+}
+@keyframes pp-bob { 50% { transform: translateY(-2px) rotate(-3deg); } }
+
+/* ---- TICKET: a question for you. A notch on each side; it is torn off when you answer. ---- */
+:root[data-theme='paper'] .card, :root[data-theme='paper'] .tile[data-state="needs_you"] { position: relative; border: 1.5px solid var(--fg); border-radius: 8px; background: var(--bg2); box-shadow: none; }
+:root[data-theme='paper'] .card::before, :root[data-theme='paper'] .card::after, :root[data-theme='paper'] .tile[data-state="needs_you"]::before, :root[data-theme='paper'] .tile[data-state="needs_you"]::after {
+  content: ""; box-sizing: border-box; position: absolute; top: calc(50% - 9px); width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--fg); background: var(--bg);
+}
+/* each notch is a circle on the edge with its outer half cut away, so the outline follows it */
+:root[data-theme='paper'] .card::before, :root[data-theme='paper'] .tile[data-state="needs_you"]::before { left: -10.5px; clip-path: inset(-1px -1px -1px 50%); }
+:root[data-theme='paper'] .card::after, :root[data-theme='paper'] .tile[data-state="needs_you"]::after { right: -10.5px; clip-path: inset(-1px 50% -1px -1px); }
+:root[data-theme='paper'] .msg > .card { margin-top: 22px; }
+:root[data-theme='paper'] .card[aria-busy="true"] { opacity: .75; }
+:root[data-theme='paper'] .cards { gap: 34px; margin-top: 30px; grid-template-columns: minmax(0, 1fr); }
+:root[data-theme='paper'] .card { padding: 24px 18px 16px; }
+:root[data-theme='paper'] .card-action { font-size: 16px; font-weight: 600; }
+:root[data-theme='paper'] .card-origin[data-wake] { font-family: inherit; padding: 0; border: 0; background: none; color: var(--fg2); }
+:root[data-theme='paper'] .card-origin { background: var(--bg); }
+:root[data-theme='paper'] .card-problem { border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); }
+
+/* ---- STAMP: the answer you gave ---- */
+:root[data-theme='paper'] .card-done { justify-content: flex-start; align-items: center; gap: 12px; padding: 8px 6px; }
+:root[data-theme='paper'] .card-done::before {
+  content: "\2713"; flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border: 2px solid var(--pp-due); outline: 1px solid var(--pp-due); outline-offset: 2px; border-radius: 5px; padding: 1px 9px; margin: 4px;
+  color: var(--pp-due); font-size: 13px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; transform: rotate(-5deg);
+}
+:root[data-theme='paper'] .card-done[data-stamp]::before { content: attr(data-stamp); }
+:root[data-theme='paper'] .card-done .done-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* ---- PAGE: a file. A folded corner (drawn for the page colour behind it). ---- */
+:root[data-theme='paper'] .filecard { position: relative; max-width: 340px; padding: 10px 30px 12px 12px; border: 1.5px solid var(--fg); border-radius: 5px; background: var(--bg2); box-shadow: 0 3px 0 var(--pp-sh); }
+:root[data-theme='paper'] .filecard::after { content: ""; position: absolute; top: -1.5px; right: -1.5px; width: 20px; height: 20px; background: var(--pp-fold) center / 20px 20px no-repeat; }
+:root[data-theme='paper'] .fc-btn { border-radius: 22px; }
+:root[data-theme='paper'] .chart, :root[data-theme='paper'] .pic { background: var(--bg2); border: 1px solid var(--line); }
+
+/* ---- NOTES: the bot's own writing (its steps) on ruled lines ---- */
+:root[data-theme='paper'] .steps { border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); }
+:root[data-theme='paper'] .steps ul { gap: 0; padding: 0 12px; }
+:root[data-theme='paper'] .step { min-height: 44px; align-items: center; padding: 8px 0; border-top: 1px solid var(--pp-rule); }
+:root[data-theme='paper'] .step-mark { width: 18px; height: 18px; margin-top: 0; border: 1.5px solid var(--fg); border-radius: 6px; display: grid; place-items: center; background: transparent; }
+:root[data-theme='paper'] .step[data-status="done"] .step-mark { background: var(--solid); border-color: var(--solid); }
+:root[data-theme='paper'] .step[data-status="done"] .step-mark::after { content: ""; width: 9px; height: 5px; border: solid var(--on-solid); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+:root[data-theme='paper'] .step[data-status="running"] .step-mark { border-radius: 50%; background: transparent; }
+:root[data-theme='paper'] .step[data-status="running"] .step-mark::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--fg); }
+/* a failed step keeps its cross and a retried one its dashes (the box above would win over style.css) */
+:root[data-theme='paper'] .step[data-status="error"] .step-mark { display: block; width: 12px; height: 12px; border: 0; border-radius: 0; }
+:root[data-theme='paper'] .step[data-status="retry"] .step-mark { border-style: dashed; }
+:root[data-theme='paper'] .code, :root[data-theme='paper'] .md-table { border-color: var(--line); }
+
+/* ---- home ---- */
+:root[data-theme='paper'] .tiles, :root[data-theme='paper'] .tiles[data-n] { grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 10px; }
+:root[data-theme='paper'] .tiles .tile { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr); align-content: center; justify-items: start; gap: 0 12px; min-height: 68px; padding: 10px 18px; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: var(--bg2); box-shadow: none; }
+:root[data-theme='paper'] .tiles .tile[data-state="needs_you"] { border: 1.5px solid var(--fg); border-radius: 8px; margin-top: 14px; }
+:root[data-theme='paper'] .tiles .tile-art { width: 44px; height: 44px; display: block; grid-row: 1 / span 2; align-self: center; }
+:root[data-theme='paper'] .tiles .tile-art > .pf { width: 44px; height: 44px; }
+:root[data-theme='paper'] .tiles .tile-art > .pf-pile { transform: scale(.61); transform-origin: 0 0; }
+:root[data-theme='paper'] .tiles .tile-sub { display: block; grid-column: 2; max-width: 100%; color: var(--fg2); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:root[data-theme='paper'] .tiles .tile-name:not(:has(~ .tile-sub)) { grid-row: 1 / span 2; align-self: center; }
+:root[data-theme='paper'] .tiles .tile-name { grid-column: 2; min-width: 0; font-size: 16px; font-weight: 600; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+:root[data-theme='paper'] .rows li + li::before { border-top-color: var(--pp-rule); }
+:root[data-theme='paper'] .row-name { font-weight: 700; }
+:root[data-theme='paper'] .row-last, :root[data-theme='paper'] .row-state { color: var(--fg2); }
+
+/* ---- chat: plain text, nothing drawn near what the bot says; your own lines sit on a slip of paper ---- */
+:root[data-theme='paper'] .msg.theirs .bubble, :root[data-theme='paper'] .msg.note .bubble { background: transparent; padding: 2px 2px; border-radius: 0; }
+:root[data-theme='paper'] .msg.mine .bubble { background: var(--mine); border: 1px solid var(--line); border-radius: 18px 18px 4px 18px; }
+:root[data-theme='paper'] .typing { padding-left: 2px; background: transparent; }
+:root[data-theme='paper'] .dock { border-top: 1px solid var(--line); }
+:root[data-theme='paper'] .composer textarea { border: 1.5px solid var(--fg); background: var(--bg2); box-shadow: none; }
+:root[data-theme='paper'] .send { --send-bg: var(--solid); --send-fg: var(--on-solid); }
+:root[data-theme='paper'] .send:disabled { --send-bg: var(--bg3); --send-fg: var(--fg3); }
+:root[data-theme='paper'] .chip { background: var(--bg2); border: 1px solid var(--line); }
+:root[data-theme='paper'] .jobbar { background: var(--bg2); }
+:root[data-theme='paper'] .earlier { border: 1px solid var(--line); }
+:root[data-theme='paper'] .needs-pill { box-shadow: 0 3px 0 var(--pp-sh); }
+
+/* ---- Life ---- */
+:root[data-theme='paper'] .lf-item { border-bottom-color: var(--pp-rule); }
+:root[data-theme='paper'] .lf-box { border: 1.5px solid var(--fg); border-radius: 7px; }
+:root[data-theme='paper'] .lf-tick[aria-checked="true"] .lf-box { background: var(--solid); border-color: var(--solid); }
+:root[data-theme='paper'] .lf-late, :root[data-theme='paper'] .lf-meta .lf-late { color: var(--pp-due) !important; font-weight: 600; }
+:root[data-theme='paper'] .lf-fab { box-shadow: 0 3px 0 var(--pp-sh); }
+:root[data-theme='paper'] .lf-undobar .btn { background: transparent; border-color: var(--on-solid); color: var(--on-solid); }
+:root[data-theme='paper'] .lf-apps { border: 1.5px solid var(--fg); background: var(--bg2); }
+:root[data-theme='paper'] .lf-app { border-bottom-color: var(--pp-rule); }
+:root[data-theme='paper'] .lf-app[aria-selected="true"] { background: var(--bg3); }
+:root[data-theme='paper'] .lf-chip { border: 1.5px solid var(--fg); background: var(--bg2); color: var(--fg); }
+:root[data-theme='paper'] .lf-chip[aria-pressed="true"] { background: var(--solid); border-color: var(--solid); color: var(--on-solid); }
+:root[data-theme='paper'] .lf-hint { color: var(--fg2); }
+:root[data-theme='paper'] .lf-more { border-top: 1px solid var(--pp-rule); }
+:root[data-theme='paper'] .lf-more > summary { color: var(--fg); }
+:root[data-theme='paper'] .lf-chosen { background: var(--bg2); border: 1px solid var(--line); }
+
+/* ---- TAG: a thing that wakes the bot. Cut corners and a punched hole. ---- */
+:root[data-theme='paper'] .lf-wake, :root[data-theme='paper'] .lf-watch {
+  position: relative; border: 1.5px solid transparent; border-image: var(--pp-tag) 20 / 20px; background: var(--bg2);
+  clip-path: polygon(17px 0, 100% 0, 100% 100%, 17px 100%, 0 calc(100% - 17px), 0 17px);
+}
+:root[data-theme='paper'] .lf-wake::before, :root[data-theme='paper'] .lf-watch::before { content: ""; position: absolute; left: 11px; top: calc(50% - 6px); width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--fg); background: var(--bg); }
+:root[data-theme='paper'] .lf-wake { width: calc(100% - 28px - var(--sal) - var(--sar)); margin: 10px calc(var(--sar) + 14px) 6px calc(var(--sal) + 14px); padding: 12px 16px 12px 36px; }
+:root[data-theme='paper'] .lf-list.watches { display: grid; gap: 12px; padding: 12px calc(var(--sar) + 14px) 0 calc(var(--sal) + 14px); }
+:root[data-theme='paper'] .lf-watch { padding: 6px 10px 6px 30px; }
+:root[data-theme='paper'] .lf-watch[data-on="0"] { background: var(--bg); }
+:root[data-theme='paper'] .lf-watch .lf-text { font-weight: 700; }
+:root[data-theme='paper'] .lf-what { color: var(--fg); }
+:root[data-theme='paper'] .lf-del.lf-change { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
+:root[data-theme='paper'] .lf-watch [data-today] { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--pp-rule); }

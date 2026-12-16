@@ -19,6 +19,17 @@ pub const SERVICE: &str = "com.puppetmaster.app";
 /// Secrets the UI may set, read masked and delete. Everything else is rejected.
 pub const PROVIDER_SECRETS: &[&str] = &["anthropic_api_key", "openai_api_key", "openrouter_api_key"];
 
+/// The credential-store service: `SERVICE`, or the dev override when one is given and not blank.
+fn service_name(over: Option<&str>) -> String {
+    over.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(SERVICE).to_string()
+}
+
+/// Debug builds only: `PM_SECRET_SERVICE` points a test build with its own data folder at its own entries, so it
+/// never reads or changes the real keys. Release builds ignore it.
+fn dev_service_override() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("PM_SECRET_SERVICE").ok() } else { None }
+}
+
 pub fn is_provider_secret(name: &str) -> bool {
     PROVIDER_SECRETS.contains(&name)
 }
@@ -26,7 +37,7 @@ pub fn is_provider_secret(name: &str) -> bool {
 /// Secrets only a Potato Bot brain process reads (the model key, a chat app's bot token). The UI may set,
 /// read masked and delete them like a provider key; but they are NEVER handed to the webview:
 /// `secret_get_for_llm` stays provider-only. The brain gets them in its own environment at spawn.
-pub const SIDECAR_SECRETS: &[&str] = &["deepseek_api_key", "potato_provider_key", "potato_go_key", "discord_bot_token"];
+pub const SIDECAR_SECRETS: &[&str] = &["deepseek_api_key", "potato_provider_key", "potato_go_key", "potato_anthropic_key", "discord_bot_token"];
 
 pub fn is_sidecar_secret(name: &str) -> bool {
     SIDECAR_SECRETS.contains(&name)
@@ -38,7 +49,8 @@ pub fn is_sidecar_secret(name: &str) -> bool {
 
 /// Names the UI may set, read masked and delete.
 pub fn is_ui_secret(name: &str) -> bool {
-    is_provider_secret(name) || is_sidecar_secret(name)
+    // A key-relay provider key is set from the page and read back masked only: never in `is_provider_secret`, so the webview cannot read it raw.
+    is_provider_secret(name) || is_sidecar_secret(name) || crate::potato::providers::is_key_name(name)
 }
 
 pub trait SecretBackend: Send + Sync {
@@ -56,7 +68,7 @@ pub struct KeyringBackend;
 
 impl KeyringBackend {
     fn entry(name: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, name).map_err(|e| e.to_string())
+        keyring::Entry::new(&service_name(dev_service_override().as_deref()), name).map_err(|e| e.to_string())
     }
 }
 
@@ -262,6 +274,13 @@ mod tests {
 
     const KEY: &str = "sk-ant-api03-abcdefghijklmnop-WXYZ";
 
+    #[test]
+    fn service_name_uses_the_override_only_when_given() {
+        assert_eq!(service_name(None), SERVICE);
+        assert_eq!(service_name(Some("  ")), SERVICE);
+        assert_eq!(service_name(Some(" com.test.run ")), "com.test.run");
+    }
+
     fn temp_file(content: &Value) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("pm-secrets-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -378,6 +397,15 @@ mod tests {
         assert!(is_ui_secret("anthropic_api_key"));
         assert!(!is_ui_secret("../deepseek_api_key"));
         assert!(!is_sidecar_secret("openai_api_key"));
+    }
+
+    #[test]
+    fn a_relay_provider_key_is_ui_addressable_but_never_a_raw_provider_key() {
+        let name = format!("{}{}", "potato_relay_key_", "pv_0a1b2c3d");
+        assert!(is_ui_secret(&name) && !is_provider_secret(&name) && !is_sidecar_secret(&name));
+        for bad in ["potato_relay_key_", "potato_relay_key_pv_0a1b2c3", "potato_relay_key_pv_0A1B2C3D", "potato_relay_key_../x", "potato_relay_key_pv_0a1b2c3d/x"] {
+            assert!(!is_ui_secret(bad), "{bad}");
+        }
     }
 
     #[test]

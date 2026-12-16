@@ -90,6 +90,21 @@ describe('usePotatoThread', () => {
     expect(out.last!.loaded).toBe(false);
   });
 
+  it('keeps the thread on screen when a later read fails, and shows empty only for a thread never read', async () => {
+    const transport = fakePotatoTransport({ bots: [bot()], messages: { fish: [msg({ text: 'hi' })] } });
+    const out: { last?: ReturnType<typeof usePotatoThread> } = {};
+    await act(async () => root.render(<ThreadProbe transport={transport} id="fish" version={1} unread={0} out={out} />));
+    await act(async () => {});
+    vi.spyOn(transport, 'messages').mockRejectedValue(new Error('busy'));
+    await act(async () => root.render(<ThreadProbe transport={transport} id="fish" version={2} unread={0} out={out} />));
+    await act(async () => {});
+    expect(out.last!.messages.map((m) => m.text)).toEqual(['hi']);
+    await act(async () => root.render(<ThreadProbe transport={transport} id="other" version={3} unread={0} out={out} />));
+    await act(async () => {});
+    expect(out.last!.messages).toEqual([]);
+    expect(out.last!.loaded).toBe(true);
+  });
+
   it('marks the thread read while it has unread replies, and not otherwise', async () => {
     const transport = fakePotatoTransport({ bots: [bot({ unread: 2 })] });
     const out: { last?: ReturnType<typeof usePotatoThread> } = {};

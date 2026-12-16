@@ -45,12 +45,13 @@ export function pageText(body: string, contentType: string): PageText {
   const html = HTML_TYPE.test(type) || (type === "" && /<html|<body|<!doctype html/i.test(body));
   if (!html) return { title: "", text: tidy(decodeEntities(body)) };
 
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(body);
-  const title = titleMatch ? tidy(decodeEntities((titleMatch[1] ?? "").replace(/<[^>]*>/g, " "))) : "";
+  const titleMatch = /<title\b[^<>]*>([\s\S]*?)(?:<\/title\s*>|$)/i.exec(body);
+  const title = titleMatch ? tidy(decodeEntities((titleMatch[1] ?? "").replace(/<[^<>]*>/g, " "))) : "";
   const words = body
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(script|style|noscript|template|svg|head|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ")
-    .replace(/<\/?(p|div|br|li|tr|h[1-6]|section|article|header|footer|nav|main|blockquote|pre|table|ul|ol|dt|dd|hr)\b[^>]*>/gi, "\n")
-    .replace(/<[^>]*>/g, " ");
+    // An unclosed comment or script swallows the rest (as a browser does); "head" is left out because </head> is optional.
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
+    .replace(/<(script|style|noscript|template|svg|title)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, " ")
+    .replace(/<\/?(p|div|br|li|tr|h[1-6]|section|article|header|footer|nav|main|blockquote|pre|table|ul|ol|dt|dd|hr)\b[^<>]*>/gi, "\n")
+    .replace(/<[^<>]*>/g, " ");
   return { title, text: tidy(decodeEntities(words)) };
 }

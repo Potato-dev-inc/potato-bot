@@ -129,11 +129,11 @@ export interface MemoryEvent {
 
 export interface MemoryPort {
   /** A volatility-4 block of pointers, or null when nothing is relevant. */
-  recall(text: string, now: Date): Block | null;
+  recall(text: string, now: Date, allow?: (path: string) => boolean): Block | null;
   /** Append one message to the journal, then make it searchable. */
   log(event: MemoryEvent): void;
   /** Pointers only. */
-  search(query: string, limit?: number): Hit[];
+  search(query: string, limit?: number, allow?: (path: string) => boolean): Hit[];
   /** Read an actual file window. */
   open(path: string, fromLine?: number, count?: number): string;
   /** One day's journal lines. */
@@ -182,11 +182,11 @@ export class VaultMemory implements MemoryPort {
     }
   }
 
-  recall(text: string, _now: Date): Block | null {
+  recall(text: string, _now: Date, allow?: (path: string) => boolean): Block | null {
     const query = text.trim();
     if ([...query].length < 2) return null;
 
-    const hits = this.index.search(query, 8);
+    const hits = this.search(query, 8, allow);
     if (hits.length === 0) return null;
 
     const lines: string[] = ["<memory>", RECALL_NOTE];
@@ -203,9 +203,10 @@ export class VaultMemory implements MemoryPort {
     lines.push("</memory>");
     return { id: "memory", volatility: 4, content: lines.join("\n") };
   }
-  search(query: string, limit = 6): Hit[] {
+  search(query: string, limit = 6, allow?: (path: string) => boolean): Hit[] {
     if (query.trim() === "") return [];
-    return this.index.search(query, limit);
+    // Left out before the cut: a path that may not be seen must not use up a place either.
+    return allow ? this.index.search(query, 200).filter((h) => allow(h.path)).slice(0, limit) : this.index.search(query, limit);
   }
 
   open(path: string, fromLine = 1, count = 40): string {
@@ -371,7 +372,7 @@ export class VaultMemory implements MemoryPort {
             ? who
             : "使用者";
 
-    const body = clip(event.text, event.kind === "heard" ? 400 : 320);
+    const body = clip(event.text, 800);
     const abs = journalPath(this.root, event.at);
     const rel = relative(resolve(this.root), abs).replace(/\\/g, "/");
     const hhmm = `${pad2(event.at.getHours())}:${pad2(event.at.getMinutes())}`;

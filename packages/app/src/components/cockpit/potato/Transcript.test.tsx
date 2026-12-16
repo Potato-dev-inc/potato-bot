@@ -158,6 +158,80 @@ describe('Transcript, New line and Jump to latest', () => {
     expect(host.querySelector('.ck-potato-jump')).toBeNull();
   });
 
+  it('comes back to the line it was left on (Settings or another bot took the page away)', () => {
+    const size = (el: HTMLElement) => {
+      Object.defineProperty(el, 'scrollHeight', { value: 2000, configurable: true });
+      Object.defineProperty(el, 'clientHeight', { value: 400, configurable: true });
+    };
+    const spy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+    const spyClient = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+    show(thread(), { bot: bot({ id: 'keep-1' }) });
+    const first = host.querySelector<HTMLElement>('.ck-potato-body')!;
+    size(first);
+    first.scrollTop = 300;
+    act(() => {
+      first.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    show(thread(), { bot: bot({ id: 'keep-1' }) });
+    expect(host.querySelector<HTMLElement>('.ck-potato-body')!.scrollTop).toBe(300);
+    expect(host.querySelector('.ck-potato-jump')?.textContent).toBe('Jump to latest');
+    // another bot that was left at the end still opens at the end
+    act(() => root.unmount());
+    root = createRoot(host);
+    show(thread(), { bot: bot({ id: 'other' }) });
+    expect(host.querySelector('.ck-potato-jump')).toBeNull();
+    spy.mockRestore();
+    spyClient.mockRestore();
+  });
+
+  it('says a card needs you when you are scrolled away from it, and a click takes you there', () => {
+    const card: PotatoMessage = { ...bubble('npm publish', at(14, 0)), kind: 'decision_card', requestId: 'c1', card: { kind: 'approval', why: '', choices: [] } };
+    show([card, ...thread()]);
+    const scroller = host.querySelector<HTMLElement>('.ck-potato-body')!;
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+    scroller.scrollTop = 1560;
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    expect(host.querySelector('.ck-potato-jump')).toBeNull();
+    scroller.scrollTop = 100;
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    const scrollIntoView = vi.fn();
+    (host.querySelector('[data-needs-you]') as HTMLElement).scrollIntoView = scrollIntoView;
+    const pill = host.querySelector('.ck-potato-jump--needs');
+    expect(pill?.textContent).toBe('1 thing needs you');
+    click(pill);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(host.querySelector('.ck-potato-jump')?.textContent).toBe('Jump to latest');
+  });
+
+  it('points the needs-you arrow up when the card is above the view, down when it is below', () => {
+    const card: PotatoMessage = { ...bubble('npm publish', at(14, 0)), kind: 'decision_card', requestId: 'c1', card: { kind: 'approval', why: '', choices: [] } };
+    show([card, ...thread()]);
+    const scroller = host.querySelector<HTMLElement>('.ck-potato-body')!;
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2000, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+    const cardEl = host.querySelector<HTMLElement>('[data-needs-you]')!;
+    const rect = (top: number) => ({ top, bottom: top + 50, left: 0, right: 0, width: 0, height: 50, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    scroller.getBoundingClientRect = () => rect(100);
+    const scrollTo = (top: number, cardTop: number) => {
+      cardEl.getBoundingClientRect = () => rect(cardTop);
+      scroller.scrollTop = top;
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
+      });
+    };
+    scrollTo(1000, -300); // scrolled down past the card: it is above
+    expect(host.querySelector('[data-testid="needs-arrow"]')?.getAttribute('data-dir')).toBe('up');
+    scrollTo(100, 900); // scrolled up, the card is below the view
+    expect(host.querySelector('[data-testid="needs-arrow"]')?.getAttribute('data-dir')).toBe('down');
+  });
+
   it('shows no Jump button while you are at the end', () => {
     show(thread());
     const scroller = host.querySelector<HTMLElement>('.ck-potato-body')!;
@@ -197,14 +271,14 @@ describe('Transcript, hover actions', () => {
     }
   });
 
-  it('Copy stays Copy when the clipboard says no', async () => {
+  it('Copy says so when the clipboard says no', async () => {
     writeText.mockRejectedValueOnce(new Error('denied'));
     show([bubble('hello', at(10))]);
     const copy = host.querySelector<HTMLButtonElement>('button[aria-label="Copy message"]')!;
     await act(async () => {
       copy.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(copy.textContent).toBe('Copy');
+    expect(copy.textContent).toBe('Could not copy');
   });
 
   it('Reply sends a quote event for this bot', () => {
@@ -347,5 +421,67 @@ describe('Transcript, empty', () => {
     show([]);
     expect(host.querySelector('.ck-potato-empty')?.textContent).toBe('Say hello to Fish.');
     expect(host.querySelector('.ck-potato-jump')).toBeNull();
+  });
+});
+
+describe('Edit on your latest message', () => {
+  const sent = (text: string) => buttonByText(host, 'Edit');
+  it('is offered on your last message only, and brings its words back', () => {
+    const onSendText = vi.fn();
+    const events: string[] = [];
+    const on = (e: Event) => events.push((e as CustomEvent).detail.text);
+    window.addEventListener('pm:potato-edit', on);
+    show([bubble('first', at(14), 'you'), bubble('ok', at(14, 1)), bubble('second', at(14, 2), 'you'), bubble('fine', at(14, 3))], { onSendText });
+    expect(Array.from(host.querySelectorAll('button')).filter((b) => b.textContent === 'Edit')).toHaveLength(1);
+    act(() => sent('')!.click());
+    expect(events).toEqual(['second']);
+    window.removeEventListener('pm:potato-edit', on);
+  });
+
+  it('is not offered while the bot is answering', () => {
+    show([bubble('second', at(14), 'you')], { onSendText: vi.fn(), bot: bot({ typing: true }) });
+    expect(buttonByText(host, 'Edit')).toBeFalsy();
+  });
+});
+
+describe('Try again on the latest reply', () => {
+  it('asks your last question again, and only on the last reply', () => {
+    const onSendText = vi.fn();
+    show([bubble('What is 2+2?', at(14), 'you'), bubble('Four.', at(14, 1)), bubble('Anything else?', at(14, 2))], { onSendText });
+    const again = Array.from(host.querySelectorAll('button')).filter((b) => b.textContent === 'Try again');
+    expect(again).toHaveLength(1);
+    act(() => again[0].click());
+    expect(onSendText).toHaveBeenCalledWith('What is 2+2?');
+  });
+
+  it('says "Ask again" on a reply that was stopped half way', () => {
+    show([bubble('Tell a story', at(14), 'you'), bubble('Once upon'+'\n\n'+'(Stopped before it finished.)', at(14, 1))], { onSendText: vi.fn() });
+    expect(buttonByText(host, 'Try again')).toBeFalsy();
+    expect(buttonByText(host, 'Ask again')).toBeTruthy();
+  });
+
+  it('is not offered when you spoke last', () => {
+    show([bubble('Hi', at(14), 'you')], { onSendText: vi.fn() });
+    expect(buttonByText(host, 'Try again')).toBeFalsy();
+  });
+});
+
+describe('Transcript, screen reader announcement', () => {
+  const said = () => host.querySelector('[role="status"][aria-live="polite"]')?.textContent;
+  it('reads nothing on open, then reads a new whole reply once, and not your own message', () => {
+    const first = [bubble('hello', at(12))];
+    show(first);
+    expect(said()).toBe('');
+    const withReply = [...first, bubble('The report is ready.', at(12, 1))];
+    show(withReply);
+    expect(said()).toBe('Fish: The report is ready.');
+    show([...withReply, bubble('thanks', at(12, 2), 'you')]);
+    expect(said()).toBe('');
+  });
+
+  it('does not read a thread when another bot is opened', () => {
+    show([bubble('hello', at(12))]);
+    show([bubble('other bot text', at(12))], { bot: bot({ id: 'other', name: 'Other' }) });
+    expect(said()).toBe('');
   });
 });

@@ -1,6 +1,7 @@
 // The message box at the bottom of a Potato Bot thread: the pure rules behind it (what blocks it, the `@` and `/`
 // pickers, attachments and their limits, quotes). Nothing here draws or talks to the app; Composer.tsx does.
 import type { PotatoBotView } from './potato';
+import { localized, t } from './i18n';
 
 /** The longest message the brain takes (spec section 2). */
 export const MAX_MESSAGE = 4000;
@@ -9,7 +10,7 @@ export const MAX_LINES = 8;
 /** One line of text in the box (13 px text at 1.5 line height, rounded up). */
 export const LINE_PX = 20;
 
-export const COMPOSER_COPY = {
+export const COMPOSER_COPY = localized({
   off: 'Potato Bot is switched off. Turn it on in Labs to write.',
   overLimit: "Today's limit is reached. You can write again tomorrow, or raise the limit in Settings.",
   retry: 'Retry',
@@ -17,16 +18,17 @@ export const COMPOSER_COPY = {
   attach: 'Attach a file',
   dropHere: 'Drop pictures or text files here',
   sendFailed: 'Could not send that.',
+  clearFirst: 'Clear the message box first, then press Edit.',
   noOthers: 'No other bots to mention yet.',
-  tooManyFiles: (max: number) => `You can attach up to ${max} files.`,
-  notAllowed: (name: string) => `${name}: only pictures (png, jpg, gif, webp) and text files can be attached.`,
-  tooBig: (name: string, max: string) => `${name} is bigger than ${max}.`,
-  tooBigTogether: (max: string) => `The files together are bigger than ${max}.`,
-  empty: (name: string) => `${name} is empty.`,
-  unreadable: (name: string) => `${name} could not be read.`,
+  tooManyFiles: (max: number) => t('You can attach up to {max} files.', { max }),
+  notAllowed: (name: string) => t('{name}: only pictures (png, jpg, gif, webp) and text files can be attached.', { name }),
+  tooBig: (name: string, max: string) => t('{name} is bigger than {max}.', { name, max }),
+  tooBigTogether: (max: string) => t('The files together are bigger than {max}.', { max }),
+  empty: (name: string) => t('{name} is empty.', { name }),
+  unreadable: (name: string) => t('{name} could not be read.', { name }),
   tooLongWithFiles: 'Shorten the message a little so the files fit.',
   persona: 'Say /persona fish, /persona potato or /persona pro.',
-};
+});
 
 /** Why the box is off, or `null` when it takes text. A bot that is switched off or out of money today cannot be written to. */
 export function composerBlock(bot: Pick<PotatoBotView, 'brainState'>): string | null {
@@ -97,7 +99,7 @@ export type AttachCheck = { ok: true; kind: AttachKind } | { ok: false; reason: 
 export function checkAttach(current: readonly Pick<Attachment, 'size'>[], file: { name: string; type: string; size: number }): AttachCheck {
   if (current.length >= ATTACH_LIMITS.files) return { ok: false, reason: COMPOSER_COPY.tooManyFiles(ATTACH_LIMITS.files) };
   const kind = attachKind(file);
-  if (!kind) return { ok: false, reason: COMPOSER_COPY.notAllowed(file.name || 'That file') };
+  if (!kind) return { ok: false, reason: COMPOSER_COPY.notAllowed(file.name || t('That file')) };
   if (file.size === 0) return { ok: false, reason: COMPOSER_COPY.empty(file.name) };
   if (file.size > ATTACH_LIMITS.fileBytes) return { ok: false, reason: COMPOSER_COPY.tooBig(file.name, sizeWord(ATTACH_LIMITS.fileBytes)) };
   const total = current.reduce((sum, a) => sum + a.size, 0) + file.size;
@@ -174,13 +176,13 @@ export interface CommandSupport {
 /** Every command the picker offers, in order. */
 export function slashItems(support: CommandSupport = {}): SlashItem[] {
   const items: SlashItem[] = [
-    { text: '/persona fish', name: 'persona', hint: 'Talk as Fish' },
-    { text: '/persona potato', name: 'persona', hint: 'Talk as Potato' },
-    { text: '/persona pro', name: 'persona', hint: 'Talk as Professional' },
+    { text: '/persona fish', name: 'persona', hint: t('Talk as Fish') },
+    { text: '/persona potato', name: 'persona', hint: t('Talk as Potato') },
+    { text: '/persona pro', name: 'persona', hint: t('Talk as Professional') },
   ];
-  if (support.newBot) items.unshift({ text: '/new', name: 'new', hint: 'Make a new bot' });
-  if (support.computer) items.push({ text: '/computer', name: 'computer', hint: "Open this bot's computer" });
-  items.push({ text: '/help', name: 'help', hint: 'What you can type here' });
+  if (support.newBot) items.unshift({ text: '/new', name: 'new', hint: t('Make a new bot') });
+  if (support.computer) items.push({ text: '/computer', name: 'computer', hint: t("Open this bot's computer") });
+  items.push({ text: '/help', name: 'help', hint: t('What you can type here') });
   return items;
 }
 
@@ -243,5 +245,5 @@ export function quoteFromEvent(detail: unknown, botId: string): string | null {
 /** The /help line: what can be typed here, for the commands this page can run. */
 export function helpText(support: CommandSupport = {}): string {
   const commands = slashItems(support).map((i) => i.text).join(', ');
-  return `Type @ to mention another bot. Commands: ${commands}. Attach pictures and text files with the paperclip, by pasting, or by dropping them here.`;
+  return t('Type @ to mention another bot. Commands: {commands}. Attach pictures and text files with the paperclip, by pasting, or by dropping them here.', { commands });
 }

@@ -58,6 +58,15 @@ describe('filterPalette and nextPaletteIndex', () => {
 });
 
 describe('CommandPalette', () => {
+  it('is a named combobox over a named listbox, and the Enter target is the active option', () => {
+    act(() => root.render(<CommandPalette items={items()} onClose={() => {}} />));
+    expect(input().getAttribute('role')).toBe('combobox');
+    const list = host.querySelector('[role="listbox"]')!;
+    expect(input().getAttribute('aria-controls')).toBe(list.id);
+    expect(list.getAttribute('aria-label')).toBeTruthy();
+    expect(host.querySelector(`#${input().getAttribute('aria-activedescendant')}`)?.getAttribute('role')).toBe('option');
+  });
+
   it('lists every place, focuses the box, and narrows as the person types', () => {
     act(() => root.render(<CommandPalette items={items()} onClose={() => {}} />));
     expect(labels()).toEqual(['Fish', 'Bee', 'Team chat', 'Settings']);

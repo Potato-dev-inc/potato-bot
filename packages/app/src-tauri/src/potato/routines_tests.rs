@@ -102,6 +102,26 @@ fn every_n_minutes_lands_on_the_grid_counted_from_midnight() {
 }
 
 #[test]
+fn an_interval_that_does_not_fit_the_day_never_runs_closer_than_one_step_around_midnight() {
+    let s = Schedule::EveryMinutes { minutes: 25 };
+    // 23:20 is the last slot far enough from midnight; the one after it would be 15 minutes before 00:00.
+    assert_eq!(next_after(&s, naive("2026-11-02 23:00:00")), Some(naive("2026-11-02 23:20:00")));
+    assert_eq!(next_after(&s, naive("2026-11-02 23:20:00")), Some(naive("2026-11-03 00:00:00")));
+}
+
+#[test]
+fn saving_a_routine_with_the_same_schedule_keeps_a_run_that_came_due_but_a_new_time_moves_it() {
+    let root = temp("keepnext");
+    let made = create(&root, "nimbus", &input(daily("07:00")), ms("2026-11-02 08:00:00")).unwrap();
+    // The app was closed over 07:00 on the 3rd; the user edits the title that morning before the tick.
+    let late = ms("2026-11-03 07:05:00");
+    let kept = update(&root, &made.id, &RoutineInput { title: "Inbox".into(), ..input(daily("07:00")) }, late).unwrap();
+    assert_eq!(kept.next_run_ms, Some(ms("2026-11-03 07:00:00")));
+    let moved = update(&root, &made.id, &input(daily("09:00")), late).unwrap();
+    assert_eq!(moved.next_run_ms, Some(ms("2026-11-03 09:00:00")));
+}
+
+#[test]
 fn an_interval_under_fifteen_minutes_has_no_next_run() {
     assert_eq!(next_after(&Schedule::EveryMinutes { minutes: 14 }, naive("2026-11-02 10:00:00")), None);
     assert_eq!(next_after(&Schedule::EveryMinutes { minutes: 1441 }, naive("2026-11-02 10:00:00")), None);
@@ -671,7 +691,7 @@ fn a_bot_that_could_not_take_the_run_gets_a_plain_reason() {
     let (result, text) = unsent_run(BrainState::DailyLimit);
     assert_eq!(result, RunResult::Skipped);
     assert!(text.contains("daily limit"), "{text}");
-    for state in [BrainState::NeedsKey, BrainState::NeedsNode, BrainState::MissingProgram, BrainState::Stopped, BrainState::Agents, BrainState::Off] {
+    for state in [BrainState::NeedsKey, BrainState::NeedsNode, BrainState::MissingProgram, BrainState::NeedsAgent, BrainState::Stopped, BrainState::Agents, BrainState::Off] {
         let (result, text) = unsent_run(state);
         assert_eq!(result, RunResult::Failed, "{state:?}");
         assert!(!text.is_empty() && !text.contains("POTATO_"), "{state:?}: {text}");
@@ -682,4 +702,42 @@ fn a_bot_that_could_not_take_the_run_gets_a_plain_reason() {
     assert!(refused_run("POTATO_OFF").1.contains("switched off"));
     assert_eq!(refused_run("POTATO_BOT_NOT_FOUND").0, RunResult::Failed);
     assert_eq!(refused_run("SOMETHING_NEW").0, RunResult::Failed);
+}
+
+fn ended_lines(rig: &Rig) -> Vec<String> {
+    rig.host.changes.lock().iter().filter(|c| c.starts_with("routine_ended:") || c.starts_with("reply_pushed:")).cloned().collect()
+}
+
+fn one_run(rig: &Rig) -> String {
+    create(&rig.root, "nimbus", &h6b_morning(), ms("2026-11-02 08:00:00")).unwrap();
+    assert_eq!(run_due(&rig.svc, ms("2026-11-02 09:00:05")), 1);
+    pending_ids(&rig.root).remove(0)
+}
+
+#[test]
+fn a_finished_routine_run_notifies_once_by_its_name_and_not_as_a_plain_reply() {
+    let rig = Rig::ready("notify-ok");
+    let run_id = one_run(&rig);
+    rig.post(vec![serde_json::json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":run_id,"segments":["Nothing new."]})]);
+    assert_eq!(ended_lines(&rig), vec!["routine_ended:nimbus:Morning sweep:true:true"], "one notification, no second reply push");
+}
+
+#[test]
+fn a_failed_routine_run_notifies_as_failed() {
+    let rig = Rig::ready("notify-fail");
+    let run_id = one_run(&rig);
+    rig.post(vec![serde_json::json!({"v":1,"type":"error","code":"PROVIDER_DOWN","conversationId":"app:dm:nimbus","inReplyTo":run_id})]);
+    assert_eq!(ended_lines(&rig), vec!["routine_ended:nimbus:Morning sweep:false:true"]);
+}
+
+#[test]
+fn a_routine_run_of_a_bot_set_to_never_is_told_not_to_notify_and_a_plain_reply_still_pushes_as_before() {
+    let rig = Rig::ready("notify-never");
+    super::notify::set(&rig.root, "nimbus", super::notify::Notify::Never).unwrap();
+    let run_id = one_run(&rig);
+    rig.post(vec![serde_json::json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":run_id,"segments":["Done."]})]);
+    assert_eq!(ended_lines(&rig), vec!["routine_ended:nimbus:Morning sweep:true:false"], "on = false: the host sends nothing");
+    super::notify::set(&rig.root, "nimbus", super::notify::Notify::Reply).unwrap();
+    rig.post(vec![serde_json::json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":"plain-1","segments":["Hi."]})]);
+    assert_eq!(ended_lines(&rig).last().map(String::as_str), Some("reply_pushed:nimbus:true"));
 }

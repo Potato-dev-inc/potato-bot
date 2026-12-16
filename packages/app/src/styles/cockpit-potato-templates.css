@@ -1,0 +1,17 @@
+/* Helper templates: import and share sheets. Charcoal, one small accent, no side stripes. */
+.cockpit .ck-tpl-sheet { display: flex; flex-direction: column; gap: 10px; }
+.cockpit .ck-tpl-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cockpit .ck-tpl-name { margin: 0; font-size: 15px; font-weight: 600; }
+.cockpit .ck-tpl-line { margin: 2px 0; font-size: 13px; }
+.cockpit .ck-tpl-chip { display: inline-block; padding: 0 6px; margin-right: 4px; border-radius: 999px; font-size: 11px; border: 1px solid var(--sep); color: var(--label); }
+.cockpit .ck-tpl-steps { margin: 4px 0 8px 18px; padding: 0; font-size: 13px; }
+.cockpit .ck-tpl-says { border: 1px dashed var(--sep); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+.cockpit .ck-tpl-says pre, .cockpit .ck-tpl-diff { white-space: pre-wrap; margin: 4px 0 0; font-size: 12px; max-height: 160px; overflow: auto; }
+.cockpit .ck-tpl-change { border: 1px solid var(--sep); border-radius: 8px; padding: 6px 8px; margin: 4px 0; }
+.cockpit .ck-tpl-suspect { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--sep); border-radius: 8px; padding: 6px 8px; margin: 4px 0; }
+.cockpit .ck-tpl-qr { width: 192px; height: 192px; }
+
+.cockpit .ck-tpl-key { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--sep); border-radius: 8px; padding: 6px 8px; margin: 4px 0; }
+.cockpit .ck-tpl-key[data-state="revoked"] { opacity: 0.7; }
+.cockpit .ck-tpl-code { font-size: 15px; letter-spacing: 0.04em; user-select: all; }
+.cockpit .ck-tpl-choice { display: flex; flex-direction: column; gap: 4px; }

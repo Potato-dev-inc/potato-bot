@@ -200,9 +200,12 @@ fn bad_desktop_actions_are_refused_with_a_reason_before_anything_is_touched() {
     ] {
         assert!(parse(json!({ "actions": [step.clone()] })).is_err(), "{step}");
     }
+    // a middle click is read (only the Panacea computer can do it; Mint refuses it when it is sent)
+    assert!(parse(json!({ "actions": [json!({ "kind": "click", "x": 1, "y": 1, "button": "middle" })] })).is_ok());
     // buttons, directions, modifiers, keys, text, apps
     for step in [
-        json!({ "kind": "click", "x": 1, "y": 1, "button": "middle" }),
+        json!({ "kind": "click", "x": 1, "y": 1, "button": "wheel" }),
+        json!({ "kind": "click", "x": 1, "y": 1, "button": "middle", "double": true }),
         json!({ "kind": "click", "x": 1, "y": 1, "button": "right", "double": true }),
         json!({ "kind": "scroll", "x": 1, "y": 1, "direction": "diagonal" }),
         json!({ "kind": "key" }),
@@ -629,8 +632,8 @@ fn a_call_refused_for_the_cap_marks_the_running_job_with_the_day_and_the_cap() {
 }
 
 #[test]
-fn the_default_cap_is_500_and_the_setting_is_kept_inside_its_limits() {
-    assert_eq!(Settings::default().sandbox_actions_per_day, 500);
+fn the_default_cap_is_3000_and_the_setting_is_kept_inside_its_limits() {
+    assert_eq!(Settings::default().sandbox_actions_per_day, 3000);
     let f = Fixture::new("cap-setting");
     store::save_settings(&f.root, &Settings { sandbox_actions_per_day: 1, ..Settings::default() }).unwrap();
     assert_eq!(store::load_settings(&f.root).unwrap().sandbox_actions_per_day, super::cost::MIN_SANDBOX_ACTIONS);
@@ -638,7 +641,7 @@ fn the_default_cap_is_500_and_the_setting_is_kept_inside_its_limits() {
     assert_eq!(store::load_settings(&f.root).unwrap().sandbox_actions_per_day, super::cost::MAX_SANDBOX_ACTIONS);
     // an old settings file with no such field reads as the default
     std::fs::write(store::settings_path(&f.root), "{\"v\":1,\"brain\":\"deepseek\",\"defaultPersona\":\"fish\",\"dailyLimitCents\":50}").unwrap();
-    assert_eq!(store::load_settings(&f.root).unwrap().sandbox_actions_per_day, 500);
+    assert_eq!(store::load_settings(&f.root).unwrap().sandbox_actions_per_day, 3000);
 }
 
 #[test]

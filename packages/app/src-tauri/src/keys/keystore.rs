@@ -72,6 +72,16 @@ impl KeyStore {
         self.get_or_make("device-sign", || new_signing_key().to_bytes()).map(|b| SigningKey::from_bytes(&b))
     }
 
+    /// The seller key of shared helper templates. A key of its own: a public template must never expose the device key.
+    pub fn template_seller(&self) -> Result<SigningKey, String> {
+        self.get_or_make("template-seller", || new_signing_key().to_bytes()).map(|b| SigningKey::from_bytes(&b))
+    }
+
+    /// The buyer secret of locked templates: 32 random bytes, only ever used to derive one device key per template (never shared).
+    pub fn template_buyer(&self) -> Result<[u8; 32], String> {
+        self.get_or_make("template-buyer", crate::secure_core::crypto::random_bytes::<32>)
+    }
+
     pub fn p2p_node(&self) -> Result<SigningKey, String> {
         self.get_or_make("p2p-node", || new_signing_key().to_bytes()).map(|b| SigningKey::from_bytes(&b))
     }

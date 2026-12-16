@@ -17,7 +17,7 @@ its own name, face, persona, memory and settings.
   also use a coding agent you already have on this PC ("My TUI agent", as a terminal or as an ACP chat).
 - Add tool servers (MCP) from Settings > Connectors.
 - Speak replies aloud and send desktop notifications.
-- Set a daily spending limit shared by all bots, or turn the limit off.
+- Set a daily spending limit for each bot, or turn the limit off.
 - Group chats with several of your bots are available as an opt-in switch in Settings > Potato Bot (off by default).
   A group holds up to 10 bots.
 - Use your bots from your phone: a small web app (no store, no account) that you pair by scanning a QR code in

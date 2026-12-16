@@ -267,7 +267,7 @@ impl Service {
     /// The card with this request id, when nobody has answered it yet.
     fn open_card(&self, bot: &str, request_id: &str) -> Result<Message> {
         let gone = || err("POTATO_HELPER_GONE", "That helper request is not open any more.");
-        let messages = store::read_messages(self.root(), &store::app_conversation(bot), 500, None)?;
+        let messages = store::read_messages(self.root(), &store::app_conversation(bot), usize::MAX, None)?;
         if messages.iter().any(|m| m.kind == MsgKind::HelperResult && m.request_id.as_deref() == Some(request_id)) {
             return Err(gone());
         }
@@ -474,6 +474,8 @@ impl Service {
         if self.brain_may_take_a_turn(bot) {
             let cleaned = crate::redact::text(&store::clean_text(summary, home.as_deref())).into_inner();
             let short: String = cleaned.chars().take(SUMMARY_CHARS).collect();
+            // The helper's words may come from a page or a repo: the turn that relays them cannot save workflows or change settings.
+            self.lock_turn_for_helper_report(bot, &helper.request_id);
             if self.push_to_brain(bot, protocol::helper_update_item(&helper.request_id, status, &short)) {
                 self.keep_awake(bot);
             }

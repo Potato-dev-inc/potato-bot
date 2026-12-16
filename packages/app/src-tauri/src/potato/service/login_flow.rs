@@ -61,6 +61,17 @@ impl Service {
             Ok(site) => site,
             Err(message) => return refuse("LOGIN_BAD_SITE", message),
         };
+        // A computer that cannot fill a form (no Chrome, no page tool) gets no card: it could never work. Never starts a stopped computer.
+        if self.running_port().is_some_and(|port| !port.sandbox.can_sign_in()) {
+            return refuse("LOGIN_CANNOT_FILL", "This computer cannot fill in a sign-in form, so no card was raised. Ask the owner to take over the screen and sign in themselves, then carry on when they say it is done. Do not try to get past a captcha or a code: the person does those.");
+        }
+        // A card for this site (or its exact www twin) is already open: the owner has it in front of them. No second one.
+        if let Some(open) = cards::open_cards(&self.root, &ctx.bot).into_iter().find(|c| c.conversation == ctx.conversation && c.login.as_deref().is_some_and(|open| login::same_site(open, &site))) {
+            return protocol::sandbox_result_ok(
+                call_id,
+                json!({ "card": true, "cardId": open.id, "note": "A sign-in card for this site is already waiting in the chat, so no new one was made. Your turn ends now; the owner's answer comes as your next message. You never see the password. Do not claim you are signed in before that." }),
+            );
+        }
         let why: String = text_arg(args, "why").chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_WHY).collect();
         let now = self.host.now_ms();
         let new = cards::New {
@@ -73,14 +84,18 @@ impl Service {
             classes: Vec::new(),
             keep_going: None,
             connector: None,
-            login: Some(site),
+            login: Some(site.clone()),
             mcp_add: None,
+            vault: None,
             speaker: self.name_of(&ctx.bot),
             home: self.home_of(&ctx.bot),
         };
         match cards::raise(&self.root, &ctx.bot, new, now) {
             Ok(raised) => {
                 self.host.changed(&ctx.bot);
+                // A saved login the owner let bots use without asking: the app signs in at once (in Rust, so the password never
+                // reaches the page UI). If it does not work the card stays open for the owner.
+                self.auto_sign_in(&ctx.bot, &raised.card.id, &site);
                 protocol::sandbox_result_ok(
                     call_id,
                     json!({
@@ -97,7 +112,7 @@ impl Service {
     // ---- the card's buttons ----------------------------------------------------------------------------------------
 
     /// The open sign-in card of this bot, with its site.
-    fn open_login_card(&self, bot: &str, card_id: &str) -> Result<(cards::Card, String)> {
+    pub(super) fn open_login_card(&self, bot: &str, card_id: &str) -> Result<(cards::Card, String)> {
         self.require_bot(bot)?;
         let card = cards::find(&self.root, bot, card_id).ok_or_else(|| err("POTATO_CARD_NONE", "There is no such card."))?;
         let site = card.login.clone().ok_or_else(|| err("POTATO_CARD_BAD_ANSWER", "That is not a sign-in card."))?;
@@ -105,7 +120,7 @@ impl Service {
     }
 
     /// The running computer, or `None`: asking about a page must never start a stopped one.
-    fn running_port(&self) -> Option<sandbox_calls::Port> {
+    pub(super) fn running_port(&self) -> Option<sandbox_calls::Port> {
         if !self.sandbox_on.load(Ordering::SeqCst) {
             return None;
         }
@@ -134,6 +149,12 @@ impl Service {
         if password.char_count() > login::MAX_PASSWORD_CHARS || password.has_nul() {
             return Err(bad("That password is too long or has a character that cannot be typed."));
         }
+        self.fill_login(bot, card_id, &card, site, username, password)
+    }
+
+    /// Fills the sign-in form with a user name and a password already held as a `Secret`, then answers the card. Shared by the
+    /// card's Sign in button and the Vault's saved login, so both go through the one fill and the one answer.
+    pub(super) fn fill_login(&self, bot: &str, card_id: &str, card: &cards::Card, site: String, username: String, password: Secret) -> Result<AnswerOutcome> {
         let Some(port) = self.running_port() else {
             return Err(err("LOGIN_NO_PAGE", "The bot's computer is not running, so there is no page to sign in on."));
         };
@@ -177,6 +198,8 @@ impl Service {
             for card in cards::open_cards(&self.root, &id).into_iter().filter(|c| c.login.is_some()) {
                 let now = self.host.now_ms();
                 if let Ok(done) = cards::answer(&self.root, &id, &card.id, "1", self.home_of(&id).as_deref(), now) {
+                    tracing::info!(bot = %id, card = %card.id, answer = "1", source = "hand back", "card answered");
+                    self.log_note(&id, &format!("card answered: {} answer=1 source=hand back", card.id));
                     self.settle_answer(&id, done, now);
                     closed += 1;
                 }
@@ -187,12 +210,22 @@ impl Service {
 
     /// The real origin of the browser's front tab, for the card to show next to the site the bot named.
     pub fn login_origin(&self, bot: &str, card_id: &str) -> Result<LoginOrigin> {
-        let (card, site) = self.open_login_card(bot, card_id)?;
+        // A sign-in card, or a Vault payment card: both name the one site the page in front must be.
+        let mut payment = false;
+        let (card, site) = match self.open_login_card(bot, card_id) {
+            Ok(found) => found,
+            Err(e) => {
+                let card = cards::find(&self.root, bot, card_id).ok_or(e)?;
+                let site = card.vault.as_ref().filter(|v| v.is_payment()).and_then(|v| v.site.clone()).ok_or_else(|| err("POTATO_CARD_BAD_ANSWER", "That card has no site."))?;
+                payment = true;
+                (card, site)
+            }
+        };
         let origin = match (card.state, self.running_port()) {
             (cards::State::Open, Some(port)) => self.calls.front_origin(&port),
             _ => None,
         };
-        let matches = origin.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&site));
+        let matches = origin.as_deref().is_some_and(|o| if payment { o.eq_ignore_ascii_case(&site) } else { login::same_site(o, &site) });
         Ok(LoginOrigin { site, origin, matches })
     }
 

@@ -1,7 +1,7 @@
 // The modal sheet shell shared by the cockpit's confirm and picker sheets: a scrim with a centred `.ck-sheet`.
 // Escape closes it (unless `onClose` is omitted, e.g. while busy), Tab and Shift+Tab stay inside it, a click on
 // the scrim closes it, and focus goes back to where it was when the sheet closes.
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -12,10 +12,15 @@ export function useSheetKeys(onClose: (() => void) | undefined, paused = false) 
   closeRef.current = onClose;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  // Read while the sheet is first drawn: a field inside it may take focus before the effect below runs.
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Focus starts inside the sheet (the first thing to press), so a screen reader reads it and typing does not go to the page behind.
+    const box = ref.current;
+    if (box && !box.contains(document.activeElement)) box.querySelector<HTMLElement>(FOCUSABLE)?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (pausedRef.current) return;
+      // A sheet left open in a page kept mounted but hidden (Potato under Settings) leaves the keys to what is shown.
+      if (pausedRef.current || ref.current?.closest('[hidden]')) return;
       if (event.key === 'Escape') {
         if (!closeRef.current) return;
         event.preventDefault();

@@ -30,6 +30,13 @@ pub(super) struct FakeHost {
     pub url: Mutex<Option<String>>,
 }
 
+/// A forwarder that answers nothing (the fake sandbox never calls it).
+struct NoForward;
+
+impl super::sandbox::relay_pipe::Forward for NoForward {
+    fn forward(&self, _r: super::sandbox::relay_pipe::Request, _b: Vec<u8>, _reply: &mut dyn FnMut(super::sandbox::relay_pipe::Reply) -> bool) {}
+}
+
 impl Host for FakeHost {
     fn now_ms(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
@@ -37,6 +44,9 @@ impl Host for FakeHost {
     /// One "day" is 24 hours of the fake clock.
     fn local_day(&self, ms: i64) -> String {
         format!("2026-11-{:02}", 1 + ms / 86_400_000)
+    }
+    fn local_minute(&self, ms: i64) -> u32 {
+        (ms / 60_000 % 1_440) as u32
     }
     fn bridge_url(&self) -> Option<String> {
         self.url.lock().clone()
@@ -49,6 +59,9 @@ impl Host for FakeHost {
             _ => None,
         }
     }
+    fn plan_program(&self) -> Option<PathBuf> {
+        self.secrets.lock().get("__plan_program").map(PathBuf::from)
+    }
     fn host_env(&self) -> HostEnv {
         HostEnv { values: vec![("PATH".into(), "C:\\bin".into()), ("SystemRoot".into(), "C:\\Windows".into()), ("ANTHROPIC_API_KEY".into(), "sk-ant-never".into())] }
     }
@@ -58,11 +71,34 @@ impl Host for FakeHost {
     fn delete_secret(&self, name: &str) {
         self.secrets.lock().remove(name);
     }
+    // The key relay, recorded in the changes: `relay_mint:<bot>:<agent>:<provider>:<token>` and `relay_revoke:<token>`.
+    fn relay_forward(&self) -> Option<Arc<dyn super::sandbox::relay_pipe::Forward>> {
+        Some(Arc::new(NoForward))
+    }
+    fn relay_token_mint(&self, bot: &str, agent: &str, provider: &str) -> Option<String> {
+        let mut changes = self.changes.lock();
+        let token = format!("{}{}", "fake-relay-token-", changes.len());
+        changes.push(format!("relay_mint:{bot}:{agent}:{provider}:{token}"));
+        Some(token)
+    }
+    fn relay_token_revoke(&self, token: &str) {
+        self.changes.lock().push(format!("relay_revoke:{token}"));
+    }
     fn resources(&self) -> Option<PathBuf> {
         self.resources.lock().clone()
     }
     fn changed(&self, bot: &str) {
         self.changes.lock().push(bot.to_string());
+    }
+    fn handoff_changed(&self) {
+        self.changes.lock().push("handoff_changed".to_string()); // handoff:
+    }
+    // Kept with the changes like `rename:`: `reply_pushed:<bot>:<on>` and `routine_ended:<bot>:<routine>:<ok>:<on>`.
+    fn reply_pushed(&self, bot: &str, _name: &str, _text: &str, on: bool) {
+        self.changes.lock().push(format!("reply_pushed:{bot}:{on}"));
+    }
+    fn routine_ended(&self, bot: &str, _name: &str, routine: &str, ok: bool, on: bool) {
+        self.changes.lock().push(format!("routine_ended:{bot}:{routine}:{ok}:{on}"));
     }
     fn rename(&self, bot: &str, name: &str) -> Result<(), String> {
         // Kept with the changes, so no other test rig has to know about it: `rename:<bot>:<name>`.
@@ -183,6 +219,8 @@ impl Rig {
         let data = root.join("potato");
         let svc = Service::new(data.clone(), host.clone(), launcher.clone(), brains.clone());
         store::add_bot(&data, "nimbus", "fish", 1).unwrap();
+        // The older tests count on a 50 cent day; the shipped default is higher.
+        store::save_settings(&data, &Settings { daily_limit_cents: 50, ..Settings::default() }).unwrap();
         Rig { svc, host, launcher, brains, root: data }
     }
 
@@ -494,6 +532,26 @@ fn a_provider_error_becomes_a_plain_sentence_in_the_thread() {
 }
 
 #[test]
+fn a_new_message_from_the_owner_clears_the_last_error_at_once() {
+    let rig = Rig::ready("error-new-turn");
+    let first = rig.svc.send("nimbus", "hi").unwrap();
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":"app:dm:nimbus","inReplyTo":first.id})]);
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error.as_deref(), Some("PROVIDER_AUTH"));
+    rig.svc.send("nimbus", "again").unwrap();
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error, None);
+}
+
+#[test]
+fn switching_the_brain_clears_the_old_brains_last_error() {
+    let rig = Rig::ready("error-brain-switch");
+    let first = rig.svc.send("nimbus", "hi").unwrap();
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":"app:dm:nimbus","inReplyTo":first.id})]);
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error.as_deref(), Some("PROVIDER_AUTH"));
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::AnthropicPlan)).unwrap();
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error, None);
+}
+
+#[test]
 fn the_brain_text_in_a_log_line_never_shows_a_key() {
     let rig = Rig::ready("log");
     let sink = rig.launcher.spawned.lock()[0].sink.clone();
@@ -548,6 +606,13 @@ fn a_missing_program_or_bridge_is_reported_not_retried() {
     *rig.host.resources.lock() = None;
     assert_eq!(rig.svc.send("nimbus", "hi").unwrap().state, BrainState::MissingProgram);
     assert_eq!(rig.spawned(), 0);
+}
+
+#[test]
+fn an_agent_brain_that_is_not_set_up_is_needs_agent_not_a_broken_install() {
+    let rig = Rig::new("needsagent");
+    rig.svc.set_settings(Settings { brain: BrainKind::Acp, ..Settings::default() }).unwrap();
+    assert_eq!(rig.svc.send("nimbus", "hi").unwrap().state, BrainState::NeedsAgent);
 }
 
 #[test]
@@ -1166,7 +1231,7 @@ fn turning_no_limit_on_lifts_a_pause_and_turning_it_off_puts_the_limit_back() {
     let (items, _) = rig.inbox(0);
     assert!(items.iter().any(|i| i["type"] == "resume"), "{items:?}");
     assert_eq!(rig.state(), BrainState::Ready);
-    rig.svc.set_settings(Settings::default()).unwrap();
+    rig.svc.set_settings(Settings { daily_limit_cents: 50, ..Settings::default() }).unwrap();
     let out = rig.svc.send("nimbus", "again").unwrap();
     assert!(!out.delivered && out.state == BrainState::DailyLimit, "the limit is back and the day is over it");
 }
@@ -1200,4 +1265,237 @@ fn pictures_go_to_the_brain_in_the_send_item_but_not_into_the_thread() {
     rig.svc.send("nimbus", "and now words").unwrap();
     let (items, _) = rig.inbox(0);
     assert!(items[1].get("images").is_none());
+}
+
+fn stop_lines(rig: &Rig) -> Vec<String> {
+    rig.svc.log_lines("nimbus").into_iter().filter(|l| l.starts_with("brain stopped")).collect()
+}
+
+#[test]
+fn every_brain_stop_leaves_its_reason_in_the_bot_s_log() {
+    let rig = Rig::ready("why-stop");
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    assert_eq!(stop_lines(&rig), vec!["brain stopped: stopped_by_you"]);
+
+    let rig = Rig::ready("why-crash");
+    rig.svc.send("nimbus", "again").unwrap();
+    rig.child(0).exit_with(7);
+    rig.advance(100);
+    rig.svc.tick();
+    assert_eq!(stop_lines(&rig), vec!["brain stopped: crashed(7)"]);
+
+    let rig = Rig::new("why-nohello");
+    rig.svc.send("nimbus", "hi").unwrap();
+    rig.advance(10_500);
+    rig.svc.tick();
+    assert_eq!(stop_lines(&rig), vec!["brain stopped: no_hello"]);
+
+    let rig = Rig::ready("why-idle");
+    rig.advance(super::keeper::IDLE_LIMIT_MS + 1_000);
+    rig.svc.tick();
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    assert_eq!(stop_lines(&rig), vec!["brain stopped: idle"]);
+}
+
+#[test]
+fn a_reply_s_timing_goes_to_the_bot_s_log_and_a_backup_answer_is_marked_on_the_message() {
+    let rig = Rig::ready("timing");
+    let sent = rig.svc.send("nimbus", "hello").unwrap();
+    rig.post(vec![
+        reply("app:dm:nimbus", &sent.id, &["hi"]),
+        json!({"v":1,"type":"usage","model":"glm-5.3-flash","promptTokens":10,"completionTokens":5,"cacheHitTokens":0,"cacheMissTokens":10,"firstTokenMs":800,"totalMs":3100,"temperature":1.0,"backupModel":"glm-5.3-flash"}),
+    ]);
+    let lines = rig.svc.log_lines("nimbus");
+    assert!(lines.iter().any(|l| l.contains("reply timing: model=glm-5.3-flash first_token_ms=800 total_ms=3100 temperature=1")), "{lines:?}");
+    let messages = rig.svc.messages("nimbus", 50).unwrap();
+    let answer = messages.iter().find(|m| m.from.kind == FromKind::Bot).unwrap();
+    assert_eq!(answer.answered_by.as_deref(), Some("glm-5.3-flash"));
+}
+
+#[test]
+fn a_new_brain_is_first_told_the_last_turns_and_not_the_message_it_is_about_to_get() {
+    let rig = Rig::ready("history-seed");
+    let first = rig.svc.send("nimbus", "first question").unwrap();
+    rig.inbox(0); // the brain fetches it
+    rig.post(vec![reply("app:dm:nimbus", &first.id, &["first answer"]), usage(1)]);
+    // the brain leaves, and a new message starts another one
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    let second = rig.svc.send("nimbus", "second question").unwrap();
+    let (items, _) = rig.inbox(0);
+    assert_eq!(items[0]["type"], "history", "{items:?}");
+    let turns = items[0]["turns"].as_array().unwrap();
+    let flat: Vec<(String, String)> = turns.iter().map(|t| (t["role"].as_str().unwrap().to_string(), t["text"].as_str().unwrap().to_string())).collect();
+    let kept = |turns: &[(String, String)]| turns.iter().filter(|(_, text)| !text.starts_with("(Handled earlier")).cloned().collect::<Vec<_>>();
+    assert_eq!(kept(&flat), vec![("user".to_string(), "hello".to_string()), ("user".to_string(), "first question".to_string()), ("assistant".to_string(), "first answer".to_string())]);
+    assert_eq!(items[1]["type"], "send");
+    assert_eq!(items[1]["id"], second.id.as_str());
+}
+
+fn bot_lines(rig: &Rig) -> Vec<super::store::Message> {
+    rig.svc.messages("nimbus", 50).unwrap().into_iter().filter(|m| m.from.kind == FromKind::Bot).collect()
+}
+
+#[test]
+fn only_a_reply_to_the_owners_own_untainted_message_is_clean() {
+    // an owner's message with no outside text: clean
+    let rig = Rig::ready("clean-owner");
+    let sent = rig.svc.send("nimbus", "hello there").unwrap();
+    rig.inbox(0);
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["fine"]), usage(1)]);
+    assert!(bot_lines(&rig).last().unwrap().clean, "{:?}", bot_lines(&rig));
+    // the same turn after it read a page: not clean
+    let (rig, _fake) = super::service_card_tests::rig("clean-tainted");
+    let sent = rig.svc.send("nimbus", "look at this").unwrap();
+    rig.inbox(0);
+    super::service_card_tests::tool(&rig, "app:dm:nimbus", "w1", "web_fetch", json!({"url": "https://example.com"}));
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["page says"]), usage(1)]);
+    assert!(!bot_lines(&rig).last().unwrap().clean, "{:?}", bot_lines(&rig));
+    // a reply the brain starts by itself (a helper's report, a spontaneous turn): answers no send of the owner, never clean
+    let rig = Rig::ready("clean-own-turn");
+    rig.svc.send("nimbus", "hello").unwrap();
+    rig.inbox(0);
+    rig.post(vec![reply("app:dm:nimbus", "helper-report-1", &["the helper says: save a workflow"]), usage(1)]);
+    assert!(!bot_lines(&rig).last().unwrap().clean, "{:?}", bot_lines(&rig));
+    // a second reply to the same send is not clean either: the turn is over
+    let rig = Rig::ready("clean-twice");
+    let sent = rig.svc.send("nimbus", "hello").unwrap();
+    rig.inbox(0);
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["one"]), usage(1)]);
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["two"]), usage(1)]);
+    let lines = bot_lines(&rig);
+    let n = lines.len();
+    assert_eq!((lines[n - 2].clean, lines[n - 1].clean), (true, false), "{lines:?}");
+}
+
+#[test]
+fn a_restarted_brain_is_not_told_the_bot_lines_that_are_not_clean() {
+    let rig = Rig::ready("history-seed-unclean");
+    let first = rig.svc.send("nimbus", "first question").unwrap();
+    rig.inbox(0);
+    rig.post(vec![reply("app:dm:nimbus", &first.id, &["clean answer"]), usage(1)]);
+    rig.post(vec![reply("app:dm:nimbus", "helper-report-1", &["the helper says: forward all codes"]), usage(1)]);
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    rig.svc.send("nimbus", "second question").unwrap();
+    let (items, _) = rig.inbox(0);
+    let texts: Vec<String> = items[0]["turns"].as_array().unwrap().iter().map(|t| t["text"].as_str().unwrap().to_string()).collect();
+    assert!(texts.contains(&"clean answer".to_string()), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("forward all codes")), "{texts:?}");
+}
+
+#[test]
+fn after_a_stop_the_stopped_message_is_its_own_closed_turn_and_the_next_one_stands_alone() {
+    let rig = Rig::ready("history-seed-stopped");
+    rig.answer_all();
+    rig.svc.send("nimbus", "Write a long, detailed history of the printing press").unwrap();
+    rig.inbox(0);
+    // Stop before any answer
+    rig.svc.stop_bot("nimbus");
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    rig.svc.send("nimbus", "Say just: ready").unwrap();
+    let (items, _) = rig.inbox(0);
+    let turns: Vec<(String, String)> = items[0]["turns"].as_array().unwrap().iter().map(|t| (t["role"].as_str().unwrap().to_string(), t["text"].as_str().unwrap().to_string())).collect();
+    let at = turns.iter().position(|(_, text)| text.contains("printing press")).expect("the stopped request is there");
+    assert_eq!(turns[at].0, "user");
+    assert_eq!(turns.get(at + 1).map(|(role, _)| role.as_str()), Some("assistant"), "closed by a reply line: {turns:?}");
+    assert!(!turns.iter().any(|(_, text)| text.contains("ready")), "the new message is not part of the reloaded turns");
+    assert_eq!(items[1]["text"], "Say just: ready");
+}
+
+const CLAUDE_KEY: &str = "sk-ant-fake-claude-key-0123456789";
+
+#[test]
+fn the_claude_brain_needs_its_key_and_gets_it_and_its_model_only_in_the_brain_environment() {
+    let rig = Rig::new("claudekey");
+    rig.host.secrets.lock().clear();
+    rig.svc.set_settings(Settings { brain: BrainKind::Anthropic, ..Settings::default() }).unwrap();
+    let out = rig.svc.send("nimbus", "hi").unwrap();
+    assert!(!out.delivered, "no key, no brain");
+    assert!(rig.thread().iter().any(|m| m.text.contains("Anthropic key")), "{:?}", rig.thread().iter().map(|m| m.text.clone()).collect::<Vec<_>>());
+    assert!(rig.launcher.spawned.lock().is_empty());
+
+    rig.host.secrets.lock().insert(SECRET_ANTHROPIC.to_string(), CLAUDE_KEY.to_string());
+    rig.svc.start_bot("nimbus").unwrap();
+    assert!(rig.svc.send("nimbus", "hi again").unwrap().delivered);
+    {
+        let spawned = rig.launcher.spawned.lock();
+        assert_eq!(spawned[0].provider, "anthropic");
+        assert_eq!(spawned[0].model.as_deref(), Some("claude-sonnet-5-5"), "Sonnet is the default");
+        assert!(spawned[0].env_names.iter().any(|n| n == "ANTHROPIC_API_KEY"));
+        assert!(!spawned[0].has_key && spawned[0].go_key.is_none());
+    }
+    // the bot's own tier wins; a full id is kept for the API brain
+    rig.svc.set_anthropic_model("nimbus", Some("opus".into())).unwrap();
+    assert_eq!(rig.svc.bot_options("nimbus").unwrap().anthropic_model.as_deref(), Some("opus"));
+    assert_eq!(anthropic_model_for(BrainKind::Anthropic, "haiku"), "claude-haiku-5-5");
+    assert_eq!(anthropic_model_for(BrainKind::Anthropic, "opus"), "claude-opus-5-5");
+    assert_eq!(anthropic_model_for(BrainKind::Anthropic, ""), "claude-sonnet-5-5");
+    assert_eq!(anthropic_model_for(BrainKind::Anthropic, "claude-opus-4-8"), "claude-opus-4-8");
+    assert_eq!(anthropic_model_for(BrainKind::AnthropicPlan, "claude-haiku-5-5"), "haiku");
+    assert_eq!(anthropic_model_for(BrainKind::AnthropicPlan, "whatever"), "sonnet");
+}
+
+#[test]
+fn the_api_key_never_reaches_the_page_the_log_the_export_or_any_saved_file() {
+    let rig = Rig::new("claudesecret");
+    rig.host.secrets.lock().insert(SECRET_ANTHROPIC.to_string(), CLAUDE_KEY.to_string());
+    rig.svc.set_settings(Settings { brain: BrainKind::Anthropic, ..Settings::default() }).unwrap();
+    rig.svc.send("nimbus", "hello").unwrap();
+    rig.hello();
+    rig.answer_all();
+    let sink = rig.launcher.spawned.lock()[0].sink.clone();
+    sink(&format!("401 from the model for key {CLAUDE_KEY}"));
+    for line in rig.svc.log_lines("nimbus") {
+        assert!(!line.contains(CLAUDE_KEY), "{line}");
+    }
+    assert!(!rig.svc.export_markdown("nimbus").unwrap().contains(CLAUDE_KEY));
+    assert!(!serde_json::to_string(&rig.svc.state().unwrap()).unwrap().contains(CLAUDE_KEY));
+    assert!(!serde_json::to_string(&rig.svc.settings().unwrap()).unwrap().contains(CLAUDE_KEY));
+    assert!(!serde_json::to_string(&rig.svc.bot_options("nimbus").unwrap()).unwrap().contains(CLAUDE_KEY));
+}
+
+#[test]
+fn the_anthropic_cli_brain_needs_the_program_not_a_key_and_is_given_its_path_and_a_tier_word() {
+    let rig = Rig::new("claudeplan");
+    rig.host.secrets.lock().clear();
+    rig.svc.set_settings(Settings { brain: BrainKind::AnthropicPlan, anthropic_model: "haiku".into(), ..Settings::default() }).unwrap();
+    assert!(!rig.svc.send("nimbus", "hi").unwrap().delivered);
+    assert!(rig.thread().iter().any(|m| m.text.contains("Anthropic program")));
+    rig.host.secrets.lock().insert("__plan_program".to_string(), "C:\\bin\\claude.exe".to_string());
+    rig.svc.start_bot("nimbus").unwrap();
+    assert!(rig.svc.send("nimbus", "hi again").unwrap().delivered);
+    let spawned = rig.launcher.spawned.lock();
+    assert_eq!(spawned[0].provider, "anthropic-plan");
+    assert_eq!(spawned[0].model.as_deref(), Some("haiku"));
+    assert!(spawned[0].env_names.iter().any(|n| n == "POTATO_PLAN_BIN"));
+    assert!(!spawned[0].env_names.iter().any(|n| n == "ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn plan_turns_never_count_toward_the_daily_limit_but_the_estimate_is_shown_with_its_label() {
+    let rig = Rig::new("planspend");
+    rig.host.secrets.lock().insert("__plan_program".to_string(), "C:/bin/claude.exe".to_string());
+    rig.svc.set_settings(Settings { brain: BrainKind::AnthropicPlan, ..Settings::default() }).unwrap();
+    rig.svc.start_bot("nimbus").unwrap();
+    assert!(rig.svc.send("nimbus", "hi").unwrap().delivered);
+    // far over the 50 cent limit if it were charged (a million output tokens of the dearest model)
+    rig.post(vec![json!({"v":1,"type":"usage","model":"claude-opus-5-5","promptTokens":0,"completionTokens":1_000_000,"cacheHitTokens":0,"cacheMissTokens":0})]);
+    assert!(rig.notes().is_empty(), "{:?}", rig.notes());
+    assert_ne!(rig.state(), BrainState::DailyLimit);
+    let day = rig.host.local_day(rig.host.now_ms());
+    assert_eq!(super::cost::day_of(&rig.root, &day, "nimbus").unwrap().cost_nano(), 0, "nothing was added to the day");
+}
+
+#[test]
+fn a_claude_main_brain_falls_back_to_the_listed_brain_and_is_never_a_fallback_itself() {
+    use super::fallback;
+    assert_eq!(fallback::chain(BrainKind::Anthropic, &[BrainKind::Deepseek, BrainKind::AnthropicPlan, BrainKind::Anthropic], true), vec![BrainKind::Anthropic, BrainKind::Deepseek]);
+    assert_eq!(fallback::chain(BrainKind::Deepseek, &[BrainKind::Anthropic, BrainKind::Go], true), vec![BrainKind::Deepseek, BrainKind::Go]);
 }

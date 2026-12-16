@@ -1,0 +1,90 @@
+/* Settings > Connect another AI. Scoped under .settings; Settings tokens only. */
+.settings .hf {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.settings .hf-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.settings .hf-conn {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--fill);
+}
+.settings .hf-conn-main {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.settings .hf-conn-name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.settings .hf-conn-main small,
+.settings .hf-conn-ask small {
+  color: var(--label-3);
+}
+.settings .hf-conn-actions,
+.settings .hf-conn-ask {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings .hf-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings .hf-state .st-note {
+  margin: 0;
+}
+.settings .hf-add,
+.settings .hf-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.settings .hf-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.settings .hf-add-row .st-field {
+  flex: 1;
+  min-width: 160px;
+}
+.settings .hf-setup-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  height: 150px;
+  min-height: 100px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.settings .hf-buttons {
+  display: flex;
+  gap: 8px;
+}
+.settings .hf button:focus-visible,
+.settings .hf textarea:focus-visible,
+.settings .hf input:focus-visible {
+  box-shadow: var(--focus);
+  outline: none;
+}

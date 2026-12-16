@@ -2,6 +2,7 @@
 // while a bot works, and the words and times the thread shows for them. The words come from `toolLabel`, so a step reads
 // the same live and once it is saved as a tool line ("Used the mouse and keyboard"). No arguments or results ever
 // reach these shapes: the brain sends the tool's name and one short, redacted line.
+import { localized, t } from './i18n';
 import { toolLabel } from './potato-thread';
 
 export type WorkStatus = 'pending' | 'running' | 'done' | 'error' | 'retry';
@@ -41,23 +42,25 @@ export interface WorkRunView {
 /** A bot's list in a group. */
 export interface RoomWorkView {
   bot: string;
+  /** The bot's id (two bots can share a name). Absent: match by name. */
+  botId?: string;
   run: WorkRunView;
 }
 
-export const WORK_COPY = {
+export const WORK_COPY = localized({
   retry: 'Model stopped answering, retrying',
   thinking: 'Thinking',
   steps: 'Steps',
   show: 'Show steps',
   hide: 'Hide steps',
-  stoppedAt: (label: string) => `Stopped at: ${label}`,
+  stoppedAt: (label: string) => t('Stopped at: {label}', { label }),
   errorGoesOn: 'Hit an error. The job goes on by itself',
   jobContinues: 'the job goes on',
-  earlier: (n: number) => (n === 1 ? 'Show 1 earlier step' : `Show ${n} earlier steps`),
+  earlier: (n: number) => (n === 1 ? t('Show 1 earlier step') : t('Show {n} earlier steps', { n })),
   earlierHide: 'Hide earlier steps',
-  exit: (code: number) => `Exit ${code}`,
-  worked: (time: string, n: number) => `Worked for ${time} · ${n} ${n === 1 ? 'step' : 'steps'}`,
-};
+  exit: (code: number) => t('Exit {code}', { code }),
+  worked: (time: string, n: number) => (n === 1 ? t('Worked for {time} · 1 step', { time }) : t('Worked for {time} · {n} steps', { time, n })),
+});
 
 /** The words for one step. */
 export function workLabel(step: Pick<WorkStepView, 'tool' | 'status'>): string {
@@ -89,11 +92,11 @@ export function foldLong(steps: readonly WorkStepView[]): { hidden: WorkStepView
 /** "8s", "1m 20s", "2h 5m". Under a second is "<1s". */
 export function elapsedLabel(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
-  if (total < 1) return '<1s';
-  if (total < 60) return `${total}s`;
+  if (total < 1) return t('<1s');
+  if (total < 60) return t('{s}s', { s: total });
   const m = Math.floor(total / 60);
-  if (m < 60) return `${m}m ${total % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
+  if (m < 60) return t('{m}m {s}s', { m, s: total % 60 });
+  return t('{h}h {m}m', { h: Math.floor(m / 60), m: m % 60 });
 }
 
 /** The step to name in the header: the one running, else the one that stopped, else the last. */

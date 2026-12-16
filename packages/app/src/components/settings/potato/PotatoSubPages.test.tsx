@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakePotatoTransport, type FakePotatoTransport } from '../../../lib/potato';
 import { fakeUsageTransport, type UsageReport } from '../../../lib/potato-usage';
 import { byLabel, click, hasText, mountRows, settle, unsearchableLabels, type Mounted } from '../test-utils';
+import { bot } from '../../cockpit/potato/test-helpers';
 import { makePotatoSubPageRows } from './PotatoSubPages';
 import { makePotatoRows } from '../sections/PotatoSection';
 
@@ -60,7 +61,7 @@ describe('the sub-page rows on Settings > Potato Bot', () => {
 
   it('is part of the Potato Bot page', () => {
     const ids = makePotatoRows(fake, undefined, fakeUsageTransport(usage)).map((r) => r.id);
-    expect(ids).toEqual(['potato-bot', 'potato-groups-labs', 'potato-models', 'potato-recently-deleted', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-connectors', 'potato-mcp', 'potato-usage']);
+    expect(ids).toEqual(['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs']);
   });
 });
 
@@ -111,5 +112,17 @@ describe('opening a sub-page', () => {
     await click(byLabel(m.host, 'Open Usage'));
     await settle(4);
     expect(document.activeElement?.className).toContain('pot-sub-back');
+  });
+
+  it('Connectors and MCP servers say their title once in the sheet (the sheet head, not again inside)', async () => {
+    fake = fakePotatoTransport({ state: { bots: [bot()], settings: { v: 1, brain: 'go', defaultPersona: 'fish', dailyLimitCents: 50, fallbacks: [] } } });
+    await mount();
+    await click(byLabel(m.host, 'Open Connectors'));
+    await settle(6);
+    expect([...m.host.querySelectorAll('.pot-sub h2, .pot-sub h3')].map((h) => h.textContent)).toEqual(['Connectors', 'MCP servers']);
+    await click([...m.host.querySelectorAll('button')].find((b) => b.textContent?.includes('Back')));
+    await click(byLabel(m.host, 'Open MCP servers'));
+    await settle(6);
+    expect([...m.host.querySelectorAll('.pot-sub h2, .pot-sub h3')].map((h) => h.textContent)).toEqual(['MCP servers']);
   });
 });

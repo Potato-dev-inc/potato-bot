@@ -225,6 +225,14 @@ pub fn mark_undone(root: &Path, id: &str) -> StoreResult<()> {
     store::write_json(&path(root), &journal, "self-settings.json")
 }
 
+/// Hard delete of a bot: drops its changes from the journal.
+pub fn forget_bot(root: &Path, bot: &str) -> StoreResult<()> {
+    let _files = store::files_lock();
+    let mut journal = read(root)?;
+    journal.entries.retain(|e| e.bot != bot);
+    store::write_json(&path(root), &journal, "self-settings.json")
+}
+
 /// The ids of the changes that were undone. A missing or damaged journal reads as none.
 pub fn undone_ids(root: &Path) -> std::collections::HashSet<String> {
     read(root).map(|j| j.entries.into_iter().filter(|e| e.undone).map(|e| e.id).collect()).unwrap_or_default()

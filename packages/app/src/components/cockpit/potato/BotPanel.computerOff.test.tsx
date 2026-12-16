@@ -44,8 +44,8 @@ describe('the Computer tab and the bot Computer switch', () => {
     const transport = fakeBotSettingsTransport({ sandboxOn: true });
     await transport.setTools('fish', { helpers: true, computer: false, web: true });
     const onTab = await mount(transport);
-    expect(host.querySelector('.ck-potato-computer-toolsoff')!.textContent).toContain('Computer is off for this bot.');
-    await act(async () => buttonByText(host, 'Turn it on in Advanced › Tools')!.click());
+    expect(host.querySelector('.ck-potato-computer-toolsoff')!.textContent).toContain('Its computer is off for this helper.');
+    await act(async () => buttonByText(host, 'Turn it on in Settings › Tools')!.click());
     expect(onTab).toHaveBeenCalledWith('advanced');
   });
 

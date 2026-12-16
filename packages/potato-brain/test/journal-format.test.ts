@@ -70,3 +70,14 @@ test("a gap over 15 minutes starts a new group", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a diary line keeps 800 characters of a long message", () => {
+  const root = mkdtempSync(join(tmpdir(), "fishd-journal-"));
+  try {
+    new VaultMemory(root).log({ kind: "heard", text: "x".repeat(900), at: new Date(2026, 9, 29, 21, 1, 0), where: "#bot", who: "A", whoId: "2" });
+    const doc = journalOf(root);
+    assert.ok(doc.includes("x".repeat(780)) && !doc.includes("x".repeat(850)), "cut near 800");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

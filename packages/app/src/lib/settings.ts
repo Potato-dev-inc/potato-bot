@@ -16,6 +16,7 @@ import {
   readStoredPublicBridgeUrl,
 } from './public-bridge-url';
 import { tauri } from './tauri';
+import { isPaletteTheme, normalizeTheme, THEME_EVENT } from './themes';
 
 /** Canonical on-disk settings file (app config dir). */
 export const SETTINGS_STORE_FILENAME = 'settings.json';
@@ -52,7 +53,12 @@ export type AppTheme = Settings['theme'];
 
 export function applyTheme(theme: AppTheme): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.dataset.theme = theme;
+  const next = normalizeTheme(theme);
+  if (document.documentElement.dataset.theme === next) return;
+  document.documentElement.dataset.theme = next;
+  if (isPaletteTheme(next)) document.documentElement.dataset.palette = 'on';
+  else delete document.documentElement.dataset.palette;
+  window.dispatchEvent(new CustomEvent(THEME_EVENT, { detail: next }));
 }
 
 function store(): LazyStore {
@@ -88,6 +94,8 @@ const DEFAULT_SETTINGS: Settings = {
   budget_default_turns: 0,
   budget_default_minutes: 0,
   agent_hooks_mode: 'shadow',
+  // On unless the person turned it off, as in Rust (`settings_store.rs`).
+  potato_bot_enabled: true,
 };
 
 function readLegacySidebarWidth(): number | undefined {
@@ -110,7 +118,7 @@ function mergeLoadedSettings(raw: Settings | null | undefined): Settings {
     mobile_keyboard_resizes_agent: merged.mobile_keyboard_resizes_agent ?? false,
     dev_server_port: parseDevServerPort(merged.dev_server_port),
     sidebar_width: clampSidebarWidth(merged.sidebar_width ?? legacySidebar ?? 360),
-    theme: merged.theme ?? 'dark',
+    theme: normalizeTheme(merged.theme),
     developer_use_rust_mcp: merged.developer_use_rust_mcp ?? false,
     checkpoints_enabled: merged.checkpoints_enabled ?? true,
     checkpoints_keep: clampCheckpointsKeep(merged.checkpoints_keep),
@@ -157,11 +165,11 @@ export async function loadSettings(): Promise<Settings> {
   try {
     const raw = await store().get<Settings>(SETTINGS_KEY);
     const merged = mergeLoadedSettings(raw);
-    applyTheme(merged.theme ?? 'dark');
+    applyTheme(merged.theme);
     return merged;
   } catch {
     const merged = mergeLoadedSettings(undefined);
-    applyTheme(merged.theme ?? 'dark');
+    applyTheme(merged.theme);
     return merged;
   }
 }
@@ -214,7 +222,7 @@ export async function patchSettings(patch: SettingsPatch): Promise<Settings> {
     await store().save();
     saved = mergeLoadedSettings(next);
   }
-  if (typeof wire.theme === 'string') applyTheme(saved.theme ?? 'dark');
+  if (typeof wire.theme === 'string') applyTheme(saved.theme);
   return saved;
 }
 

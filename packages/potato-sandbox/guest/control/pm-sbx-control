@@ -28,6 +28,7 @@ focus-or-launch of a launcher named in the launcher JSON file.
 import base64
 import contextlib
 import dataclasses
+import glob
 import hmac
 import importlib.machinery
 import importlib.util
@@ -35,7 +36,9 @@ import json
 import os
 import re
 import signal
+import socket
 import stat as stat_module
+import struct
 import subprocess
 import sys
 import threading
@@ -86,6 +89,7 @@ CAPTURE_TIMEOUT_SEC = 10
 BROWSER_OPEN_POLL_SEC = 2.4
 FOCUS_COMPLETION_SEC = 5 + BROWSER_OPEN_POLL_SEC + 5 + 1
 FOCUS_OR_LAUNCH = "pm-sbx-focus-or-launch"
+TOPLEVEL = "/usr/local/bin/pm-sbx-toplevel"  # Panacea: the window list and window actions (labwc has no command line)
 PROFILE_PREFIX = "PM_SBX_BROWSER_PROFILE="
 PROFILE_RE = re.compile(r"/home/pm/\.browser-profiles/chromium-bot-[a-f0-9]{32}")
 DISPLAY_RE = re.compile(r":[0-9]+")
@@ -179,6 +183,9 @@ class Settings:
     lend_view: str = LEND_VIEW_BIN
     lend_port: int = LEND_VIEW_PORT
     task_dir: str = DEFAULT_TASK_DIR
+    # Panacea (labwc): the desktop steps are the Wayland forms (wtype, pm-sbx-pointer, focus-or-launch), never xdotool.
+    wayland: bool = False
+    wl_ctl_sock: str = ""
 
 
 def display_lock(display):
@@ -334,8 +341,71 @@ def control_command_index(argv):
     return 3 if len(argv) > 2 and isinstance(argv[2], str) and argv[2].startswith(PROFILE_PREFIX) else 2
 
 
-def allowed_control_argv(argv, display, launchers):
-    """Only supervisor-shaped argv for the locked display.
+WAYLAND_FLAG = "PM_SBX_WAYLAND=1"
+WL_MODS = ("ctrl", "alt", "shift", "logo")  # wtype's modifier names
+WL_KEY_RE = re.compile(r"[A-Za-z0-9_]{1,40}")
+WL_POINTER = "pm-sbx-pointer"
+WL_BUTTON_MASK = {"1": 1, "2": 2, "3": 4}  # RFB button bits: left, middle, right
+WL_WHEEL_MASK = {"up": 8, "down": 16, "left": 32, "right": 64}
+WL_RUNTIME = "/tmp/pm-runtime"
+WL_MAX_COORD = 16_384
+
+
+def _wl_coord(value):
+    return ASCII_COUNT.fullmatch(value) is not None and int(value) <= WL_MAX_COORD
+
+
+def _allowed_wtype(args):
+    """`-- TEXT` or `-M mod... -k KEY -m mod...` (the modifiers released in reverse order). Nothing else reaches wtype."""
+    if len(args) == 2 and args[0] == "--":
+        return args[1] != ""
+    mods = []
+    while len(args) >= 2 and args[0] == "-M":
+        mods.append(args[1])
+        args = args[2:]
+    if len(mods) > len(WL_MODS) or len(set(mods)) != len(mods) or any(m not in WL_MODS for m in mods):
+        return False
+    if len(args) < 2 or args[0] != "-k" or WL_KEY_RE.fullmatch(args[1]) is None:
+        return False
+    rest = args[2:]
+    return len(rest) == 2 * len(mods) and all(rest[2 * i] == "-m" and rest[2 * i + 1] == m for i, m in enumerate(reversed(mods)))
+
+
+def _allowed_pointer(args):
+    op = args[0] if args else ""
+    if op == "move":
+        return len(args) == 3 and all(_wl_coord(a) for a in args[1:])
+    if op == "click":  # CLICK X Y BUTTON [COUNT]: a double click is one step (two steps would be too far apart for the app to see it)
+        return len(args) in (4, 5) and all(_wl_coord(a) for a in args[1:3]) and args[3] in WL_BUTTON_MASK and (len(args) == 4 or args[4] in ("1", "2"))
+    if op == "drag":
+        return len(args) == 5 and all(_wl_coord(a) for a in args[1:])
+    if op == "scroll":
+        return (
+            len(args) == 5
+            and all(_wl_coord(a) for a in args[1:3])
+            and args[3] in WL_WHEEL_MASK
+            and ASCII_COUNT.fullmatch(args[4]) is not None
+            and 1 <= int(args[4]) <= 20
+        )
+    return False
+
+
+def allowed_wayland_argv(argv, launchers):
+    """Panacea's forms: ["env", "PM_SBX_WAYLAND=1", wtype | pm-sbx-pointer | pm-sbx-focus-or-launch, ...]."""
+    command, args = argv[2], argv[3:]
+    if command == "wtype":
+        return _allowed_wtype(args)
+    if command == WL_POINTER:
+        return _allowed_pointer(args)
+    if command == FOCUS_OR_LAUNCH:
+        if len(args) not in (1, 2) or args[0] not in launchers:
+            return False
+        return len(args) == 1 or (args[1] != "" and not args[1].startswith("-"))
+    return False
+
+
+def allowed_control_argv(argv, display, launchers, wayland=False):
+    """Only supervisor-shaped argv for the locked display (on Panacea: only the Wayland forms above).
 
     Launch form: ["env", "DISPLAY=:N", ("PM_SBX_BROWSER_PROFILE=<path>",) "pm-sbx-focus-or-launch", NAME, ARG?]
     """
@@ -343,6 +413,8 @@ def allowed_control_argv(argv, display, launchers):
         return False
     if any(not isinstance(value, str) or len(value) > MAX_ARG_LEN or "\0" in value for value in argv):
         return False
+    if wayland:
+        return argv[0] == "env" and argv[1] == WAYLAND_FLAG and allowed_wayland_argv(argv, launchers)
     if argv[0] != "env" or argv[1] != f"DISPLAY={display}":
         return False
     index = control_command_index(argv)
@@ -393,8 +465,139 @@ def child_env(display):
     return env
 
 
+# Where the pointer was last put. The compositor cannot tell us (the pointer is wayvnc's virtual one), so a screenshot reports this.
+WL_LAST_POINTER = {}
+
+
+def _compositor_dbus():
+    """The dbus session labwc runs in (apps we start need the same bus): read from the environment of the labwc process of this user."""
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                    first = handle.read().split(b"\0", 1)[0]
+                if os.path.basename(first) != b"labwc":
+                    continue
+                with open(f"/proc/{entry}/environ", "rb") as handle:
+                    for item in handle.read().split(b"\0"):
+                        if item.startswith(b"DBUS_SESSION_BUS_ADDRESS="):
+                            return item.split(b"=", 1)[1].decode("utf-8", "replace")
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def wayland_env():
+    """The environment of a program that talks to Panacea's labwc: found in the runtime folder, so a restarted labwc is found too."""
+    env = dict(os.environ)
+    env.pop("DISPLAY", None)
+    env.update(
+        XDG_RUNTIME_DIR=WL_RUNTIME, XDG_SESSION_TYPE="wayland", XDG_CURRENT_DESKTOP="labwc:wlroots",
+        GDK_BACKEND="wayland", QT_QPA_PLATFORM="wayland", MOZ_ENABLE_WAYLAND="1", SAL_USE_VCL_PLUGIN="gtk3",
+    )
+    bus = _compositor_dbus()
+    if bus:
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus
+    displays = sorted(glob.glob(f"{WL_RUNTIME}/wayland-[0-9]"))
+    if displays:
+        env["WAYLAND_DISPLAY"] = os.path.basename(displays[-1])
+    return env
+
+
+def rfb_pointer(sock_path, events):
+    """Send pointer events through wayvnc's own control socket (no password, a 0700 folder): wayvnc owns the one virtual pointer.
+
+    events: (button mask, x, y, pause after in seconds). The RFB wheel is buttons 4-7 (mask 8, 16, 32, 64).
+    """
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(5)
+            conn.connect(sock_path)
+
+            def read(count):
+                data = b""
+                while len(data) < count:
+                    chunk = conn.recv(count - len(data))
+                    if not chunk:
+                        raise OSError("closed")
+                    data += chunk
+                return data
+
+            read(12)
+            conn.sendall(b"RFB 003.008\n")
+            types = read(read(1)[0])
+            if 1 not in types:
+                raise OSError("the screen asks for a login")
+            conn.sendall(b"\x01")
+            if read(4) != b"\0\0\0\0":
+                raise OSError("refused")
+            conn.sendall(b"\x01")
+            init = read(24)
+            width, height = struct.unpack(">HH", init[:4])
+            read(struct.unpack(">I", init[20:24])[0])
+            for mask, x, y, pause in events:
+                conn.sendall(struct.pack(">BBHH", 5, mask, min(x, width - 1), min(y, height - 1)))
+                if pause:
+                    time.sleep(pause)
+            time.sleep(0.05)  # let wayvnc read the last event before the socket closes
+    except OSError as error:
+        raise RuntimeError("computer action failed") from error
+
+
+def pointer_events(args):
+    """The RFB events of one pm-sbx-pointer step (already allowlisted) and where the pointer ends up."""
+    op, nums = args[0], [int(a) for a in args[1:] if ASCII_COUNT.fullmatch(a)]
+    if op == "click" and len(args) == 5:
+        nums = nums[:2]
+    x, y = nums[0], nums[1]
+    events = [(0, x, y, 0.03)]
+    if op == "click":
+        for _ in range(int(args[4]) if len(args) == 5 else 1):
+            events += [(WL_BUTTON_MASK[args[3]], x, y, 0.04), (0, x, y, 0.05)]
+    elif op == "drag":
+        tx, ty = nums[2], nums[3]
+        events += [(1, x, y, 0.08)]
+        events += [(1, x + (tx - x) * i // 8, y + (ty - y) * i // 8, 0.02) for i in range(1, 9)]
+        events += [(0, tx, ty, 0)]
+        x, y = tx, ty
+    elif op == "scroll":
+        for _ in range(nums[2]):
+            events += [(WL_WHEEL_MASK[args[3]], x, y, 0.015), (0, x, y, 0.015)]
+    return events, (x, y)
+
+
+def run_wayland_argv(argv, settings):
+    """Run one validated Panacea step. Called with the display lock held."""
+    command, args = argv[2], argv[3:]
+    if command == WL_POINTER:
+        events, end = pointer_events(args)
+        rfb_pointer(settings.wl_ctl_sock, events)
+        WL_LAST_POINTER.update(x=end[0], y=end[1])
+        return
+    if command == FOCUS_OR_LAUNCH:
+        entry = settings.launchers[args[0]]
+        run = [sys.executable, "-I", settings.focus_wrapper, "--wayland", "--wm-class", entry.wm_class, "--", entry.path, *args[1:]]
+        timeout = FOCUS_COMPLETION_SEC
+    else:
+        run, timeout = ["wtype", *args], CONTROL_TIMEOUT_SEC
+    try:
+        result = subprocess.run(run, env=wayland_env(), timeout=timeout, stdin=subprocess.DEVNULL, capture_output=True)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("computer action timed out") from error
+    except OSError as error:
+        raise RuntimeError("computer action failed") from error
+    if result.returncode:
+        raise RuntimeError("computer action failed")
+
+
 def run_control_argv(argv, display, settings):
     """Run one validated argv step. Called with the display lock held."""
+    if settings.wayland:
+        return run_wayland_argv(argv, settings)
     env = child_env(display)
     if argv[control_command_index(argv)] == FOCUS_OR_LAUNCH:
         command = build_launch_argv(argv, settings)
@@ -449,6 +652,38 @@ def encode_picture(png):
         if len(jpeg) <= IMAGE_BYTES_LIMIT:
             return "image/jpeg", jpeg
     return "image/jpeg", last
+
+
+def capture_wayland():
+    """One PNG frame of Panacea's screen (grim), the active window from pm-sbx-toplevel, and the pointer where we last put it."""
+    env = wayland_env()
+    try:
+        image = subprocess.run(["grim", "-l", "3", "-"], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=CAPTURE_TIMEOUT_SEC)
+        active = subprocess.run(
+            [sys.executable, "-I", TOPLEVEL, "active"], env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=CONTROL_TIMEOUT_SEC
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("screen capture failed") from error
+    if image.returncode:
+        raise RuntimeError("screen capture failed")
+    width, height = png_size(image.stdout)
+    mime, picture = encode_picture(image.stdout)
+    observation = {"image": base64.b64encode(picture).decode("ascii"), "mimeType": mime, "width": width, "height": height}
+    if WL_LAST_POINTER:
+        observation["cursor"] = dict(WL_LAST_POINTER)
+    window = _active_window(active.stdout) if active.returncode == 0 else None
+    if window is not None:
+        observation["activeWindow"] = {"id": window["app_id"] or "window", **({"title": window["title"]} if window.get("title") else {})}
+    return observation
+
+
+def _active_window(raw):
+    """The one JSON line `pm-sbx-toplevel active` prints, or None."""
+    try:
+        window = json.loads(raw)
+    except ValueError:
+        return None
+    return window if isinstance(window, dict) and isinstance(window.get("app_id"), str) else None
 
 
 def capture(display):
@@ -508,6 +743,61 @@ def _int_field(body, key, default, low, high):
     return max(low, min(value, high))
 
 
+# Computer mode: x11vnc remote commands (sent to the running server with -R, so no restart). Fast = no nap and short
+# pauses between screen checks (ms, lower is faster and busier); normal = the start script defaults (66 ms, nap on).
+# Each entry: (command, query key, answer to expect). x11vnc keeps ONE pending command in a root-window property, so a
+# command sent before the last one was read is lost (measured: only the first of three back-to-back -R calls applied
+# while a viewer was connected). Each command is therefore sent, then read back with -Q, and resent until it shows.
+# nap has no read-back (key None): x11vnc 0.9.16 answers nap:0 to -Q nap whatever the setting, so it cannot confirm it.
+SCREEN_SPEEDS = {
+    "fast": (("wait:5", "wait", "ans=wait:5"), ("defer:5", "defer", "ans=defer:5"), ("nonap", None, None)),
+    "normal": (("wait:66", "wait", "ans=wait:66"), ("defer:66", "defer", "ans=defer:66"), ("nap", None, None)),
+}
+# x11vnc can take seconds to pick up a remote command when no viewer is connected, so each command is read back for up
+# to about 6 s (30 ticks of 0.2 s). A command still not shown after 2 s is sent again: x11vnc keeps one pending slot.
+SCREEN_SPEED_TICKS = 30
+SCREEN_SPEED_TICK_SEC = 0.2
+SCREEN_SPEED_RESEND_TICKS = 10
+
+
+def _x11vnc(args, env):
+    result = subprocess.run(["x11vnc", *args], env=env, capture_output=True, timeout=CONTROL_TIMEOUT_SEC, check=False)
+    return result.returncode, result.stdout + result.stderr
+
+
+def set_screen_speed(mode, display):
+    """Changes the running x11vnc. Called with the display lock held; the commands are fixed, never from the request."""
+    env = child_env(display)
+    env["XDG_SESSION_TYPE"] = "x11"  # x11vnc exits at once when it thinks the session is Wayland
+
+    def send(command):
+        code, _ = _x11vnc(["-display", display, "-R", command], env)
+        if code != 0:
+            raise RequestError("the screen did not change speed")
+
+    for command, key, expected in SCREEN_SPEEDS[mode]:
+        send(command)
+        if key is None:
+            time.sleep(SCREEN_SPEED_TICK_SEC)
+            continue
+        for tick in range(1, SCREEN_SPEED_TICKS + 1):
+            time.sleep(SCREEN_SPEED_TICK_SEC)
+            code, answer = _x11vnc(["-display", display, "-Q", key], env)
+            if code == 0 and expected.encode() in answer:
+                break
+            if tick % SCREEN_SPEED_RESEND_TICKS == 0 and tick < SCREEN_SPEED_TICKS:
+                send(command)
+        else:
+            raise RequestError("the screen did not change speed")
+
+
+def _refusal(argv, settings):
+    """Why a step is refused. An app name this computer does not have gets the list of the ones it has."""
+    if settings.wayland and isinstance(argv, list) and len(argv) >= 4 and argv[2] == FOCUS_OR_LAUNCH and argv[3] not in settings.launchers:
+        return "this computer has no such app; the apps are: " + ", ".join(sorted(settings.launchers))
+    return "unsupported computer action"
+
+
 def plan_steps(body, settings):
     """Validate the whole request before any step runs, so a bad step runs nothing."""
     display = body.get("display", settings.default_display)
@@ -523,9 +813,16 @@ def plan_steps(body, settings):
         if "waitMs" in step:
             planned.append(("wait", _int_field(step, "waitMs", 0, 0, 5000)))
             continue
+        if "screen_speed" in step:
+            if settings.wayland:  # wayvnc has no speed knob; computer mode asks anyway, so it is a quiet no-op
+                continue
+            if not isinstance(step["screen_speed"], str) or step["screen_speed"] not in SCREEN_SPEEDS:
+                raise RequestError("invalid screen speed")
+            planned.append(("speed", step["screen_speed"]))
+            continue
         argv = step.get("argv")
-        if not allowed_control_argv(argv, display, settings.launchers):
-            raise RequestError("unsupported computer action")
+        if not allowed_control_argv(argv, display, settings.launchers, settings.wayland):
+            raise RequestError(_refusal(argv, settings))
         planned.append(("argv", argv))
     settle_ms = _int_field(body, "settleMs", 0, 0, 5000)
     observe = bool(body.get("observe", True))
@@ -538,13 +835,15 @@ def run_desktop(settings, body):
         for kind, value in planned:
             if kind == "wait":
                 time.sleep(value / 1000)
+            elif kind == "speed":
+                set_screen_speed(value, display)
             else:
                 run_control_argv(value, display, settings)
         if settle_ms:
             time.sleep(settle_ms / 1000)
         response = {"completed": len(planned)}
         if observe:
-            response["observation"] = capture(display)
+            response["observation"] = capture_wayland() if settings.wayland else capture(display)
     return response
 
 
@@ -553,7 +852,7 @@ def run_screenshot(settings, body):
     if not valid_display(display):
         raise RequestError("invalid display")
     with display_lock(display):
-        return {"observation": capture(display)}
+        return {"observation": capture_wayland() if settings.wayland else capture(display)}
 
 
 def run_mcp_call(hub, body):
@@ -1696,6 +1995,8 @@ def load_settings(env):
         lend_view=env.get("PM_SBX_LEND_VIEW", LEND_VIEW_BIN),
         lend_port=parse_port(env.get("PM_SBX_LEND_PORT", str(LEND_VIEW_PORT))),
         task_dir=env.get("PM_SBX_TASK_DIR", DEFAULT_TASK_DIR),
+        wayland=env.get("PM_SBX_WAYLAND") == "1",
+        wl_ctl_sock=env.get("PM_SBX_WL_CTL_SOCK", os.path.expanduser("~/.pm-sbx/vnc/sock/ctl.vnc")),
     )
 
 

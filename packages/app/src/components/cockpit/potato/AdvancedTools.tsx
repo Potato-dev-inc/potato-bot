@@ -1,6 +1,7 @@
 // "Tools" on the Advanced tab: three switches. A switch that is off makes the engine refuse that tool at once. The
 // computer row is shown only when the sandbox Labs switch is on.
 import { ADVANCED_COPY, toolRows, type ToolName, type ToolSwitches } from '../../../lib/potato-botsettings';
+import { t } from '../../../lib/i18n';
 import { AdvancedSection } from './AdvancedSection';
 
 export interface AdvancedToolsProps {
@@ -32,7 +33,7 @@ export function AdvancedTools({ tools, sandboxOn, onChange }: AdvancedToolsProps
                 className={`ck-potato-switch${on ? ' is-on' : ''}`}
                 onClick={() => toggle(row.id)}
               >
-                <span className="ck-potato-adv-sr">{on ? 'On' : 'Off'}</span>
+                <span className="ck-potato-adv-sr">{on ? t('On') : t('Off')}</span>
               </button>
             </li>
           );

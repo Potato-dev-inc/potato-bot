@@ -1,0 +1,32 @@
+{
+  "note": "Made by packages/potato-keys/scripts/make-golden.mjs with fake keys. Rust tests in template/lock_tests.rs read it.",
+  "hpke": {
+    "secret": "3M9B2hijOLNGO2PFIDbNa7TMvPU0cmxeAqxQimtQ408",
+    "info": "pm/potato-template-key/v1\nref\n1",
+    "plain": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "wrapped": "BNp00TR22xW1kgcF302bk8Md4eICp3CAUtKoJbPr-duASyHgZB6ZHrSM5ViV1Ha5xz6tI31j6WNCNZ1tx-SywbMUXfg8GE1VbAsJF_xdO3QVzR7_oaY18sW1s4AGy_8aKkHVk4aAZC1T6_HJm8Nj0mk"
+  },
+  "server": {
+    "publicKey": "6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw"
+  },
+  "lease": {
+    "text": "ref: ff54ad92113fd904cff506f094f3a804a601900bf3967c0a7b506cf442bf4b2e\nkey: 210f7b35879f\ndevice: 9d1359d9a0f94062cae0f2793e487abfec542b02184266b7cf6827f9bec8aaed\nissued: 1800000000\nuntil: 1800604800\nnonce: nnnnnnnnnnnnnnnnnnnn",
+    "sig": "x5-0tJemHqAvp2UTmyUso6lRuZ-zJUBMFAyG88IbBNmPReICmGDDMnoJUmCdoaT8pScQXHLdtseXwFujHqmgAA",
+    "devicePub": "BEzBN0dByatN3dNlxlhSQBovOexHUgKoeEAwgph3hHMZ919YtcpHLPdxb7UMXGBDVZWPvEuqxJw59D8p76UFnhA",
+    "key": "210f7b35879f",
+    "ref": "ff54ad92113fd904cff506f094f3a804a601900bf3967c0a7b506cf442bf4b2e",
+    "nonce": "nnnnnnnnnnnnnnnnnnnn"
+  },
+  "refusal": {
+    "text": "ref: ff54ad92113fd904cff506f094f3a804a601900bf3967c0a7b506cf442bf4b2e\nkey: 210f7b35879f\nnonce: mmmmmmmmmmmmmmmmmmmm\nrefused: moved",
+    "sig": "JJ5DBzu1skjN1zCzPrVXwqkr__CxBZiGLR68nSBY43hX89QrA7xeGHR8LzHKFJ2E8gFekJljDRAK3ynNPTFjBQ"
+  },
+  "seller": {
+    "seed": 5,
+    "id": "mochi",
+    "publicKey": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+    "ref": "ff54ad92113fd904cff506f094f3a804a601900bf3967c0a7b506cf442bf4b2e",
+    "text": "path: /v1/keys/new\nseller: bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E\ntime: 1800000000\nnonce: ssssssssssssssssssss\nref: ff54ad92113fd904cff506f094f3a804a601900bf3967c0a7b506cf442bf4b2e\nlabel: Yuki",
+    "sig": "nEof9sQ72IJDdAzsOxUGWeI0gfUr-e70sSZWXdPRdEmODogIfzsiil26B3SQN4Vf5EzDQlD8oSxXClBfqVg3Cg"
+  }
+}

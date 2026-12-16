@@ -28,6 +28,8 @@ export interface RoomFacts {
   mode?: RoomMode;
   instructions?: string; // what the owner wrote for this group, at most 2000 chars
   folder?: string;       // the shared folder inside the bot's computer
+  /** Bots that got this line (the app leaves out bots that are off, muted here or over their limit). Absent: all of the roster. */
+  awake?: string[];
 }
 
 export type PassReason =
@@ -87,6 +89,10 @@ export interface RoomInboxItem {
   mode?: RoomMode;            // "listen" (default) or "mentions"
   instructions?: string;      // the owner's instructions for this group
   folder?: string;            // the group's shared folder, a path inside the bot's computer
+  outside?: boolean;          // this line, or work still open here, comes from a phone notification
+  record?: string;            // the notification that goes with the line: fenced, outside data
+  only?: boolean;             // the app gave the line to this bot alone: it answers, the gate is not asked
+  awake?: string[];           // ids of the bots that got this line; the first responder is picked among them
 }
 
 /**

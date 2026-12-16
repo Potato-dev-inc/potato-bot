@@ -41,7 +41,7 @@ describe('Settings > Potato Bot > Models and fallbacks', () => {
     const fake = seeded();
     const root = await mountPage(<ModelsPage transport={fake} />);
     const select = byLabel<HTMLSelectElement>(root, 'Talk brain')!;
-    expect([...select.options].map((o) => o.textContent)).toEqual(['DeepSeek', 'OpenCode Go', 'API provider', 'My TUI agent']);
+    expect([...select.options].map((o) => o.textContent)).toEqual(['DeepSeek', 'OpenCode Go', 'Claude (API key)', 'Claude (my plan)', 'API provider', 'My TUI agent']);
     expect(select.value).toBe('deepseek');
     expect(hasText(root, 'Pays DeepSeek per message. Usually cents a day.')).toBe(true);
 

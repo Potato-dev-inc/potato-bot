@@ -232,3 +232,33 @@ async fn unblock_shows_again() {
     a.svc.block(&space.to_hex(), &bm, false).unwrap();
     assert_eq!(blocked_flag(&a, &space, "hi there"), Some(false));
 }
+
+#[tokio::test]
+async fn owner_deletes_space_members_see_removed_and_copy_is_gone() {
+    let (_hub, _clk, a, b, space) = pair().await;
+    assert!(a.dir.0.join(space.to_hex()).exists());
+    a.svc.delete_space(&space.to_hex()).await.unwrap();
+    assert!(a.svc.with_open(&space, |_| ()).is_none());
+    assert!(!a.dir.0.join(space.to_hex()).exists(), "space folder is gone even with live links");
+    eventually("b sees removed", || state(&b, &space) == "removed").await;
+}
+
+#[tokio::test]
+async fn member_cannot_delete_space() {
+    let (_hub, _clk, _a, b, space) = pair().await;
+    assert_eq!(b.svc.delete_space(&space.to_hex()).await.unwrap_err(), "Only the owner can delete the space.");
+    assert!(b.svc.with_open(&space, |_| ()).is_some());
+}
+
+#[tokio::test]
+async fn owner_deletes_a_space_nobody_joined() {
+    let hub = MemoryHub::new();
+    let a = node(&hub, 1, &clock()).await;
+    let space = SpaceId::from_hex(&a.svc.create_space("Oops").await.unwrap()).unwrap();
+    let inv = a.svc.create_invite(&space.to_hex()).await.unwrap()["id"].as_str().unwrap().to_string();
+    assert!(a.keystore.invite_code(&space_tag(&space), &inv).unwrap().is_some());
+    a.svc.delete_space(&space.to_hex()).await.unwrap();
+    assert!(a.svc.with_open(&space, |_| ()).is_none());
+    assert_eq!(a.keystore.invite_code(&space_tag(&space), &inv).unwrap(), None, "open invite code is wiped");
+    assert_eq!(a.keystore.epoch_key(&space_tag(&space), 1).unwrap(), None, "space key is wiped");
+}

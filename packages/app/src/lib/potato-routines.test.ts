@@ -1,11 +1,16 @@
 // The routines client helpers: the form becomes the request or one sentence that says what is missing, the row's
 // words for the next run, and the fake that the tab tests use.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetLocaleForTests, setLocalePref } from './i18n';
 import {
   buildRoutineInput,
   DEFAULT_ROUTINE_FORM,
   fakeRoutinesTransport,
+  formWhenWords,
+  formClockNote,
+  lastRanLine,
   routineStatusLine,
+  scheduleWords,
   type RoutineFormValues,
   type RoutineView,
 } from './potato-routines';
@@ -55,6 +60,11 @@ describe('routineStatusLine', () => {
     expect(routineStatusLine(row({ status: 'paused', paused: true, nextRunMs: null }), now)).toBe('Paused');
     expect(routineStatusLine(row({ status: 'done', done: true, nextRunMs: null }), now)).toBe('Ran once. Done.');
   });
+
+  it('adds when it last ran', () => {
+    expect(lastRanLine(row({ lastRunMs: new Date(2026, 10, 2, 6, 0).getTime() }))).toMatch(/^Last ran Nov 2, 6:00/);
+    expect(lastRanLine(row({ lastRunMs: null }))).toBe('');
+  });
 });
 
 describe('fakeRoutinesTransport', () => {
@@ -66,5 +76,36 @@ describe('fakeRoutinesTransport', () => {
     await fake.remove('r-1');
     expect((await fake.list('nimbus')).map((r) => r.title)).toEqual(['Second']);
     expect(fake.calls.map((c) => c.method)).toEqual(['list', 'create', 'remove', 'list']);
+  });
+});
+
+describe('formClockNote', () => {
+  it('names the clock and the closed-app rule for clock schedules only', () => {
+    expect(formClockNote({ ...DEFAULT_ROUTINE_FORM, freq: 'weekdays' })).toContain('runs once when the app opens');
+    expect(formClockNote({ ...DEFAULT_ROUTINE_FORM, freq: 'hourly' })).toBe('');
+  });
+});
+
+describe('formWhenWords', () => {
+  const base = { ...DEFAULT_ROUTINE_FORM };
+  it('says in words when the routine will run, or nothing while the form is not ready', () => {
+    expect(formWhenWords({ ...base, freq: 'hourly' })).toBe('Runs every hour.');
+    expect(formWhenWords({ ...base, freq: 'weekdays', time: '09:00' })).toBe('Runs on weekdays at 9:00 AM.');
+    expect(formWhenWords({ ...base, freq: 'every', minutes: 30 })).toBe('Runs every 30 minutes.');
+    expect(formWhenWords({ ...base, freq: 'every', minutes: 5 })).toBe('');
+    expect(formWhenWords({ ...base, freq: 'once', at: '' })).toBe('');
+    expect(formWhenWords({ ...base, freq: 'once', at: '2026-11-03T06:00' })).toContain('at 6:00 AM');
+  });
+});
+
+describe('scheduleWords', () => {
+  afterEach(() => resetLocaleForTests(['en-US']));
+  const row = (schedule: RoutineView['schedule'], summary: string) => ({ schedule, summary }) as RoutineView;
+  it('keeps the Rust words in English and words the schedule itself in Chinese', () => {
+    expect(scheduleWords(row({ kind: 'weekdays', time: '08:30' }, 'Weekdays 8:30am'))).toBe('Weekdays 8:30am');
+    setLocalePref('zh-TW');
+    expect(scheduleWords(row({ kind: 'weekdays', time: '08:30' }, 'Weekdays 8:30am'))).toContain('平日');
+    expect(scheduleWords(row({ kind: 'everyMinutes', minutes: 30 }, 'Every 30 minutes'))).toBe('每 30 分鐘');
+    expect(scheduleWords(row({ kind: 'cron', expr: '0 9 * * *' }, 'Cron 0 9 * * *'))).toBe('Cron 0 9 * * *');
   });
 });

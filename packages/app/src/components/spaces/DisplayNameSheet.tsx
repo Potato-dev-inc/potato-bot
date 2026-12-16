@@ -1,6 +1,7 @@
 // Spaces: asks for the name people will see, before the first space is made or joined. One field, same sheet as the others.
 import { useId, useState } from 'react';
 import { Sheet } from '../cockpit/Sheet';
+import { t } from '../../lib/i18n';
 
 export interface DisplayNameSheetProps {
   /** Returns true when the name was saved (the page shows `error` otherwise). */
@@ -24,20 +25,20 @@ export function DisplayNameSheet({ onSave, error, onClose }: DisplayNameSheetPro
   return (
     <Sheet labelledBy={titleId} role="dialog" onClose={busy ? undefined : onClose} className="ck-spaces-sheet">
       <h2 id={titleId} className="ck-spaces-sheet-title">
-        Your name in Spaces
+        {t('Your name in Spaces')}
       </h2>
       <div className="ck-spaces-sheet-scroll">
         <label className="ck-spaces-field">
-          <span>Name</span>
+          <span>{t('Name')}</span>
           <input
             value={name}
             maxLength={40}
-            placeholder="Sam"
+            placeholder={t('Sam')}
             autoFocus
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
           />
-          <small className="ck-spaces-hint">This is what other people in your spaces see. You can change it in Settings.</small>
+          <small className="ck-spaces-hint">{t('This is what other people in your spaces see. You can change it in Settings.')}</small>
         </label>
       </div>
       {error && (
@@ -47,10 +48,10 @@ export function DisplayNameSheet({ onSave, error, onClose }: DisplayNameSheetPro
       )}
       <div className="ck-sheet-actions">
         <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose} disabled={busy}>
-          Cancel
+          {t('Cancel')}
         </button>
         <button type="button" className="ck-btn ck-btn--primary" disabled={!ready} onClick={() => void save()}>
-          Continue
+          {t('Continue')}
         </button>
       </div>
     </Sheet>

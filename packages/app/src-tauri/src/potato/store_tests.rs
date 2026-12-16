@@ -104,10 +104,10 @@ fn the_persona_switch_changes_only_the_voice() {
 }
 
 #[test]
-fn settings_default_to_deepseek_fish_and_50_cents_and_are_kept_in_range() {
+fn settings_default_to_deepseek_fish_and_2_dollars_and_are_kept_in_range() {
     let root = temp("settings");
     let s = load_settings(&root).unwrap();
-    assert_eq!((s.brain, s.default_persona.as_str(), s.daily_limit_cents), (BrainKind::Deepseek, "fish", 50));
+    assert_eq!((s.brain, s.default_persona.as_str(), s.daily_limit_cents), (BrainKind::Deepseek, "fish", 200));
     save_settings(&root, &Settings { daily_limit_cents: 1, brain: BrainKind::Go, ..Settings::default() }).unwrap();
     let s = load_settings(&root).unwrap();
     assert_eq!((s.brain, s.daily_limit_cents), (BrainKind::Go, 5), "from $0.05");
@@ -117,7 +117,7 @@ fn settings_default_to_deepseek_fish_and_50_cents_and_are_kept_in_range() {
     // the wire words
     let json = serde_json::to_value(Settings { brain: BrainKind::Agents, ..Settings::default() }).unwrap();
     assert_eq!(json["brain"], "agents");
-    assert_eq!(json["dailyLimitCents"], 50);
+    assert_eq!(json["dailyLimitCents"], 200);
     assert_eq!(serde_json::to_value(BrainKind::Deepseek).unwrap(), "deepseek");
     assert_eq!(serde_json::to_value(BrainKind::Go).unwrap(), "go");
 }
@@ -455,4 +455,62 @@ fn app_space_of_is_strict_hex_and_nothing_else() {
     }
     // a space id is never a room or a bot's own conversation
     assert_eq!((app_room_of(&ok), app_bot_of(&ok)), (None, None));
+}
+
+#[test]
+fn helper_messages_are_found_without_reading_the_rest_of_the_thread() {
+    let root = temp("helper-only");
+    let conversation = app_conversation("fish");
+    let path = conversation_path(&root, &conversation).unwrap();
+    let mut card = Message::new(2, FromKind::Bot, None, MsgKind::HelperCard, "Start a helper?");
+    card.request_id = Some("r1".to_string());
+    let mut result = Message::new(5, FromKind::Note, None, MsgKind::HelperResult, "Not now.");
+    result.request_id = Some("r1".to_string());
+    // A plain message that mentions the kind in its words, and a damaged line that is neither kind: both are skipped.
+    let said = text(3, FromKind::You, "what does \"helper_card\" mean?");
+    let mut out = String::new();
+    for line in [serde_json::to_string(&text(1, FromKind::You, "hi")).unwrap(), serde_json::to_string(&card).unwrap(), serde_json::to_string(&said).unwrap(), "{ not json".to_string(), serde_json::to_string(&result).unwrap()] {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, out).unwrap();
+    let found = read_helper_messages(&root, &conversation).unwrap();
+    assert_eq!(found.iter().map(|m| (m.kind, m.request_id.clone())).collect::<Vec<_>>(), vec![(MsgKind::HelperCard, Some("r1".to_string())), (MsgKind::HelperResult, Some("r1".to_string()))]);
+    assert!(read_helper_messages(&root, &app_conversation("nobody")).unwrap().is_empty());
+}
+
+/// What the bot list asks for on every change: the cards still open in a 5000-line thread. The helper-only read gives the
+/// same answer as reading and parsing everything (run with `--nocapture` for the two times).
+#[test]
+fn helper_messages_match_a_full_read_on_a_long_thread() {
+    let root = temp("helper-long");
+    let conversation = app_conversation("fish");
+    let path = conversation_path(&root, &conversation).unwrap();
+    seed_thread(&path, 5000, |i| {
+        if i % 500 == 7 {
+            let mut card = Message::new(i as i64, FromKind::Bot, None, MsgKind::HelperCard, "Start a helper?");
+            card.request_id = Some(format!("r{i}"));
+            card
+        } else if i % 1000 == 507 {
+            let mut result = Message::new(i as i64, FromKind::Note, None, MsgKind::HelperResult, "Not now.");
+            result.request_id = Some(format!("r{}", i - 500));
+            result
+        } else {
+            text(i as i64, if i % 2 == 0 { FromKind::You } else { FromKind::Bot }, &format!("line {i} with some words in it to make the row a normal size, more or less"))
+        }
+    });
+    let open = |all: &[Message]| -> Vec<String> {
+        let closed: Vec<&str> = all.iter().filter(|m| m.kind == MsgKind::HelperResult).filter_map(|m| m.request_id.as_deref()).collect();
+        all.iter().filter(|m| m.kind == MsgKind::HelperCard).filter_map(|m| m.request_id.clone()).filter(|id| !closed.contains(&id.as_str())).collect()
+    };
+    let t = std::time::Instant::now();
+    let full = read_messages(&root, &conversation, usize::MAX, None).unwrap();
+    let full_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = std::time::Instant::now();
+    let few = read_helper_messages(&root, &conversation).unwrap();
+    let few_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("5000-line thread: full read {full_ms:.1} ms, helper-only read {few_ms:.1} ms");
+    assert_eq!(open(&full), open(&few));
+    assert!(!open(&few).is_empty());
 }

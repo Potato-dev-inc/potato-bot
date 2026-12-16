@@ -8,6 +8,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use tauri::{AppHandle, Emitter};
+
+use crate::potato::computer_send::{self, SendResult};
 use crate::potato::files_browser::{self, FilePreview, Listing};
 use crate::potato::sandbox::Sandbox;
 use crate::potato::store::{self, StoreError};
@@ -56,4 +59,18 @@ pub async fn potato_files_upload(bot_id: String, dir: String, src: String) -> Re
         files_browser::upload(sandbox.as_ref(), &dir, &name, bytes)
     })
     .await
+}
+
+/// Sends files the person picked on this PC into the bot's computer (`/home/pm/Uploads`). Answers what landed and what did not;
+/// progress comes as `potato://computer-send-progress` events. Only a sandbox that cannot be reached fails the call itself.
+#[tauri::command]
+pub async fn potato_computer_send_files(app: AppHandle, paths: Vec<String>) -> Result<SendResult, String> {
+    let sandbox = sandbox_host::manager()?.sandbox().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        computer_send::send_all(sandbox.as_ref(), &paths, &mut |progress| {
+            let _ = app.emit("potato://computer-send-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("INTERNAL: {e}"))
 }

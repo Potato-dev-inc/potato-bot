@@ -48,7 +48,7 @@ test("web_fetch is in the sandbox list, with one url parameter", () => {
 test("web_fetch is owner-gated; the other computer tools are not", () => {
   const tools = sandboxTools({ call: async () => ({ ok: true, result: {} }) });
   assert.equal(tools.find((t) => t.spec.name === "web_fetch")?.gate, "sandbox_owner");
-  assert.ok(tools.filter((t) => t.spec.name !== "web_fetch" && !t.spec.name.startsWith("app_")).every((t) => t.gate === "sandbox"));
+  assert.ok(tools.filter((t) => t.spec.name !== "web_fetch" && t.spec.name !== "web_search" && !t.spec.name.startsWith("app_")).every((t) => t.gate === "sandbox"));
   assert.ok(tools.filter((t) => t.spec.name.startsWith("app_")).every((t) => t.gate === "lend"));
 });
 
@@ -111,4 +111,13 @@ test("web_fetch is offered only on an owner's turn that has a computer", async (
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a page full of unclosed tags is read in linear time", () => {
+  // An unclosed </head> is valid HTML: the body text stays.
+  assert.match(pageText("<html><head><title>T</title><body><p>hello there</p>", "text/html").text, /hello there/);
+  const t = Date.now();
+  pageText("<title>" + "<".repeat(500_000) + "</title><body>" + "<".repeat(500_000), "text/html");
+  for (const open of ["<!--", "<script>", "<title>", "<p"]) pageText("<html>" + open.repeat(200_000), "text/html");
+  assert.ok(Date.now() - t < 2000);
 });

@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
 import { loadSettings } from './settings';
 import { subscribeSettingsRefresh } from './settings-sync';
+import { ZH_TW_SPACES_ERRORS } from '../locales/zh-TW.spaces-errors';
+import { getLocale, t } from './i18n';
 
 /** Longest message in characters. Must equal `MAX_TEXT_CHARS` in spaces/limits.rs (a test compares them). */
 export const MAX_TEXT_CHARS = 4000;
@@ -103,30 +105,46 @@ export const spaceJoinAnswer = (space: string, request: number, allow: boolean) 
   invoke<SpacesView>('space_join_answer', { space, request, allow });
 export const spaceJoinCancel = (space: string) => invoke<SpacesView>('space_join_cancel', { space });
 
-/** Text for an error thrown by a Spaces command. Commands already return plain sentences. */
+// Sentences with a changing part ({name}, {why}) are matched as patterns; the rest are looked up whole.
+const ERROR_SLOTS = Object.keys(ZH_TW_SPACES_ERRORS).filter((k) => k.includes('{')).map((key) => ({
+  key,
+  slots: [...key.matchAll(/\{(\w+)\}/g)].map((m) => m[1]),
+  pattern: new RegExp(`^${key.split(/\{\w+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.+?)')}$`, 's'),
+}));
+
+/** A sentence from the Rust side in the app language. English and a sentence that is not in the list come back as they are. */
+function rustSentence(text: string): string {
+  if (getLocale() === 'en') return text;
+  for (const { key, slots, pattern } of ERROR_SLOTS) {
+    const m = pattern.exec(text);
+    if (m) return t(key, Object.fromEntries(slots.map((s, i) => [s, m[i + 1]])));
+  }
+  return t(text);
+}
+
+/** Text for an error thrown by a Spaces command. Commands return plain sentences; Rust writes them in English. */
 export function spacesErrorText(e: unknown): string {
   const text = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
-  if (text.trim() === NEEDS_DISPLAY_NAME) return 'Pick the name people will see first.';
-  if (typeof e === 'string' && e.trim() !== '') return e;
-  if (e instanceof Error && e.message.trim() !== '') return e.message;
-  return 'Something went wrong. Try again.';
+  if (text.trim() === NEEDS_DISPLAY_NAME) return t('Pick the name people will see first.');
+  if (text.trim() !== '') return rustSentence(text);
+  return t('Something went wrong. Try again.');
 }
 
 /** The joiner's line for each state (used by JoinSheet). */
 export function joinStateText(j: SpaceJoining): string {
   switch (j.state) {
-    case 'connecting': return "Reaching the owner's computer…";
-    case 'waiting': return 'Waiting for the owner to let you in. Keep Potato Bot open. This can take up to 30 minutes.';
-    case 'joined': return `You're in ${j.spaceName}.`;
-    case 'wrongWords': return `Those words don't match. ${j.triesLeft} ${j.triesLeft === 1 ? 'try' : 'tries'} left.`;
-    case 'gone': return 'This invite no longer works. Ask for a new one.';
-    case 'no': return 'The owner said no.';
-    case 'lockedOut': return 'Too many wrong tries from this computer. Try again in 10 minutes.';
-    case 'busy': return "The owner's computer is busy. Try again in a minute.";
-    case 'full': return 'This space is full (50 people).';
-    case 'noAnswer': return "The owner didn't answer in time. Ask them for a new invite.";
-    case 'unreachable': return "Can't reach the owner's computer. They need to be online with Potato Bot open.";
-    case 'bad': return "Something in the invite didn't check out. Ask for a new one.";
+    case 'connecting': return t("Reaching the owner's computer…");
+    case 'waiting': return t('Waiting for the owner to let you in. Keep Potato Bot open. This can take up to 30 minutes.');
+    case 'joined': return t("You're in {name}.", { name: j.spaceName });
+    case 'wrongWords': return j.triesLeft === 1 ? t("Those words don't match. {n} try left.", { n: j.triesLeft }) : t("Those words don't match. {n} tries left.", { n: j.triesLeft });
+    case 'gone': return t('This invite no longer works. Ask for a new one.');
+    case 'no': return t('The owner said no.');
+    case 'lockedOut': return t('Too many wrong tries from this computer. Try again in 10 minutes.');
+    case 'busy': return t("The owner's computer is busy. Try again in a minute.");
+    case 'full': return t('This space is full (50 people).');
+    case 'noAnswer': return t("The owner didn't answer in time. Ask them for a new invite.");
+    case 'unreachable': return t("Can't reach the owner's computer. They need to be online with Potato Bot open.");
+    case 'bad': return t("Something in the invite didn't check out. Ask for a new one.");
   }
 }
 
@@ -332,6 +350,7 @@ export const spaceChannelArchive = (space: string, channel: string) =>
 export const spaceRemoveMember = (space: string, member: string) =>
   invoke<SpaceDetail>('space_remove_member', { space, member });
 export const spaceLeave = (space: string) => invoke<SpaceDetail>('space_leave', { space });
+export const spaceDestroy = (space: string) => invoke<SpacesView>('space_destroy', { space });
 export const spaceForget = (space: string) => invoke<SpacesView>('space_forget', { space });
 export const spaceBlock = (space: string, member: string, on: boolean) =>
   invoke<SpaceDetail>('space_block', { space, member, on });
@@ -523,7 +542,7 @@ export function useChannel(
 
   const send = useCallback(
     async (text: string, reply: string | null): Promise<string | null> => {
-      if (!space || !channel) return 'Pick a channel first.';
+      if (!space || !channel) return t('Pick a channel first.');
       try {
         await spaceSend(space, channel, text, reply);
         return null;

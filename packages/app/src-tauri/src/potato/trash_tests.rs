@@ -134,3 +134,59 @@ fn an_unknown_id_is_refused_and_a_bad_id_never_leaves_the_trash_folder() {
     assert_eq!(trash::restore(&root, "no-such-item").unwrap_err().code, "POTATO_TRASH_NOT_FOUND");
     assert_eq!(trash::restore(&root, "../../bots").unwrap_err().code, "POTATO_TRASH_NOT_FOUND");
 }
+
+#[test]
+fn a_deleted_group_keeps_its_lines_and_members_and_comes_back_whole() {
+    use super::rooms::store as rs;
+    let root = temp("room");
+    const ID: &str = "r0123456789ab";
+    let room = rs::Room { id: ID.into(), name: "Weekend".into(), bot_ids: vec!["nimbus".into(), "mochi".into()], created_ms: 1, last_ms: 1, instructions: "Be brief.".into(), ..Default::default() };
+    rs::save_rooms(&root, &[room.clone()]).unwrap();
+    let line = rs::RoomLine { id: "l0123456789ab".into(), from: rs::RoomFrom { kind: rs::Speaker::Person, id: "owner".into(), name: "Ren".into() }, text: "hi".into(), at: 1, hop: 0, in_reply_to: None, file: None, handoff: None, card: None, outside: false };
+    rs::append_line(&root, ID, line, None).unwrap();
+
+    let item = trash::trash_room(&root, ID, 1_000).unwrap();
+    assert_eq!((item.kind.as_str(), item.title.as_str(), item.bot.as_str()), ("room", "Weekend", ID));
+    assert!(rs::load_rooms(&root).unwrap().is_empty());
+    assert!(!rs::lines_path(&root, ID).unwrap().exists());
+    assert_eq!(trash::trash_room(&root, ID, 1_001), Err(rs::RoomError::NotFound));
+    // A bot still answering when the group went writes a late line: it must not block the Undo, and both lines come back.
+    let late = rs::RoomLine { id: "l0123456789ac".into(), from: rs::RoomFrom { kind: rs::Speaker::Bot, id: "nimbus".into(), name: "Nimbus".into() }, text: "late".into(), at: 2, hop: 1, in_reply_to: None, file: None, handoff: None, card: None, outside: false };
+    rs::append_line(&root, ID, late, None).unwrap();
+
+    trash::restore(&root, &item.id).unwrap();
+    assert_eq!(rs::load_rooms(&root).unwrap(), vec![room]);
+    assert_eq!(rs::read_lines(&root, ID, 10).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["hi", "late"]);
+    assert!(trash::list(&root).unwrap().is_empty());
+}
+
+#[test]
+fn a_deleted_group_is_purged_after_a_week_and_a_clash_is_refused() {
+    use super::rooms::store as rs;
+    let root = temp("room_purge");
+    const ID: &str = "r0123456789ab";
+    let room = rs::Room { id: ID.into(), name: "Old".into(), bot_ids: vec!["a".into(), "b".into()], ..Default::default() };
+    rs::save_rooms(&root, &[room.clone()]).unwrap();
+    let item = trash::trash_room(&root, ID, 1_000).unwrap();
+    rs::save_rooms(&root, &[room]).unwrap(); // the same id is back
+    assert!(trash::restore(&root, &item.id).is_err());
+    assert_eq!(trash::list(&root).unwrap().len(), 1, "a refused restore keeps the item");
+    assert_eq!(trash::purge_expired(&root, 1_000 + 7 * DAY_MS).unwrap(), 1);
+    assert!(trash::list(&root).unwrap().is_empty());
+}
+
+#[test]
+fn a_workflow_goes_to_recently_deleted_and_comes_back() {
+    let root = std::env::temp_dir().join(format!("pm-trash-wf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    super::store::add_bot(&root, "nimbus", "fish", 1).unwrap();
+    let dir = super::workflow::files::dir(&root, "nimbus", "tiny").unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("workflow.md"), "# Tiny\n").unwrap();
+    let item = super::trash::trash_workflow(&root, "nimbus", "tiny", "Tiny", 5).unwrap();
+    assert!(!dir.exists(), "moved aside");
+    assert!(super::trash::list(&root).unwrap().iter().any(|i| i.id == item.id && i.kind == "workflow"));
+    super::trash::restore(&root, &item.id).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("workflow.md")).unwrap(), "# Tiny\n");
+    let _ = std::fs::remove_dir_all(&root);
+}

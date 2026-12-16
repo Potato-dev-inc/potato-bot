@@ -85,6 +85,7 @@ impl Response {
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        302 => "Found",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
@@ -105,6 +106,10 @@ fn reason(status: u16) -> &'static str {
 
 pub fn write_response(stream: &mut TcpStream, response: &Response, head_only: bool) -> std::io::Result<()> {
     let mut head = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n", response.status, reason(response.status), response.content_type, response.body.len());
+    // Every 429 says when to come back; the ones that know better set their own.
+    if response.status == 429 && !response.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("retry-after")) {
+        head.push_str("Retry-After: 60\r\n");
+    }
     for (k, v) in &response.headers {
         // A header value can never carry a line break.
         if !v.contains(['\r', '\n']) {

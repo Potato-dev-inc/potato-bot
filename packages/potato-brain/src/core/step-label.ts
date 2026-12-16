@@ -114,6 +114,11 @@ export function stepFacts(tool: string, args: Record<string, unknown>, secrets: 
     case "send_file":
       if (path) (detail = `Sent ${clean(baseName(path), 80)}`), (full = scrubText(path, secrets).slice(0, FULL_MAX));
       break;
+    case "web_search": {
+      const q = oneLine(str(args["query"]), 80);
+      if (q) detail = `Searched the web: ${q}`;
+      break;
+    }
     case "web_fetch":
     case "browser_navigate": {
       const host = hostOf(str(args["url"]));

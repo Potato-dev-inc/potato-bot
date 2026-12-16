@@ -5,6 +5,7 @@ import {
   spaceBotAdd, spaceBotCandidates, spacesErrorText, type SpaceBotCandidate, type SpaceBotList,
 } from '../../lib/spaces';
 import { ASK_OWNER, CHANGE_LIMIT, botLimit, limitLine, limitReachedText } from './botLimit';
+import { t } from '../../lib/i18n';
 
 export const MEMORY_NOTICE = 'People here may get your bot to repeat what it remembers.';
 export const NO_CANDIDATES = 'You have no Potato bot that can join a space. Bots made with custom agents can\'t join.';
@@ -76,53 +77,53 @@ export function AddBotSheet({ space, onAdded, onClose, list = null, onChangeLimi
   const none = candidates !== null && candidates.length === 0;
   return (
     <Sheet labelledBy={titleId} role="dialog" onClose={busy ? undefined : onClose} className="ck-spaces-sheet">
-      <h2 id={titleId} className="ck-spaces-sheet-title">Add a bot</h2>
+      <h2 id={titleId} className="ck-spaces-sheet-title">{t('Add a bot')}</h2>
       <div className="ck-spaces-sheet-scroll">
         {limit && !full && <p className="ck-spaces-sheet-body">{limitLine(limit)}</p>}
         {full && (
           <div className="ck-spaces-card ck-spaces-limit" role="status">
             <p className="ck-spaces-sheet-body">
-              {limit ? limitReachedText(limit) : 'You already have as many bots here as this space allows.'}
+              {limit ? limitReachedText(limit) : t('You already have as many bots here as this space allows.')}
             </p>
             {list?.isOwner ? (
               onChangeLimit && (
                 <div className="ck-spaces-row is-actions">
-                  <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={onChangeLimit}>{CHANGE_LIMIT}</button>
+                  <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={onChangeLimit}>{t(CHANGE_LIMIT)}</button>
                 </div>
               )
             ) : (
-              <p className="ck-spaces-hint">{ASK_OWNER}</p>
+              <p className="ck-spaces-hint">{t(ASK_OWNER)}</p>
             )}
           </div>
         )}
-        {!full && candidates === null && <p className="ck-spaces-hint" role="status">Looking for your bots…</p>}
-        {!full && none && <p className="ck-spaces-sheet-body">{limit && limit.names.length > 0 ? ALL_HERE : NO_CANDIDATES}</p>}
+        {!full && candidates === null && <p className="ck-spaces-hint" role="status">{t('Looking for your bots…')}</p>}
+        {!full && none && <p className="ck-spaces-sheet-body">{t(limit && limit.names.length > 0 ? ALL_HERE : NO_CANDIDATES)}</p>}
         {!full && candidates !== null && candidates.length > 1 && (
           <label className="ck-spaces-field">
-            <span>Your bot</span>
+            <span>{t('Your bot')}</span>
             <select value={picked} onChange={(e) => choose(e.target.value)}>
               {candidates.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </label>
         )}
         {!full && candidates !== null && candidates.length === 1 && (
-          <div className="ck-spaces-card"><p className="ck-spaces-sheet-body">Your bot: {candidates[0].name}</p></div>
+          <div className="ck-spaces-card"><p className="ck-spaces-sheet-body">{t('Your bot: {name}', { name: candidates[0].name })}</p></div>
         )}
         {!full && !none && candidates !== null && (
           <>
             <label className="ck-spaces-field">
-              <span>Name in this space</span>
+              <span>{t('Name in this space')}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} />
             </label>
-            <p className="ck-spaces-note">{MEMORY_NOTICE}</p>
+            <p className="ck-spaces-note">{t(MEMORY_NOTICE)}</p>
           </>
         )}
       </div>
       {error && <p className="ck-spaces-sheet-status is-error" role="alert">{error}</p>}
       <div className="ck-sheet-actions">
-        <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose} disabled={busy}>{full ? 'Close' : 'Cancel'}</button>
+        <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose} disabled={busy}>{full ? t('Close') : t('Cancel')}</button>
         <button type="button" className="ck-btn ck-btn--primary" disabled={busy || full || none || candidates === null || name.trim() === ''}
-          onClick={() => void add()}>Add bot</button>
+          onClick={() => void add()}>{t('Add bot')}</button>
       </div>
     </Sheet>
   );

@@ -66,3 +66,10 @@ test("add_mcp_server reply reports an app refusal as an error", () => {
   assert.equal(out.isError, true);
   assert.match(out.text, /MCP_NAME_TAKEN/);
 });
+
+test("a history result tells the model to answer in the owner's current language, and names ownerBack", async () => {
+  const { HISTORY_SPECS } = await import("../src/core/history-tools.ts");
+  const out = formatHistoryReply("search_history", { ok: true, result: { hits: [{ id: "m-1", text: "你好" }] } } as never);
+  assert.ok(out.text.includes("language of your owner's current message"), out.text);
+  assert.ok(HISTORY_SPECS.search_history.description.includes("ownerBack"));
+});

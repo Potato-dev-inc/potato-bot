@@ -59,6 +59,9 @@ export function WorkSteps({ run, owner, now }: WorkStepsProps) {
   // Only a turn that really failed is "stopped"; a step with an X in a turn that goes on is just a row with an X.
   const failed = run.failed;
   const title = workTitle(run, end);
+  // One step whose line is the title itself (and nothing more to show): the list would say it twice, so it is left out.
+  const only = run.steps.length === 1 ? run.steps[0] : null;
+  const same = !!only && stepText(only) === title && !hasMore(only) && !only.why && !(only.status === 'error' && only.error) && only.log.length === 0;
   const { hidden, shown } = allRows ? { hidden: [], shown: run.steps } : foldLong(run.steps);
   const toggleRow = (key: string) =>
     setOpenRows((now) => {
@@ -69,17 +72,23 @@ export function WorkSteps({ run, owner, now }: WorkStepsProps) {
   return (
     <div role="group" className={`ck-work${failed ? ' is-failed' : ''}${settled ? ' is-settled' : ''}`} data-testid="work-steps" aria-label={owner ? `${owner}: ${WORK_COPY.steps}` : WORK_COPY.steps}>
       {owner && <span className="ck-work-owner">{owner}</span>}
-      <button type="button" className="ck-work-head" aria-expanded={open} aria-controls={listId} onClick={() => setPicked(!open)} title={open ? WORK_COPY.hide : WORK_COPY.show}>
-        <span className="ck-work-chevron" data-open={open || undefined}>
-          <ThreadIcon name="chevron" size={12} />
-        </span>
+      <button type="button" className="ck-work-head" aria-expanded={same ? undefined : open} aria-controls={same ? undefined : listId} onClick={() => !same && setPicked(!open)} title={open ? WORK_COPY.hide : WORK_COPY.show}>
+        {same ? (
+          <span className="ck-work-lone" data-status={only?.status}>
+            <Mark status={only!.status} />
+          </span>
+        ) : (
+          <span className="ck-work-chevron" data-open={open || undefined}>
+            <ThreadIcon name="chevron" size={12} />
+          </span>
+        )}
         <span className="ck-work-title">{!settled && head ? <Wave text={title} /> : title}</span>
         {!settled && <span className="ck-work-clock">{total}</span>}
       </button>
       <output className="ck-work-sr" aria-live="polite">
         {announce(run, owner)}
       </output>
-      {open && (
+      {open && !same && (
         <ol id={listId} className="ck-work-list" aria-label={WORK_COPY.steps}>
           <span className="ck-work-rail" aria-hidden="true">
             <span className="ck-work-rail-fill" style={{ transform: `scaleY(${run.steps.length === 0 ? 0 : done / run.steps.length})` }} />

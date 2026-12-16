@@ -227,7 +227,11 @@ pub fn next_after(schedule: &Schedule, after: NaiveDateTime) -> Option<NaiveDate
             }
             let step = i64::from(*minutes) * 60;
             let seconds = i64::from(after.num_seconds_from_midnight());
-            let next = (seconds / step + 1) * step;
+            let mut next = (seconds / step + 1) * step;
+            // A last slot that sits closer than one step to midnight is dropped: the new day starts the grid again.
+            if 86_400 - next < step {
+                next = 86_400;
+            }
             let midnight = after.date().and_hms_opt(0, 0, 0)?;
             Some(midnight + chrono::TimeDelta::seconds(next))
         }
@@ -484,10 +488,14 @@ pub fn update(root: &Path, id: &str, input: &RoutineInput, now_ms: i64) -> Resul
     let routine = &mut file.routines[index];
     routine.title = input.title.trim().to_string();
     routine.prompt = input.prompt.trim().to_string();
+    // Same schedule, still waiting: keep the next run, so a run that came due is not lost by saving a new title.
+    let keep_next = routine.schedule == input.schedule && !routine.done && !routine.paused && routine.next_run.is_some();
     routine.schedule = input.schedule.clone();
     routine.watch = build_watch(input, routine.watch.as_ref())?;
     routine.done = false;
-    routine.next_run = if routine.paused { None } else { next_after(&routine.schedule, now).map(format_next) };
+    if !keep_next {
+        routine.next_run = if routine.paused { None } else { next_after(&routine.schedule, now).map(format_next) };
+    }
     let saved = view(routine);
     save_file(root, &file.routines)?;
     Ok(saved)
@@ -719,16 +727,13 @@ pub fn add_pending(root: &Path, run: PendingRun) {
 }
 
 /// The brain answered (a reply or an error) for this message: the run was taken.
-/// True when that message was a pending routine run (so the caller knows to update its history line).
-pub fn clear_pending(root: &Path, id: &str) -> bool {
+/// The routine's title when that message was a pending routine run (so the caller knows to update its history line).
+pub fn clear_pending(root: &Path, id: &str) -> Option<String> {
     let _files = store::files_lock();
     let runs = load_pending(root);
-    if runs.iter().any(|r| r.id == id) {
-        save_pending(root, &runs.into_iter().filter(|r| r.id != id).collect::<Vec<_>>());
-        true
-    } else {
-        false
-    }
+    let title = runs.iter().find(|r| r.id == id)?.title.clone();
+    save_pending(root, &runs.into_iter().filter(|r| r.id != id).collect::<Vec<_>>());
+    Some(title)
 }
 
 #[cfg(test)]
@@ -873,6 +878,18 @@ fn edit_runs(root: &Path, change: impl FnOnce(&mut Vec<RunRecord>)) {
     }
 }
 
+/// Hard delete of a bot: drops its routines (so nothing of it is scheduled any more), its pending runs and its run history.
+pub fn forget_bot(root: &Path, bot: &str) -> Result<(), StoreError> {
+    let _files = store::files_lock();
+    let mut file = load_file(root)?;
+    file.routines.retain(|r| r.bot != bot);
+    save_file(root, &file.routines)?;
+    let pending: Vec<PendingRun> = load_pending(root).into_iter().filter(|p| p.bot != bot).collect();
+    save_pending(root, &pending);
+    edit_runs(root, |runs| runs.retain(|r| r.bot != bot));
+    Ok(())
+}
+
 /// Adds a run, joins it with an answer that came first, and keeps the last 10 of its routine.
 pub fn record_run(root: &Path, mut run: RunRecord) {
     edit_runs(root, |runs| {
@@ -954,6 +971,7 @@ pub fn unsent_run(state: super::service::BrainState) -> (RunResult, String) {
         B::NeedsKey => (RunResult::Failed, "The bot has no model key yet. Add one in Settings.".into()),
         B::NeedsNode => (RunResult::Failed, "Node.js is missing, so the bot cannot start.".into()),
         B::MissingProgram => (RunResult::Failed, "The bot's program is missing, so it cannot start.".into()),
+        B::NeedsAgent => (RunResult::Failed, "The bot's agent brain is not set up, so it cannot start.".into()),
         B::Stopped => (RunResult::Failed, "The bot stopped after crashing. Start it again.".into()),
         B::Agents => (RunResult::Failed, "Talking through your agents is not ready yet.".into()),
         B::Off => (RunResult::Failed, "Potato Bot is switched off.".into()),

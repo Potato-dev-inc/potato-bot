@@ -1,0 +1,63 @@
+/* Workflow canvas: charcoal, thin lines, a little accent (the run marker and the selected step). No accent stripes. */
+.cockpit .wfc { display: flex; flex-direction: column; gap: 8px; min-height: 420px; color: var(--label); }
+.cockpit .wfc-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cockpit .wfc-crumbs { font-weight: 600; font-size: 14px; }
+.cockpit .wfc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.cockpit .wfc-chip { padding: 1px 8px; border-radius: 999px; background: var(--fill); font-size: 12px; color: var(--label-2); }
+.cockpit .wfc-chip[data-ok] { color: var(--label); }
+.cockpit .wfc-grow { flex: 1; }
+.cockpit .wfc-mini, .cockpit .wfc-btn { height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--fill); color: var(--label); font: inherit; font-size: 13px; cursor: pointer; }
+.cockpit .wfc-mini:hover:not(:disabled), .cockpit .wfc-btn:hover:not(:disabled) { background: var(--fill-hover); }
+.cockpit .wfc-mini:disabled, .cockpit .wfc-btn:disabled { opacity: 0.4; cursor: default; }
+.cockpit .wfc-primary { background: var(--primary-bg); color: var(--primary-fg); }
+.cockpit .wfc-note { margin: 0; font-size: 13px; color: var(--label-2); }
+.cockpit .wfc-confirm { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; background: var(--bg-raised); font-size: 13px; }
+.cockpit .wfc-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cockpit .wfc-main { display: grid; grid-template-columns: 112px minmax(0, 1fr) 300px; gap: 8px; min-height: 420px; }
+.cockpit .wfc-palette { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.cockpit .wfc-palette .wfc-mini { text-align: left; }
+.cockpit .wfc-panel { overflow: auto; max-height: 70vh; padding: 8px; border-radius: 10px; background: var(--bg-raised); }
+.cockpit .wfc-panel-body { display: flex; flex-direction: column; gap: 8px; }
+.cockpit .wfc-panel h3, .cockpit .wfc-panel h4 { margin: 0; font-size: 13px; }
+.cockpit .wfc-field { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--label-2); }
+.cockpit .wfc-field input, .cockpit .wfc-field select, .cockpit .wfc-field textarea, .cockpit .wfc-arrow-row input, .cockpit .wfc-arrow-row select { font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid var(--sep); border-radius: 6px; background: transparent; color: var(--label); }
+.cockpit .wfc-check { display: flex; gap: 4px; align-items: center; font-size: 12px; }
+.cockpit .wfc-num { width: 52px; }
+.cockpit .wfc-arrows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.cockpit .wfc-arrow-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.cockpit .wfc-problem { margin: 0; font-size: 12px; font-weight: 600; }
+.cockpit .wfc-text pre { max-height: 60vh; overflow: auto; padding: 10px; border-radius: 10px; background: var(--bg-raised); font-size: 12px; white-space: pre-wrap; }
+.cockpit .wfc-stage { position: relative; min-height: 420px; border-radius: 10px; background: var(--bg); border: 1px solid var(--sep); overflow: hidden; }
+.cockpit .wfc-zoom { position: absolute; right: 8px; top: 8px; z-index: 1; display: flex; gap: 4px; align-items: center; }
+.cockpit .wfc-count { font-size: 12px; color: var(--label-3); margin-left: 6px; }
+.cockpit .wfc-svg { width: 100%; height: 100%; min-height: 420px; display: block; cursor: grab; user-select: none; }
+.cockpit .wfc-lane rect { fill: transparent; stroke: var(--sep); stroke-width: 1; }
+.cockpit .wfc-lane[data-odd] rect { fill: var(--fill); fill-opacity: 0.4; }
+.cockpit .wfc-lane text { fill: var(--label-2); font-size: 13px; font-weight: 600; }
+.cockpit .wfc-edge polyline { fill: none; stroke: var(--label-2); stroke-width: 1.5; stroke-linejoin: round; color: var(--label-2); }
+.cockpit .wfc-edge[data-kind='loop'] polyline { stroke-dasharray: 5 4; }
+.cockpit .wfc-edge[data-kind='after'] polyline { stroke-dasharray: 1.5 4; stroke-linecap: round; stroke-width: 2; }
+.cockpit .wfc-edge[data-faint] { opacity: 0.3; }
+.cockpit .wfc-edge rect { fill: var(--bg); stroke: var(--sep); }
+.cockpit .wfc-edge text { fill: var(--label); font-size: 11px; font-weight: 600; }
+.cockpit .wfc-start rect { fill: var(--bg-raised); stroke: var(--label-2); }
+.cockpit .wfc-start text { fill: var(--label); font-size: 11px; }
+.cockpit .wfc-node { cursor: pointer; outline: none; }
+.cockpit .wfc-shape { fill: var(--bg-raised); stroke: var(--label-2); stroke-width: 1.5; }
+.cockpit .wfc-shape[data-dashed] { stroke-dasharray: 5 3; }
+.cockpit .wfc-inner { fill: none; }
+.cockpit .wfc-bar-top, .cockpit .wfc-node .wfc-bar { fill: var(--label-2); }
+.cockpit .wfc-fold { fill: var(--fill); stroke: var(--label-2); }
+.cockpit .wfc-name { fill: var(--label); font-size: 12.5px; font-weight: 650; }
+.cockpit .wfc-sub { fill: var(--label-2); font-size: 10.5px; }
+.cockpit .wfc-ico { fill: var(--label-2); font-size: 13px; }
+.cockpit .wfc-tap { fill: var(--accent); }
+.cockpit .wfc-node:hover .wfc-shape, .cockpit .wfc-node:focus-visible .wfc-shape { stroke: var(--label); }
+.cockpit .wfc-node[data-selected] .wfc-shape { stroke: var(--accent); stroke-width: 2.5; }
+.cockpit .wfc-node[data-error] .wfc-shape { stroke-dasharray: 2 2; }
+.cockpit .wfc-err text { fill: var(--label); font-size: 11px; font-weight: 600; }
+.cockpit .wfc-tick circle { fill: var(--label); }
+.cockpit .wfc-tick text { fill: var(--bg); font-size: 11px; font-weight: 800; }
+.cockpit .wfc-here circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.cockpit .wfc-here text { fill: var(--accent-fg); font-size: 12px; font-weight: 800; }
+.cockpit .wfc-loopn { fill: var(--label-2); font-size: 10.5px; }

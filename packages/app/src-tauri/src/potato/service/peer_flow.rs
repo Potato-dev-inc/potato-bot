@@ -25,7 +25,7 @@ impl Service {
         let (from_routine, tainted) = {
             let g = self.inner.lock();
             let rt = g.bots.get(&ctx.bot);
-            (rt.is_some_and(|rt| rt.turn_routine.contains(&ctx.conversation)), rt.is_some_and(|rt| rt.turn_tainted.contains(&ctx.conversation)))
+            (rt.is_some_and(|rt| rt.turn_routine.contains(&ctx.conversation)), rt.is_some_and(|rt| rt.turn_tainted.contains(&ctx.conversation) || rt.turn_read_history.contains(&ctx.conversation)))
         };
         if from_routine {
             return refuse("TOOL_NOT_ALLOWED", "A routine cannot write to other bots. Only the owner can ask for that, in a message.");

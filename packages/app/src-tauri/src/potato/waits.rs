@@ -213,6 +213,14 @@ pub fn cancel(root: &Path, bot: Option<&str>, id: &str) -> Result<Wait, StoreErr
     Ok(gone)
 }
 
+/// Hard delete of a bot: drops every open wait it has.
+pub fn forget_bot(root: &Path, bot: &str) -> Result<(), StoreError> {
+    let _files = store::files_lock();
+    let mut file = load_file(root)?;
+    file.waits.retain(|w| w.bot != bot);
+    save_file(root, &file.waits)
+}
+
 /// The two tools. The caller has checked that the turn is the owner's own private chat, not a routine's run, with the computer and
 /// the web switches as the check needs them.
 pub fn call(root: &Path, bot: &str, tool: &str, args: &Value, allow_local_pages: bool, now_ms: i64) -> Result<Value, StoreError> {

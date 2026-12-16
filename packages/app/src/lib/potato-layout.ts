@@ -4,29 +4,40 @@
 
 /** The keys used in localStorage. */
 export const LAYOUT_KEYS = {
-  listWidth: 'pm:potato:list-w',
+  listWidth: 'pm:potato:list-w2',
   listMini: 'pm:potato:list-mini',
-  panelWidth: 'pm:potato:panel-w',
+  panelWidth: 'pm:potato:panel-w2',
   panelOpen: 'pm:potato:panel-open',
 } as const;
 
-/** The bot list: 240 to 480 px, 240 by default. */
+/** The bot list: 240 to 480 px, 280 by default. */
 export const LIST_MIN = 240;
 export const LIST_MAX = 480;
-export const LIST_DEFAULT = 240;
+export const LIST_DEFAULT = 280;
 /** The collapsed list is a strip of faces this wide. */
 export const LIST_MINI_WIDTH = 56;
 /** Dragging the list's edge narrower than this snaps it to the strip. */
 export const LIST_SNAP = 160;
 
-/** The right bot panel: 320 to 1000 px, 384 by default. */
+/** The right bot panel: 320 to 1000 px, 320 by default. */
 export const PANEL_MIN = 320;
 export const PANEL_MAX = 1000;
-export const PANEL_DEFAULT = 384;
+export const PANEL_DEFAULT = 320;
 /** The thread never gets narrower than this because of the panel. */
 export const THREAD_MIN = 320;
 /** One arrow press on a resize handle moves it this far. */
 export const KEY_STEP = 32;
+
+/** The thread keeps at least this much for the panel to sit beside it; below that the panel floats over the thread. */
+export const THREAD_DOCK_MIN = 360;
+
+/** A page narrower than this folds the bot list into its strip of faces, so the thread keeps room to read. */
+export const LIST_COLLAPSE_BELOW = 700;
+
+/** Whether the panel fits beside the list and a readable thread. `room` 0 (not measured yet) counts as fitting. */
+export function panelDocks(room: number, listShown: number, panelWidth: number): boolean {
+  return room <= 0 || room - listShown - panelWidth >= THREAD_DOCK_MIN;
+}
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 

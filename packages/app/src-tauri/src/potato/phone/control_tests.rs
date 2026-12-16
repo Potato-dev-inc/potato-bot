@@ -1,4 +1,4 @@
-//! "Can control the bot's computer": default off, saved with the phone's pairing, applied to the hub at start, only the
+//! "Can control the bot's computer": default ON for a new pairing (the PC owner showed the QR), saved with the pairing, applied to the hub at start, only the
 //! PC sets it, and a signed-out phone loses it. (The live relay closing is proved in `screen_tests`.)
 
 use std::sync::Arc;
@@ -7,17 +7,39 @@ use parking_lot::Mutex;
 
 use super::control;
 use super::testkit::kit;
-use crate::mobile_pairing::{Cap, MobilePairingStore, SharedPairingStore};
+use crate::mobile_pairing::{Cap, Caps, MobilePairingStore, SharedPairingStore};
 use crate::potato::sandbox::screen::ScreenHub;
 
 #[test]
-fn it_is_off_by_default_and_the_device_list_says_so() {
+fn a_new_pairing_has_the_yes_on_and_me_says_so_live() {
     let k = kit("ctl-default", None);
-    let (id, _) = k.pair();
+    let (id, token) = k.pair();
     let row = k.pairing.lock().phone_devices().into_iter().find(|d| d.id == id).unwrap();
-    assert!(!row.control_computer);
-    assert!(k.pairing.lock().phone_control_ids().is_empty());
-    assert!(!k.env.hub.phone_may_control(&id));
+    assert!(row.control_computer, "the saved record starts on");
+    assert_eq!(k.pairing.lock().phone_control_ids(), vec![id.clone()]);
+    // Paired through the real route, the hub (what the API enforces) knows it at once, and /api/me tells the page.
+    let code = k.pairing.lock().mint_phone_code("http://x".into(), Caps::all(), None).unwrap().code;
+    let r = k.call("POST", "/api/pair", &[], &format!(r#"{{"code":"{code}"}}"#));
+    let out: serde_json::Value = r.body_json();
+    let (new_id, new_token) = (out["deviceId"].as_str().unwrap().to_string(), out["token"].as_str().unwrap().to_string());
+    assert!(k.env.hub.phone_may_control(&new_id));
+    let me = |t: &str| k.authed(t, "GET", "/api/me", "").body_json();
+    assert_eq!(me(&new_token)["canControl"], true);
+    // The PC turns it off: the server follows at once, and so does /api/me.
+    control::set(&k.pairing, &k.env.hub, &new_id, false).unwrap();
+    assert!(!k.env.hub.phone_may_control(&new_id));
+    assert_eq!(me(&new_token)["canControl"], false);
+    let _ = token;
+}
+
+#[test]
+fn an_older_phone_keeps_its_saved_no() {
+    let k = kit("ctl-old", None);
+    let (id, _) = k.pair();
+    control::set(&k.pairing, &k.env.hub, &id, false).unwrap();
+    let again = MobilePairingStore::load_or_create(k.dir.join("pairing.json")).unwrap();
+    assert!(again.phone_control_ids().is_empty());
+    assert!(!again.phone_devices().iter().find(|d| d.id == id).unwrap().control_computer);
 }
 
 #[test]
@@ -77,6 +99,7 @@ fn the_phone_itself_signing_out_clears_the_yes() {
 fn only_the_pc_can_change_it_the_phone_api_has_no_route() {
     let k = kit("ctl-pc-only", None);
     let (id, token) = k.pair();
+    control::set(&k.pairing, &k.env.hub, &id, false).unwrap();
     for (method, path) in [
         ("POST", "/api/me/control"),
         ("PUT", "/api/me/control"),

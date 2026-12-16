@@ -112,6 +112,22 @@ fn room_reply_saved_with_hop_and_fanned() {
     assert!(rig.svc.messages("nimbus", 50).unwrap().is_empty());
 }
 
+/// The line handed to the other bots is the cleaned one, never the raw reply (it is cleaned before saving, not re-read,
+/// so another bot's line landing in between cannot let the raw text through).
+#[test]
+fn a_secret_in_a_bot_reply_never_reaches_the_other_bots() {
+    let rig = pair("g7_redact");
+    let secret = concat!("sk-ant-", "api03-RoomFanoutSecret0123456789");
+    let first = rig.svc.send_room(ROOM, "hi both").unwrap();
+    reply(&rig, "nimbus", &first.id, &format!("my key is {secret}"));
+    let mochi = items(&rig, "mochi");
+    assert_eq!(mochi.len(), 2);
+    let sent = mochi[1].to_string();
+    assert!(!sent.contains(secret), "{sent}");
+    assert!(mochi[1]["line"]["text"].as_str().unwrap().starts_with("my key is "));
+    assert!(!lines(&rig).iter().any(|l| l.text.contains(secret)));
+}
+
 #[test]
 fn room_reply_chain_stops_at_hop_3() {
     let rig = pair("g7_chain");
@@ -173,6 +189,18 @@ fn a_note_is_saved_to_the_room_but_not_passed_on() {
     reply(&rig, "nimbus", &l0.id, "done");
     assert_eq!(spoken(&rig).len(), 3);
     assert_eq!(items(&rig, "mochi").len(), 2);
+}
+
+#[test]
+fn a_bot_taken_out_of_the_group_no_longer_shows_as_typing_there() {
+    let rig = pair("g7_typing_out");
+    rig.svc.send_room(ROOM, "hi").unwrap();
+    post(&rig, "mochi", json!({"v":1,"type":"typing","conversationId":conversation(),"on":true}));
+    assert_eq!(rig.svc.room_typing(ROOM), vec!["Mochi".to_string()]);
+    let mut rooms = rstore::load_rooms(&rig.root).unwrap();
+    rstore::set_members(&mut rooms[0], vec!["nimbus".into(), "kiwi".into()]);
+    rstore::save_rooms(&rig.root, &rooms).unwrap();
+    assert!(rig.svc.room_typing(ROOM).is_empty());
 }
 
 #[test]
@@ -315,6 +343,18 @@ fn a_bot_that_cannot_start_leaves_a_room_note() {
     assert!(notes.iter().any(|n| n.from.id == "mochi" && n.text.contains("brain stopped")), "{notes:?}");
 }
 
+/// A deleted bot stays in the group; the note says it was deleted and how to fix it, not "is not running".
+#[test]
+fn a_deleted_bot_in_a_group_gets_a_note_that_says_so() {
+    let rig = pair("g7_deleted");
+    let name = rig.svc.bot_name("mochi");
+    rig.svc.delete_bot("mochi", &name).unwrap();
+    rig.svc.send_room(ROOM, "hi").unwrap();
+    let notes: Vec<RoomLine> = lines(&rig).into_iter().filter(|l| l.hop == NOTE_HOP).collect();
+    assert!(notes.iter().any(|n| n.from.id == "mochi" && n.text.contains("was deleted") && n.text.contains("Change bots")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.text.contains("not running")), "{notes:?}");
+}
+
 // ---- hand_off: a task from one bot to another, as a card ------------------------------------------------------------------
 
 fn call_as(rig: &Rig, bot: &str, conversation: &str, id: &str, tool: &str, args: Value) -> Value {
@@ -409,4 +449,44 @@ fn a_hand_off_cannot_be_made_twice_from_one_answered_line() {
     reply(&rig, "nimbus", &l0.id, "done");
     let answer = hand_off(&rig, "nimbus", "o-1", "mochi", "late", &l0.id);
     assert_eq!(code_of(&answer), "NOT_ANSWERING", "{answer:?}");
+}
+
+#[test]
+fn a_reply_to_a_line_far_back_keeps_its_hop_count() {
+    let rig = pair("g7_far_back");
+    let first = rig.svc.send_room(ROOM, "hi both").unwrap();
+    for i in 0..600 {
+        let l = RoomLine { id: format!("l{i:012x}"), from: rstore::RoomFrom { kind: Speaker::Bot, id: "mochi".into(), name: "Mochi".into() }, text: format!("filler {i}"), at: 10 + i, hop: NOTE_HOP, in_reply_to: None, file: None, handoff: None, card: None, outside: false };
+        rstore::append_line(&rig.root, ROOM, l, None).unwrap();
+    }
+    reply(&rig, "nimbus", &first.id, "late answer");
+    let r = rstore::read_all(&rig.root, ROOM).into_iter().find(|l| l.text == "late answer").expect("saved");
+    assert_eq!(r.hop, 1, "the hop count of the line it answers is found even 600 lines back");
+}
+
+#[test]
+fn a_bot_reply_and_a_member_change_at_the_same_moment_do_not_lose_each_other() {
+    let rig = pair("g7_lost_update");
+    let root = rig.root.clone();
+    let writer = {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            for _ in 0..40 {
+                rstore::update_rooms(&root, |rooms| {
+                    rooms[0].unread += 1;
+                    Ok(((), true))
+                })
+                .unwrap();
+            }
+        })
+    };
+    for _ in 0..40 {
+        let _g = rstore::rooms_lock();
+        let mut rooms = rstore::load_rooms(&root).unwrap();
+        rooms[0].name = "Renamed".into();
+        rstore::save_rooms(&root, &rooms).unwrap();
+    }
+    writer.join().unwrap();
+    let room = rstore::load_rooms(&root).unwrap().remove(0);
+    assert_eq!((room.unread, room.name.as_str()), (40, "Renamed"));
 }

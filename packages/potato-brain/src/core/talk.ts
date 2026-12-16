@@ -30,9 +30,9 @@ export const TALK_ROOM_LINE_MAX = 160;
 export const TALK_NUDGE =
   "[Internal reminder, never mention it: you have been working a while without telling the person anything. If something notable happened (a finding, a change of plan, a problem), say it now in one short line before the next tool call. If not, keep working quietly.]";
 
-/** One block for turns that can use tools: how to talk, kept the same in every persona (each persona adds its own voice). */
+/** One block for turns with the computer (loop.ts adds it only there, not to plain chat): how to talk, the same in every persona. */
 export const TALK_TURN_NOTE =
-  "Talking while you work: for anything beyond a one-step answer, first say in one or two short lines what you understood and what you will do, then start; do not wait for a yes unless the request is truly unclear or risky. " +
+  "Talking while you work: for a long job with many steps, say in one short line what you will do, then start. Do not repeat the request back, and do not open every reply the same way. Do not wait for a yes unless the request is truly unclear or risky. " +
   "Text you write beside a tool call reaches the person at once as a message. During longer work add a short line only when something notable happens (a finding, a change of plan, a problem), not for every step. At the end say what is done and what is left. " +
   "A greeting or a quick fact gets just the answer, with no plan. Use the person's language and keep every line brief.";
 

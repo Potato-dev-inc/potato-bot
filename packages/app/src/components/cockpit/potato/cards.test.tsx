@@ -40,7 +40,7 @@ describe('HelperCard', () => {
 
   it('says what the bot wants, the folder and the agent, with three buttons', () => {
     act(() => root.render(card()));
-    expect(host.textContent).toContain('Fish wants a helper: fix the failing build');
+    expect(host.textContent).toContain('Fish wants to start an agent: fix the failing build');
     expect(host.textContent).toContain('Folder: demo-a');
     expect(host.textContent).toContain('Agent: Claude');
     expect([...host.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Start', 'Change folder', 'Not now']);
@@ -117,8 +117,18 @@ describe('BrainStateCard', () => {
     const opener = vi.fn();
     registerSettingsOpener(opener);
     show({ state: 'needs_key' });
-    expect(host.textContent).toContain("Add this bot's model key in Settings to talk with Fish.");
+    expect(host.textContent).toContain('Fish needs an AI key to reply. Add one to start chatting.');
     act(() => buttonByText(host, 'Add key')!.click());
+    expect(opener).toHaveBeenCalledWith('potato-key');
+    registerSettingsOpener(null);
+  });
+
+  it('a rejected key gives a Check key button that opens the key row (no dead end)', () => {
+    const opener = vi.fn();
+    registerSettingsOpener(opener);
+    show({ lastError: 'PROVIDER_AUTH', onRetry: () => {}, lastAsked: 'hi' });
+    expect(buttonByText(host, 'Try again')).toBeUndefined();
+    act(() => buttonByText(host, 'Check key')!.click());
     expect(opener).toHaveBeenCalledWith('potato-key');
     registerSettingsOpener(null);
   });
@@ -139,6 +149,12 @@ describe('BrainStateCard', () => {
     act(() => buttonByText(host, 'Repair install')!.click());
     expect(opener).toHaveBeenCalledWith('setup-check');
     registerSettingsOpener(null);
+  });
+
+  it('an agent brain that is not set up says so, not that the install is broken', () => {
+    show({ state: 'needs_agent' });
+    expect(host.textContent).toContain('not ready yet');
+    expect(host.textContent).not.toContain('missing from this install');
   });
 
   it('says the built-in Node.js is missing once, and Check again starts the bot again (no install button)', async () => {
@@ -175,6 +191,11 @@ describe('BrainStateCard', () => {
     expect(host.textContent).toContain('The model is not answering right now. Try again in a minute.');
   });
 
+  it('keeps quiet about an old error while a new turn is running', () => {
+    show({ state: 'ready', lastError: 'PROVIDER_AUTH', working: true });
+    expect(host.textContent).toBe('');
+  });
+
   it('says a job that stopped after work can be continued, not that the model is not answering', () => {
     show({ state: 'ready', lastError: 'JOB_STOPPED' });
     expect(host.textContent).toContain("Fish's job stopped on an error. Say continue");
@@ -183,5 +204,30 @@ describe('BrainStateCard', () => {
 
   it('stays quiet for a code it does not know', () => {
     expect(errorSentence('Fish', 'SOMETHING_NEW')).toBeNull();
+  });
+});
+
+describe('BrainStateCard: Try again', () => {
+  const base = { name: 'Fish', state: 'ready' as const, limitCents: 50, onStart: () => Promise.resolve() };
+  const show = (over: Partial<Parameters<typeof BrainStateCard>[0]>) => act(() => root.render(<BrainStateCard {...base} lastError="PROVIDER_DOWN" {...over} />));
+
+  it('sends the last message again after an error that may pass', () => {
+    const onRetry = vi.fn();
+    show({ onRetry, lastAsked: 'What is BTC at?' });
+    act(() => buttonByText(host, 'Try again')!.click());
+    expect(onRetry).toHaveBeenCalledWith('What is BTC at?');
+  });
+
+  it('says Continue after a stopped job, and has no button for a key problem or without a message to send', () => {
+    const onRetry = vi.fn();
+    show({ onRetry, lastAsked: 'x', lastError: 'JOB_STOPPED' });
+    act(() => buttonByText(host, 'Continue')!.click());
+    expect(onRetry).toHaveBeenCalledWith('continue');
+    show({ onRetry, lastAsked: 'x', lastError: 'PROVIDER_AUTH' });
+    expect(buttonByText(host, 'Try again')).toBeFalsy();
+    show({ onRetry, lastAsked: null });
+    expect(buttonByText(host, 'Try again')).toBeFalsy();
+    show({ lastAsked: 'x' });
+    expect(buttonByText(host, 'Try again')).toBeFalsy();
   });
 });

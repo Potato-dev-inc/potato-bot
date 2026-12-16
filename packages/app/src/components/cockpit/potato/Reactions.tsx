@@ -1,6 +1,7 @@
 // Emoji reactions on a message of a bot's thread: a React button in the hover toolbar that opens a small picker of the
 // fixed set, and the reactions under the message (press one to take it back). Grayscale; the emoji are the only colour.
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { REACTIONS } from '../../../lib/potato';
 import { THREAD_COPY } from '../../../lib/potato-thread';
 
@@ -30,7 +31,7 @@ export function ReactButton({ current, onPick }: ReactButtonProps) {
   }, [open]);
   return (
     <span className="ck-potato-react" ref={box}>
-      <button type="button" className="ck-potato-action" aria-label={`${THREAD_COPY.react} to message`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="ck-potato-action" aria-label={t('React to message')} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         {THREAD_COPY.react}
       </button>
       {open && (
@@ -61,7 +62,7 @@ export function ReactionChips({ reactions, onToggle }: { reactions: readonly str
   return (
     <div className="ck-potato-reactions" role="group" aria-label={THREAD_COPY.reactions}>
       {reactions.map((emoji) => (
-        <button key={emoji} type="button" className="ck-potato-reaction" aria-pressed="true" aria-label={`Take back ${emoji}`} onClick={() => onToggle(emoji)}>
+        <button key={emoji} type="button" className="ck-potato-reaction" aria-pressed="true" aria-label={t('Take back {emoji}', { emoji })} onClick={() => onToggle(emoji)}>
           {emoji}
         </button>
       ))}

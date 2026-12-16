@@ -83,7 +83,7 @@ impl ScreenSource for Source {
     }
 
     fn target(&self) -> SbxResult<ScreenTarget> {
-        Ok(ScreenTarget { view_port: self.port, generation: self.generation.load(Ordering::SeqCst), passwords: Some(self.secrets.clone()) })
+        Ok(ScreenTarget { view_port: self.port, generation: self.generation.load(Ordering::SeqCst), passwords: Some(self.secrets.clone()), view_only_port: None })
     }
 }
 

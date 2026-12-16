@@ -40,6 +40,8 @@ fn room_line(root: &PathBuf, id: &str, at: i64, text: &str) {
         in_reply_to: None,
         file: None,
         handoff: None,
+        card: None,
+        outside: false,
     };
     rstore::append_line(root, ROOM, line, None).unwrap();
 }

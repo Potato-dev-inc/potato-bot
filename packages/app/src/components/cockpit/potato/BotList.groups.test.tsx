@@ -61,18 +61,32 @@ async function render(groupsOn: boolean) {
 describe('BotList groups', () => {
   it('shows no Groups block while the switch is off', async () => {
     await render(false);
-    expect(host.textContent).not.toContain('Groups');
+    expect(host.textContent).not.toContain('Teams');
     expect(host.textContent).not.toContain('Weekend');
   });
 
   it('shows Groups, the room with its bot count, then Bots when the switch is on', async () => {
     await render(true);
     const text = host.textContent ?? '';
-    expect(text).toContain('Groups');
+    expect(text).toContain('Teams');
     expect(text).toContain('Weekend');
-    expect(text).toContain('2 bots');
+    expect(text).toContain('2 helpers');
     // The view switch already says Bots at the top; the Bots header comes after the group rows.
-    expect(text.indexOf('Bots', text.indexOf('2 bots'))).toBeGreaterThan(text.indexOf('2 bots'));
+    expect(text.indexOf('Helpers', text.indexOf('2 helpers'))).toBeGreaterThan(text.indexOf('2 helpers'));
+    expect(host.querySelector('[data-room-id="r000000000001"]')).not.toBeNull();
+  });
+
+  it('a search narrows the groups by name too', async () => {
+    await render(true);
+    const input = host.querySelector<HTMLInputElement>('input[type="text"]')!;
+    const type = async (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await type('zzz');
+    expect(host.querySelector('[data-room-id="r000000000001"]')).toBeNull();
+    await type('week');
     expect(host.querySelector('[data-room-id="r000000000001"]')).not.toBeNull();
   });
 });

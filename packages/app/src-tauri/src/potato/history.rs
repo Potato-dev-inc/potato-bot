@@ -33,7 +33,16 @@ pub fn is_tool(name: &str) -> bool {
 }
 
 /// The model's `search_history` and `read_history` for one bot. Returns JSON, or a code and one plain sentence.
-pub fn call(root: &Path, bot: &str, tool: &str, args: &Value) -> StoreResult<Value> {
+/// True when a line is not inside: inside is only what the owner typed and the bot's own replies from turns that read no text
+/// from outside the chat. A note (routine, job, answer, workflow, peer), another speaker, or an old or unmarked bot line is outside,
+/// except the few fixed lines the app writes itself and marks `clean`: "Saved workflow ...", and a card's "You signed in / said no /
+/// allowed it once / Cancelled" result. A note that carries text from elsewhere is never marked.
+pub fn is_outside(m: &Message) -> bool {
+    !(m.from.kind == FromKind::You || m.clean)
+}
+
+/// The answer, and whether any line in it is outside (the caller then marks the turn as one that read outside text).
+pub fn call(root: &Path, bot: &str, tool: &str, args: &Value) -> StoreResult<(Value, bool)> {
     // Everything in the owner's chat with this bot, oldest first, redacted by the store on the way out.
     let all = store::read_messages(root, &store::app_conversation(bot), usize::MAX, None)?;
     match tool {
@@ -43,23 +52,22 @@ pub fn call(root: &Path, bot: &str, tool: &str, args: &Value) -> StoreResult<Val
     }
 }
 
-fn search(all: &[Message], args: &Value) -> StoreResult<Value> {
+fn search(all: &[Message], args: &Value) -> StoreResult<(Value, bool)> {
     let query = args.get("query").and_then(Value::as_str).map(str::trim).unwrap_or("");
     if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
         return Err(StoreError::new(BAD_ARGS, format!("Give the words to look for, {MAX_QUERY_CHARS} characters at most.")));
     }
     let needle = query.to_lowercase();
-    let hits: Vec<Value> = all
-        .iter()
-        .rev()
-        .filter(|m| m.text.to_lowercase().contains(&needle))
-        .take(MAX_HITS)
-        .map(|m| json!({ "id": m.id, "at": m.at, "speaker": speaker(m), "text": cut(&m.text, MAX_SNIPPET_CHARS) }))
+    let found: Vec<&Message> = all.iter().rev().filter(|m| m.text.to_lowercase().contains(&needle)).take(MAX_HITS).collect();
+    let outside = found.iter().any(|m| is_outside(m));
+    let hits: Vec<Value> = found
+        .into_iter()
+        .map(|m| json!({ "id": m.id, "at": m.at, "speaker": speaker(m), "ownerBack": owner_back(all, m), "text": cut(&m.text, MAX_SNIPPET_CHARS) }))
         .collect();
-    Ok(json!({ "hits": hits, "maxHits": MAX_HITS, "searched": all.len() }))
+    Ok((json!({ "hits": hits, "maxHits": MAX_HITS, "searched": all.len() }), outside))
 }
 
-fn read(all: &[Message], args: &Value) -> StoreResult<Value> {
+fn read(all: &[Message], args: &Value) -> StoreResult<(Value, bool)> {
     let id = args.get("id").and_then(Value::as_str).map(str::trim).unwrap_or("");
     let at = all
         .iter()
@@ -69,9 +77,19 @@ fn read(all: &[Message], args: &Value) -> StoreResult<Value> {
     let to = (at + READ_AROUND + 1).min(all.len());
     let messages: Vec<Value> = all[from..to]
         .iter()
-        .map(|m| json!({ "id": m.id, "at": m.at, "speaker": speaker(m), "text": cut(&m.text, MAX_READ_CHARS), "target": m.id == id }))
+        .map(|m| json!({ "id": m.id, "at": m.at, "speaker": speaker(m), "ownerBack": owner_back(all, m), "text": cut(&m.text, MAX_READ_CHARS), "target": m.id == id }))
         .collect();
-    Ok(json!({ "messages": messages }))
+    Ok((json!({ "messages": messages }), all[from..to].iter().any(is_outside)))
+}
+
+/// For the owner's own lines: how many of his messages came after this one. 0 is the message he is writing now (it is already
+/// saved), so his "second-to-last message" is 1. Null for every other line.
+pub(super) fn owner_back(all: &[Message], m: &Message) -> Option<usize> {
+    if m.from.kind != FromKind::You {
+        return None;
+    }
+    let at = all.iter().position(|x| x.id == m.id)?;
+    Some(all[at + 1..].iter().filter(|x| x.from.kind == FromKind::You && x.kind == store::MsgKind::Text).count())
 }
 
 /// Who wrote a line, in words the brain can label: the owner, the bot, another person (with the name), or a note.

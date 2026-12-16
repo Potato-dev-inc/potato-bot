@@ -30,6 +30,31 @@ describe('pairing', () => {
     expect(server.calls.indexOf(h)).toBeLessThan(server.calls.indexOf(server.callsTo('/api/pair')[0]));
     m.app.destroy();
   });
+  it('a link opened in a connected page keeps the new sign-in when a request of the old one is refused late', async () => {
+    const server = new FakeServer([LAN]);
+    const real = server.fetch;
+    let late: (() => void) | null = null;
+    let hold = false;
+    server.fetch = ((url: string, init: any) => {
+      if (!hold || !String(url).endsWith('/api/bots')) return real(url, init);
+      hold = false;
+      return new Promise((ok) => { late = () => ok(server.reply(401, { error: 'unauthorized', message: 'This phone was removed on your PC.' }) as any); });
+    }) as any;
+    const m = await mountList({ server });
+    hold = true;
+    server.rev++;
+    server.waiters.splice(0).forEach((w: () => void) => w()); // the page asks for the list again: that request hangs
+    await waitFor(() => !!late);
+    const asked = server.callsTo('/api/changes').length;
+    window.location.hash = pairHash();
+    await waitFor(() => server.callsTo('/api/pair').length === 1);
+    await waitFor(() => !!m.root.querySelector('.row') && server.callsTo('/api/changes').length > asked);
+    late!();
+    await sleep(50);
+    expect(m.storage.data.has(STORE_KEY)).toBe(true);
+    expect(m.root.querySelector('.row')).not.toBeNull();
+    expect(hasText(m.root, 'removed on your PC')).toBe(false);
+  });
   it('clears the fragment from the address bar', async () => {
     const spy = vi.spyOn(window.history, 'replaceState');
     const m = mount({ stored: null, hash: pairHash() });
@@ -47,7 +72,7 @@ describe('pairing', () => {
   });
   it('shows the scan hint when there is no token and no fragment', async () => {
     const m = mount({ stored: null });
-    await waitFor(() => hasText(m.root, "Open the pairing QR on your PC (Settings > Phone) and scan it with this phone's camera."));
+    await waitFor(() => hasText(m.root, "This phone is not paired yet. On your PC open Settings > Phone and press Show my QR, then scan it with this phone's camera."));
     expect(m.server.calls.length).toBe(0);
   });
   it('shows the server message for a wrong code', async () => {
@@ -67,15 +92,16 @@ describe('pairing', () => {
     const server = new FakeServer([LAN]);
     server.behaviors[LAN] = 'wrong';
     const m = mount({ server, stored: null, hash: pairHash() });
-    await waitFor(() => hasText(m.root, 'This pairing code was already used or has run out'));
-    expect(hasText(m.root, 'Make a new code')).toBe(true);
+    await waitFor(() => hasText(m.root, 'This code was already used'));
+    expect(hasText(m.root, 'Get a new code')).toBe(true);
     expect(hasText(m.root, 'Sorry')).toBe(false);
     expect(server.callsTo('/api/pair').length).toBe(0);
-    btn(m.root, 'Try again');
+    btn(m.root, 'Pair again').click(); // a used code is not retried: back to the pair screen
+    expect(hasText(m.root, 'This phone is not paired yet')).toBe(true);
   });
   it('rejects a code in a bad fragment shape', async () => {
     const m = mount({ stored: null, hash: '#/pair/' });
-    await waitFor(() => hasText(m.root, 'Open the pairing QR'));
+    await waitFor(() => hasText(m.root, 'This phone is not paired yet'));
   });
 });
 
@@ -154,15 +180,15 @@ describe('finding the PC (candidates)', () => {
     const server = new FakeServer([LAN]);
     server.behaviors[LAN] = 'wrong';
     const m = mount({ server, stored: pairedStore([LAN]) });
-    await waitFor(() => hasText(m.root, 'This phone cannot reach your PC.'));
+    await waitFor(() => hasText(m.root, 'Your PC may be asleep'));
     expect(hasText(m.root, 'pairing code')).toBe(false);
   });
   it('shows the plain screen when no candidate answers, and Try again recovers', async () => {
     const server = new FakeServer([LAN]);
     server.behaviors[LAN] = 'timeout';
     const m = mount({ server, stored: pairedStore([LAN]) });
-    await waitFor(() => hasText(m.root, 'This phone cannot reach your PC.'));
-    expect(hasText(m.root, 'turn on Reach from outside your Wi-Fi')).toBe(true);
+    await waitFor(() => hasText(m.root, 'Your PC may be asleep'));
+    expect(hasText(m.root, 'open Potato Bot there')).toBe(true);
     server.behaviors[LAN] = 'ok';
     btn(m.root, 'Try again').click();
     await waitFor(() => !!m.root.querySelector('.row'));
@@ -204,14 +230,77 @@ describe('signed out', () => {
     m.server.revoked = true;
     m.server.bump();
     await waitFor(() => hasText(m.root, 'This phone was removed on your PC.'));
-    expect(hasText(m.root, 'Open the pairing QR')).toBe(true);
+    expect(hasText(m.root, 'This phone is not paired yet')).toBe(true);
     expect(m.storage.data.has(STORE_KEY)).toBe(false);
   });
   it('401 on first load shows the pair screen', async () => {
     const server = new FakeServer([LAN]);
     server.revoked = true;
     const m = mount({ server });
-    await waitFor(() => hasText(m.root, 'Open the pairing QR'));
+    await waitFor(() => hasText(m.root, 'This phone is not paired yet'));
     expect(m.storage.data.has(STORE_KEY)).toBe(false);
+  });
+});
+
+const CODE_OK = 'swapcode0123456789abcdef';
+const discordHash = (code: string = CODE_OK) => '#/discord/' + code;
+
+describe('sign in with Discord', () => {
+  it('trades the one-time code for the session, stores it, clears the address and shows the list', async () => {
+    const spy = vi.spyOn(window.history, 'replaceState');
+    const server = new FakeServer([LAN]);
+    const m = mount({ server, stored: null, hash: discordHash() });
+    await waitFor(() => !!m.root.querySelector('.row'));
+    const saved = JSON.parse(m.storage.data.get(STORE_KEY)!);
+    expect(saved.token).toBe(TOKEN);
+    expect(spy).toHaveBeenCalled();
+    expect(server.callsTo('/api/discord/exchange').length).toBe(1);
+    expect(server.callsTo('/api/pair').length).toBe(0);
+    m.app.destroy();
+  });
+  it('a code works once: a second try shows an error and keeps the old session', async () => {
+    const server = new FakeServer([LAN]);
+    server.swapUsed = true;
+    const before = pairedStore([LAN]);
+    const m = mount({ server, stored: before, hash: discordHash() });
+    await waitFor(() => hasText(m.root, 'That sign-in link did not work'));
+    expect(m.storage.data.get(STORE_KEY)).toBe(before[STORE_KEY]);
+  });
+  it('a session pasted into the address (the old format) is not accepted and is never sent anywhere', async () => {
+    const m = mount({ stored: null, hash: '#/discord/' + Buffer.from(JSON.stringify({ t: 'attacker', d: 'x', c: ['https://evil.trycloudflare.com'] })).toString('base64url') });
+    await waitFor(() => hasText(m.root, 'That sign-in link did not work'));
+    expect(m.storage.data.has(STORE_KEY)).toBe(false);
+    expect(m.server.calls.length).toBe(0);
+  });
+  it.each([['not a code', '#/discord/@@@'], ['too short', '#/discord/abc'], ['empty', '#/discord/']])('shows an error and sends nothing for a bad address: %s', async (_n, hash) => {
+    const m = mount({ stored: null, hash });
+    await waitFor(() => hasText(m.root, 'That sign-in link did not work'));
+    expect(m.storage.data.has(STORE_KEY)).toBe(false);
+    expect(m.server.calls.length).toBe(0);
+  });
+  it('sends the browser to the Worker start page and remembers the address', async () => {
+    const m = mount({ stored: null });
+    await waitFor(() => hasText(m.root, 'Sign in with Discord'));
+    const input = m.root.querySelector('.worker-input') as HTMLInputElement;
+    input.value = 'https://potato-book.ann.workers.dev/';
+    btn(m.root, 'Sign in with Discord').click();
+    expect((m.location as any).href).toBe('https://potato-book.ann.workers.dev/_pm/discord/start');
+    expect(m.storage.data.get('pm_worker')).toBe('https://potato-book.ann.workers.dev');
+  });
+  it.each(['http://a.workers.dev', 'https://evil.com', 'https://a.workers.dev.evil.com', 'https://workers.dev', 'https://a.workers.dev:8443', ''])(
+    'refuses the Worker address %s', async (addr) => {
+      const m = mount({ stored: null });
+      await waitFor(() => !!m.root.querySelector('.worker-input'));
+      (m.root.querySelector('.worker-input') as HTMLInputElement).value = addr;
+      btn(m.root, 'Sign in with Discord').click();
+      expect(hasText(m.root, 'must start with https://')).toBe(true);
+      expect((m.location as any).href).toBeUndefined();
+      expect(m.storage.data.has('pm_worker')).toBe(false);
+    });
+  it('fills the saved Worker address back in', async () => {
+    const m = mount({ stored: { pm_worker: 'https://a.b.workers.dev' } });
+    // paired store absent -> no-QR screen
+    await waitFor(() => !!m.root.querySelector('.worker-input'));
+    expect((m.root.querySelector('.worker-input') as HTMLInputElement).value).toBe('https://a.b.workers.dev');
   });
 });

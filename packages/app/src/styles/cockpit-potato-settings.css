@@ -10,9 +10,6 @@
 }
 .cockpit .ck-potato-psec {
   min-width: 0;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--fill);
 }
 .cockpit .ck-potato-psec-head {
   display: flex;
@@ -24,12 +21,16 @@
 }
 .cockpit .ck-potato-psec-title {
   margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--label);
+  padding-left: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--label-3);
 }
 .cockpit .ck-potato-psec-card {
-  padding: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--sep);
+  border-radius: 14px;
+  background: var(--bg-raised);
 }
 .cockpit .ck-potato-psec-hint {
   margin: 0;
@@ -67,7 +68,7 @@
   min-width: 0;
 }
 .cockpit .ck-potato-radios:disabled {
-  opacity: 0.6;
+  opacity: 0.4;
 }
 .cockpit .ck-potato-radio {
   display: flex;
@@ -161,7 +162,7 @@
 .cockpit .ck-potato-note-row:first-child {
   border-top: 0;
 }
-.cockpit .ck-potato-note-open {
+.cockpit .ck-potato-memory-open {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -174,10 +175,10 @@
   text-align: left;
   cursor: pointer;
 }
-.cockpit .ck-potato-note-open:hover .ck-potato-note-title {
+.cockpit .ck-potato-memory-open:hover .ck-potato-memory-title {
   text-decoration: underline;
 }
-.cockpit .ck-potato-note-title {
+.cockpit .ck-potato-memory-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -213,4 +214,16 @@
 }
 .cockpit .ck-potato-note-ask .ck-sub {
   margin: 0;
+}
+
+/* A Settings button inside the bot panel (the model key's Replace / Remove) keeps its word on one line in the narrow panel. */
+.cockpit .st-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* A radio's label and its line sit on two rows (they ran together: "Ask firstAsks before"). */
+.cockpit .ck-potato-radio > span > .ck-potato-adv-switch-label,
+.cockpit .ck-potato-radio > span > .ck-potato-adv-line {
+  display: block;
 }

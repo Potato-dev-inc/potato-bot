@@ -2,6 +2,7 @@
 // `commands/potato_search.rs` in camelCase. Desktop only; the search is local and runs off the UI thread.
 // `fakeSearchTransport` is the in-memory twin for tests. Nothing here draws.
 import { invoke } from '@tauri-apps/api/core';
+import { localized, t } from './i18n';
 
 export interface SearchHit {
   /** A bot's own chat, or a group's thread. */
@@ -34,7 +35,7 @@ export const tauriSearchTransport: SearchTransport = {
   search: (query) => invoke<SearchResults>('potato_search_chats', { query }),
 };
 
-export const SEARCH_COPY = {
+export const SEARCH_COPY = localized({
   title: 'Search chats',
   placeholder: 'Words from any bot or group chat',
   hint: 'Type a word or two. Every word has to be in the message.',
@@ -43,10 +44,10 @@ export const SEARCH_COPY = {
   error: 'Could not search the chats.',
   back: 'Back to chat',
   group: 'Group',
-  more: (shown: number, total: number) => `Showing the newest ${shown} of ${total} matches. Add a word to narrow it.`,
-  open: (bot: string) => `Open the message in ${bot}`,
+  more: (shown: number, total: number) => t('Showing the newest {shown} of {total} matches. Add a word to narrow it.', { shown, total }),
+  open: (bot: string) => t('Open the message in {bot}', { bot }),
   tooOld: 'That message is further back than the group chat shows.',
-} as const;
+} as const);
 
 /** The most a thread is read back for a jump (the store keeps at most this many private messages). */
 export const JUMP_MAX = 5000;

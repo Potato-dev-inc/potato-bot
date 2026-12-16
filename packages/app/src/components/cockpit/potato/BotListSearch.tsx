@@ -1,4 +1,5 @@
-// The search box at the top of the bot list. It filters the bots by name and last message (lib/potato-list.ts). Escape
+// The search box at the top of the bot list: a round button until it is used (a label, so a click on it puts the
+// keyboard in the box). It filters the bots by name and last message (lib/potato-list.ts). Escape
 // clears it; the × button clears it too. The page's Ctrl/Cmd+K focuses it through the list's ref.
 import type { RefObject } from 'react';
 import { LIST_COPY } from '../../../lib/potato-list';
@@ -7,11 +8,14 @@ export interface BotListSearchProps {
   value: string;
   onChange: (value: string) => void;
   inputRef: RefObject<HTMLInputElement>;
+  /** Enter: open the first match. Down: move into the rows. */
+  onEnter?: () => void;
+  onDown?: () => void;
 }
 
-export function BotListSearch({ value, onChange, inputRef }: BotListSearchProps) {
+export function BotListSearch({ value, onChange, inputRef, onEnter, onDown }: BotListSearchProps) {
   return (
-    <div className="ck-potato-search">
+    <label className="ck-potato-search">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
         <circle cx="7" cy="7" r="4.5" />
         <path d="M10.5 10.5L14 14" />
@@ -31,6 +35,12 @@ export function BotListSearch({ value, onChange, inputRef }: BotListSearchProps)
             e.preventDefault();
             e.stopPropagation();
             onChange('');
+          } else if (e.key === 'Enter' && value.trim() && onEnter) {
+            e.preventDefault();
+            onEnter();
+          } else if (e.key === 'ArrowDown' && onDown) {
+            e.preventDefault();
+            onDown();
           }
         }}
       />
@@ -48,6 +58,6 @@ export function BotListSearch({ value, onChange, inputRef }: BotListSearchProps)
           ×
         </button>
       )}
-    </div>
+    </label>
   );
 }

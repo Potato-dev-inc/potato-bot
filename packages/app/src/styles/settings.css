@@ -2,19 +2,20 @@
    Everything is scoped under .settings. Grayscale only: no hue, no badges, no gradients. */
 
 .settings {
-  --window: #1b1a19;
-  --bg-side: #211f1e;
-  --list: #292725;
-  --fill: rgba(255, 248, 240, 0.055);
-  --fill-hover: rgba(255, 248, 240, 0.09);
-  --fill-active: rgba(255, 248, 240, 0.14);
-  --sep: rgba(255, 248, 240, 0.1);
-  --label: #f4f2ef;
-  --label-2: rgba(244, 242, 239, 0.68);
-  --label-3: rgba(244, 242, 239, 0.58);
-  --label-4: rgba(244, 242, 239, 0.26);
-  --primary-bg: #f4f2ef;
-  --primary-fg: #1b1a19;
+  --window: #141414;
+  --bg-side: #0a0a0a;
+  --list: #1c1c1c;
+  --fill: rgba(255, 255, 255, 0.055);
+  --fill-hover: rgba(255, 255, 255, 0.09);
+  --fill-active: rgba(255, 255, 255, 0.14);
+  --switch-off: rgba(255, 255, 255, 0.36);
+  --sep: rgba(255, 255, 255, 0.1);
+  --label: #ffffff;
+  --label-2: rgba(255, 255, 255, 0.68);
+  --label-3: rgba(255, 255, 255, 0.58);
+  --label-4: rgba(255, 255, 255, 0.26);
+  --primary-bg: #ffffff;
+  --primary-fg: #141414;
   --focus: 0 0 0 3px rgba(242, 154, 60, 0.4);
   --accent: #f29a3c;
   --accent-hover: #f7ad5c;
@@ -22,24 +23,24 @@
   --accent-soft: rgba(242, 154, 60, 0.14);
   --accent-line: #f29a3c;
   --accent-fg: #1b1409;
-  --raise-hi: inset 0 1px 0 rgba(255, 248, 240, 0.06);
-  --float-bg: rgba(52, 50, 47, 0.88);
+  --raise-hi: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --float-bg: rgba(34, 34, 34, 0.9);
   --float-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.45);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
   --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI Variable Text', system-ui, sans-serif;
   --font-mono: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', ui-monospace, monospace;
   /* The older Tailwind blocks inside rows (agent definitions, toolbelt, pairing) read these. */
-  --pm-bg: 27 26 25;
-  --pm-panel: 33 31 30;
-  --pm-raised: 41 39 37;
-  --pm-border: 62 59 56;
+  --pm-bg: 20 20 20;
+  --pm-panel: 28 28 28;
+  --pm-raised: 36 36 36;
+  --pm-border: 56 56 56;
   --pm-accent: 242 154 60;
-  --pm-text: 244 242 239;
-  --pm-muted: 154 150 145;
+  --pm-text: 255 255 255;
+  --pm-muted: 150 150 150;
   --pm-ok: 214 214 214;
   --pm-warn: 180 180 180;
-  --pm-err: 244 242 239;
+  --pm-err: 255 255 255;
 }
 
 [data-theme='light'] .settings {
@@ -49,6 +50,7 @@
   --fill: rgba(0, 0, 0, 0.04);
   --fill-hover: rgba(0, 0, 0, 0.06);
   --fill-active: rgba(0, 0, 0, 0.09);
+  --switch-off: rgba(0, 0, 0, 0.45);
   --sep: rgba(0, 0, 0, 0.09);
   --label: #1d1d1f;
   --label-2: rgba(29, 29, 31, 0.74);
@@ -126,16 +128,23 @@
   padding: 14px 12px 8px;
 }
 .settings .st-back {
-  display: inline-grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   flex: none;
-  width: 28px;
+  min-width: 28px;
+  padding: 0 6px 0 2px;
   height: 28px;
   border-radius: 6px;
   background: none;
   border: 0;
   color: var(--label-2);
   transition: background-color 160ms var(--ease), color 160ms var(--ease);
+}
+.settings .st-back-word {
+  font-size: 13px;
+  font-weight: 500;
 }
 .settings .st-back:hover {
   background: var(--fill-hover);
@@ -167,7 +176,8 @@
   color: var(--label-3);
 }
 .settings .st-search:focus-within {
-  box-shadow: var(--focus);
+  background: var(--fill-hover);
+  box-shadow: 0 0 0 1.5px var(--accent-line), var(--focus);
 }
 .settings .st-nav {
   flex: 1;
@@ -208,6 +218,20 @@
 .settings .st-side-foot .st-nav-row {
   color: var(--label-3);
   font-weight: 400;
+}
+/* The language picker shares the sidebar's width instead of spilling out of it. */
+.settings .st-lang {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  height: auto;
+  padding: 6px 10px;
+  min-width: 0;
+}
+.settings .st-lang .st-popup {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
 }
 
 /* ---------- main ---------- */
@@ -441,7 +465,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
-  background: var(--fill-active);
+  background: var(--switch-off);
   transition: background-color 160ms var(--ease);
 }
 .settings .st-switch i {
@@ -1120,6 +1144,7 @@
 /* Potato Bot: the key row's Check key button and its answer sit side by side. */
 .settings .st-key-check {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 8px;
@@ -1206,4 +1231,147 @@
   display: grid;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* Phone > Advanced: the disclosure lines up with the rows above instead of touching the card edge. */
+.settings details > summary {
+  padding: 10px 14px;
+  cursor: pointer;
+  color: var(--label-2);
+}
+
+/* ---------- a short numbered guide (Settings > Phone > Sign in with Discord) ---------- */
+.settings .st-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.settings .st-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.settings .st-step-n {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: var(--fill-active);
+  color: var(--label);
+  font-size: 11px;
+  font-weight: 600;
+}
+.settings .st-step[data-state='done'] .st-step-n {
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+}
+.settings .st-step[data-state='later'] {
+  opacity: 0.7;
+}
+.settings .st-step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.settings .st-step-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.settings .st-step-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--label-3);
+}
+.settings .st-step[data-state='next'] .st-step-state {
+  color: var(--label);
+}
+.settings .st-step-body > .st-btn {
+  align-self: flex-start;
+}
+
+/* ---------- theme picker ---------- */
+.settings .st-themes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.settings .st-theme {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 96px;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.settings .st-theme-card {
+  position: relative;
+  display: block;
+  width: 96px;
+  height: 56px;
+  padding: 10px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--sep);
+  box-shadow: 0 0 0 0 transparent;
+}
+.settings .st-theme-bar {
+  display: block;
+  width: 70%;
+  height: 4px;
+  margin-bottom: 5px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.85;
+}
+.settings .st-theme-bar.is-short {
+  width: 42%;
+  opacity: 0.5;
+}
+.settings .st-theme-dots {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  gap: 3px;
+}
+.settings .st-theme-dots > span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.settings .st-theme-check {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  border-radius: 50%;
+  padding: 1px;
+}
+.settings .st-theme[aria-checked='true'] .st-theme-card {
+  box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--label);
+}
+.settings .st-theme:hover .st-theme-card {
+  border-color: var(--label-3);
+}
+.settings .st-theme-name {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--label-2);
+  text-align: center;
+}
+.settings .st-theme[aria-checked='true'] .st-theme-name {
+  color: var(--label);
+  font-weight: 600;
 }

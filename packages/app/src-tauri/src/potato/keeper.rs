@@ -62,6 +62,8 @@ pub struct Keeper {
     last_active_ms: i64,
     /// A process is believed to exist (spawned and not yet seen to leave).
     alive: bool,
+    /// The last stop was the idle stop (cleared by the next start).
+    idle_stop: bool,
 }
 
 impl Default for Keeper {
@@ -72,11 +74,15 @@ impl Default for Keeper {
 
 impl Keeper {
     pub fn new() -> Self {
-        Self { want: false, phase: Phase::Off, crashes_ms: Vec::new(), last_active_ms: 0, alive: false }
+        Self { want: false, phase: Phase::Off, crashes_ms: Vec::new(), last_active_ms: 0, alive: false, idle_stop: false }
     }
 
     pub fn phase(&self) -> &Phase {
         &self.phase
+    }
+
+    pub fn stopped_idle(&self) -> bool {
+        self.idle_stop
     }
 
     pub fn is_alive(&self) -> bool {
@@ -124,6 +130,7 @@ impl Keeper {
     pub fn spawned(&mut self, now_ms: i64) {
         self.phase = Phase::Starting { since_ms: now_ms };
         self.alive = true;
+        self.idle_stop = false;
         self.last_active_ms = now_ms;
     }
 
@@ -177,6 +184,7 @@ impl Keeper {
             Phase::Ready => {
                 if now_ms - self.last_active_ms >= IDLE_LIMIT_MS {
                     self.want = false;
+                    self.idle_stop = true;
                     out.push(Action::Shutdown);
                 }
             }

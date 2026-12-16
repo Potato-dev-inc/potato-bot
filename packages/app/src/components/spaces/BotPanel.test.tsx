@@ -55,6 +55,12 @@ afterEach(() => {
 });
 
 describe('BotPanel lines', () => {
+  it('explains Silence and Hide in one plain line each', async () => {
+    await render(botList({ bots: [botRow()] }));
+    expect(text()).toContain('A silenced bot stays here but answers no one until you turn this off.');
+    expect(text()).toContain('Hiding only changes what you see on this computer. Everyone else still sees this bot.');
+  });
+
   it('shows the title and every bot with its owner', async () => {
     await render(botList());
     expect(text()).toContain('Bots in Book club');

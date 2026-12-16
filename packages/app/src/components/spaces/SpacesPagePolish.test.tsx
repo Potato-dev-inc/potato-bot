@@ -120,10 +120,10 @@ describe('empty state', () => {
   it('says what a space is and makes New space the first action', async () => {
     state.view = { spaces: [], requests: [], joining: [], invites: [], online: true, relayed: false, showOnline: true };
     await act(async () => root.render(<SpacesPage />));
-    expect(text()).toContain('Chat with friends in small groups, computer to computer. No server keeps your messages.');
-    expect(text()).toContain("Messages live on members' computers. If everyone is offline, new messages wait.");
-    expect(button('New space')?.classList.contains('ck-btn--primary')).toBe(true);
-    expect(button('Join a space')?.classList.contains('ck-btn--secondary')).toBe(true);
+    expect(text()).toContain('A space is a shared room for you, your friends and your bots.');
+    expect(text()).toContain('They stay on your computers, and if everyone is offline, new messages wait.');
+    expect(button('Make your first space')?.classList.contains('ck-btn--primary')).toBe(true);
+    expect(button('I have an invite')?.classList.contains('ck-btn--secondary')).toBe(true);
     expect(document.querySelector('.ck-spaces-empty-card')).not.toBeNull();
   });
   it('still shows the card, with the reason quietly beneath, when the view could not be loaded (service not up yet)', async () => {
@@ -131,8 +131,8 @@ describe('empty state', () => {
     state.error = "Spaces can't go online right now. Check your internet connection.";
     await act(async () => root.render(<SpacesPage />));
     expect(document.querySelector('.ck-spaces-empty-card')).not.toBeNull();
-    expect(button('New space')).toBeDefined();
-    expect(button('Join a space')).toBeDefined();
+    expect(button('Make your first space')).toBeDefined();
+    expect(button('I have an invite')).toBeDefined();
     expect(text()).not.toContain('Pick a space on the left.');
     expect(document.querySelector('.ck-spaces-empty-card .ck-spaces-hint')?.textContent).toBe(state.error);
   });
@@ -140,7 +140,7 @@ describe('empty state', () => {
     state.view = { spaces: [], requests: [], joining: [], invites: [], online: false, relayed: false, showOnline: true };
     await act(async () => root.render(<SpacesPage />));
     expect(document.querySelector('.ck-spaces-empty-card .ck-spaces-offline')).not.toBeNull();
-    expect(button('New space')).toBeDefined();
+    expect(button('Make your first space')).toBeDefined();
   });
 });
 
@@ -235,7 +235,7 @@ describe('composer', () => {
     expect(attach.classList.contains('ck-potato-round')).toBe(true);
     expect(attach.textContent).toBe('');
     expect(attach.querySelector('svg')).not.toBeNull();
-    expect(attach.title).toBe('Attach file');
+    expect(attach.title).toBe('Attach file. Spaces keep files for 90 days.');
   });
 
   it('says Sending… while a line goes out', async () => {
@@ -351,5 +351,26 @@ describe('CSS guards (rules written down; the pixels are not proven here)', () =
     expect(css).toMatch(/min-width: 1001px\) \{ \.cockpit \.ck-spaces-botsline\.is-listed \{ display: none/);
     expect(css).toMatch(/is-grouped:focus-within \.ck-spaces-msg-time/);
     expect(css).toMatch(/ck-spaces-member:focus-within \.ck-spaces-member-actions/);
+  });
+});
+
+describe('easy start', () => {
+  it('a space with only me in it says so and has an Invite a friend button that makes an invite', async () => {
+    await setUp();
+    state.invite.mockImplementation(async () => ({ id: 'i9', space: 's1', link: 'pms1:x', words: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], qr: '', expiresAtMs: Date.now() + 3_600_000, state: 'open' as const }));
+    expect(text()).toContain("It's just you here so far.");
+    await click(button('Invite a friend'));
+    expect(state.invite).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Invite link');
+  });
+  it('the prompt goes away once someone else is in, and the header shows who is here', async () => {
+    await setUp({ members: [detail().members[0], sam] });
+    expect(button('Invite a friend')).toBeUndefined();
+    expect(document.querySelectorAll('.ck-spaces-face')).toHaveLength(2);
+    expect(document.querySelector('.ck-spaces-faces-count')?.textContent).toBe('2 people');
+  });
+  it('a member (not the owner) is not told to invite', async () => {
+    await setUp({ isOwner: false });
+    expect(button('Invite a friend')).toBeUndefined();
   });
 });

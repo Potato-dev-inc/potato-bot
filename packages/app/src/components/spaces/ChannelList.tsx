@@ -1,4 +1,5 @@
 import type { SpaceChannel } from '../../lib/spaces';
+import { t } from '../../lib/i18n';
 
 export interface ChannelListProps {
   channels: SpaceChannel[];
@@ -13,8 +14,8 @@ export function ChannelList({ channels, selected, isOwner, onSelect, onNew }: Ch
   const active = channels.filter((c) => !c.archived);
   const full = active.length >= 20;
   return (
-    <nav className="ck-spaces-channels" aria-label="Channels">
-      <h2 className="ck-spaces-group-title">Channels</h2>
+    <nav className="ck-spaces-channels" aria-label={t('Channels')}>
+      <h2 className="ck-spaces-group-title">{t('Channels')}</h2>
       <ul>
         {active.map((c) => (
           <li key={c.id}>
@@ -26,7 +27,7 @@ export function ChannelList({ channels, selected, isOwner, onSelect, onNew }: Ch
             >
               <span># {c.name}</span>
               {c.unread > 0 && (
-                <span className="ck-spaces-badge" aria-label={`${c.unread} unread`}>
+                <span className="ck-spaces-badge" aria-label={t('{n} unread', { n: c.unread })}>
                   {c.unread}
                 </span>
               )}
@@ -39,10 +40,10 @@ export function ChannelList({ channels, selected, isOwner, onSelect, onNew }: Ch
           type="button"
           className="ck-spaces-quiet"
           disabled={full}
-          title={full ? 'This space has 20 channels. Archive one first.' : undefined}
+          title={full ? t('This space has 20 channels. Archive one first.') : undefined}
           onClick={onNew}
         >
-          New channel
+          {t('New channel')}
         </button>
       )}
     </nav>

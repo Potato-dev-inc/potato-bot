@@ -60,6 +60,8 @@ pub struct LiveEnv {
     lan: Mutex<Option<(Instant, Vec<Ipv4Addr>)>>,
     service: Box<dyn Fn() -> Option<Arc<crate::potato::service::Service>> + Send + Sync>,
     spaces_labs: Arc<dyn Fn() -> bool + Send + Sync>,
+    theme: Arc<dyn Fn() -> String + Send + Sync>,
+    discord: Arc<super::discord::DiscordGate>,
 }
 
 impl LiveEnv {
@@ -111,6 +113,9 @@ impl Env for LiveEnv {
     fn pc_name(&self) -> String {
         machine_name()
     }
+    fn theme(&self) -> String {
+        (self.theme)()
+    }
     fn candidates(&self) -> Vec<String> {
         let mut all = self.lan_origins();
         all.extend(self.custom_origin());
@@ -142,6 +147,9 @@ impl Env for LiveEnv {
     fn push(&self) -> Option<Arc<crate::push::hub::PushHub>> {
         self.push.lock().clone()
     }
+    fn discord(&self) -> Option<Arc<super::discord::DiscordGate>> {
+        Some(self.discord.clone())
+    }
 }
 
 // ---- what Settings shows -----------------------------------------------------------------------------------------
@@ -172,6 +180,8 @@ pub struct PhoneStatus {
     pub tunnel: TunnelStatus,
     pub firewall: firewall::Status,
     pub devices: Vec<DeviceOut>,
+    /// What the Android app shows before the first sign-in typed on a phone: the same code means it talks to this PC.
+    pub sign_in_code: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -217,6 +227,8 @@ pub struct Wiring {
     pub service: Box<dyn Fn() -> Option<Arc<crate::potato::service::Service>> + Send + Sync>,
     /// Whether the Labs switch `spaces_enabled` is on.
     pub spaces: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The app's saved theme id.
+    pub theme: Arc<dyn Fn() -> String + Send + Sync>,
     pub config: Config,
 }
 
@@ -234,8 +246,10 @@ impl Phone {
             lan: Mutex::new(None),
             service: w.service,
             spaces_labs: w.spaces,
+            theme: w.theme,
+            discord: Arc::new(super::discord::DiscordGate::new(super::discord_setup::ticket_key, Some(w.data.join("phone").join("discord-nonces.json")))),
         });
-        let ctx = Arc::new(Ctx { pairing: w.pairing.clone(), env: env.clone(), limiter: Limiter::default(), changes: w.changes, assets: w.assets });
+        let ctx = Arc::new(Ctx { pairing: w.pairing.clone(), env: env.clone(), limiter: Limiter::default(), changes: w.changes, assets: w.assets, sign_in: Default::default() });
         let phone = Arc::new(Phone {
             data: w.data,
             config,
@@ -249,7 +263,14 @@ impl Phone {
             started: AtomicU64::new(0),
         });
         let notify = phone.notify.clone();
-        phone.tunnel.on_url(move |_| notify());
+        let data = phone.data.clone();
+        phone.tunnel.on_url(move |url| {
+            // Sign in with Discord: the Worker learns every new address (does nothing when it is not set up).
+            if let Some(url) = url {
+                super::discord_setup::register_in_background(data.clone(), url);
+            }
+            notify();
+        });
         phone
     }
 
@@ -302,6 +323,25 @@ impl Phone {
                 self.inner.lock().port_error = Some(e);
             }
         }
+    }
+
+    /// Turns the phone server on (the saved setting and the listener), the same bind as at app start. A taken port
+    /// leaves it off with `port_error` set and the setting unchanged.
+    pub fn enable(&self) -> Result<(), String> {
+        if self.inner.lock().server.is_none() {
+            self.bind_server();
+            if let Some(e) = self.inner.lock().port_error.clone() {
+                (self.notify)();
+                return Err(e);
+            }
+        }
+        let mut cfg = self.config.write();
+        cfg.enabled = true;
+        let saved = config::save(&self.data, &cfg);
+        drop(cfg);
+        self.inner.lock().firewall = None;
+        (self.notify)();
+        saved
     }
 
     #[cfg(test)]
@@ -439,6 +479,7 @@ impl Phone {
             tunnel: self.tunnel.status(),
             firewall: self.firewall_status(port),
             devices: self.devices(),
+            sign_in_code: self.ctx.sign_in.code().ok(),
         }
     }
 
@@ -465,6 +506,12 @@ impl Phone {
             sep = '&';
             url.push_str("a=");
             url.push_str(&urlencode(c));
+        }
+        // The Android app reads this itself (the page does not) and then trusts only this PC's key for sign-ins.
+        if let Ok(k) = self.ctx.sign_in.fingerprint() {
+            url.push(sep);
+            url.push_str("k=");
+            url.push_str(&k);
         }
         crate::audit::record(crate::audit::Kind::Pairing, crate::audit::Who::Desktop, "You made a pairing code for a phone", serde_json::json!({ "via": via }));
         Ok(PairingOut { code: code.code, expires_at_secs: code.expires_at, qr_url: url, candidates, via: via.to_string() })
@@ -499,6 +546,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
     let groups_app = app.clone();
     let notify_app = app.clone();
     let spaces_app = app.clone();
+    let theme_app = app.clone();
     let phone = Phone::new(Wiring {
         config: config::load(&data),
         data,
@@ -514,6 +562,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
         bind: IpAddr::from([0, 0, 0, 0]),
         service: Box::new(crate::potato::live::service),
         spaces: Arc::new(move || crate::spaces::labs_on(&crate::settings_store::read_public_settings(&spaces_app))),
+        theme: Arc::new(move || crate::settings_store::read_public_settings(&theme_app).get("theme").and_then(|v| v.as_str()).unwrap_or("dark").to_string()),
     });
     if let Some(hub) = crate::push::hub() {
         phone.set_push(hub);
@@ -582,6 +631,7 @@ mod tests {
             bind: IpAddr::from([127, 0, 0, 1]),
             service: Box::new(|| None),
             spaces: Arc::new(|| false),
+            theme: Arc::new(|| "dark".into()),
             config: Config { enabled: true, port: 0, custom_address: None },
         });
         (phone, pings, data)
@@ -610,6 +660,9 @@ mod tests {
         assert!(out.qr_url.starts_with(&format!("https://bot.example.com/#/pair/{}?a=", out.code)), "{}", out.qr_url);
         assert!(out.candidates.contains(&"https://bot.example.com".to_string()));
         assert!(out.qr_url.contains("a=https%3A%2F%2Fbot.example.com"));
+        let key = p.ctx.sign_in.fingerprint().unwrap();
+        assert!(out.qr_url.ends_with(&format!("&k={key}")) && key.len() == 43, "the Android app learns this PC's sign-in key from the QR");
+        assert_eq!(serde_json::to_value(p.status()).unwrap()["signInCode"], p.ctx.sign_in.code().unwrap());
         assert!(out.candidates.iter().all(|c| !c.contains(&out.code)), "no address carries the code");
         // The custom address comes before the tunnel in the list.
         let custom_at = out.candidates.iter().position(|c| c == "https://bot.example.com").unwrap();
@@ -678,6 +731,36 @@ mod tests {
         assert!(p.devices().is_empty());
         assert!(p.ctx.changes.rev() > before);
         assert!(!p.revoke(&grant.device_id).unwrap());
+    }
+
+    #[test]
+    fn enable_starts_a_server_that_was_off_and_saves_the_setting() {
+        let (p, pings, data) = phone("enable");
+        *p.config.write() = Config { enabled: false, port: free_port(), custom_address: None };
+        config::save(&data, &p.config.read()).unwrap(); // the file says off, so the load below proves enable saved
+        assert!(p.bound_port().is_none());
+        p.enable().unwrap();
+        assert!(health(p.bound_port().unwrap()));
+        assert!(p.status().enabled);
+        assert!(config::load(&data).enabled);
+        assert!(pings.load(Ordering::SeqCst) > 0);
+        p.enable().unwrap(); // again: no second listener, no error
+        p.stop();
+    }
+
+    #[test]
+    fn enable_on_a_taken_port_is_an_error_and_saves_nothing() {
+        let (p, _, data) = phone("enable-taken");
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        *p.config.write() = Config { enabled: false, port, custom_address: None };
+        config::save(&data, &p.config.read()).unwrap();
+        let err = p.enable().unwrap_err();
+        assert!(err.starts_with("PHONE_PORT_IN_USE:"), "{err}");
+        assert!(p.bound_port().is_none());
+        assert!(!p.status().enabled);
+        assert!(!config::load(&data).enabled);
+        drop(taken);
     }
 
     #[test]

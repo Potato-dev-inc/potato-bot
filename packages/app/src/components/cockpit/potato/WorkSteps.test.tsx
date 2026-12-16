@@ -66,17 +66,24 @@ describe('WorkSteps', () => {
   });
 
   it('folds by itself when the run settles', () => {
-    show(run([step('a', 'browser_act', 'running', 0)]));
+    show(run([step('z', 'browser_act', 'done', 0, 1000), step('a', 'browser_act', 'running', 1000)]));
     expect(host.querySelector('.ck-work-list')).not.toBeNull();
-    show(run([step('a', 'browser_act', 'done', 0, 2000)], { endedMs: 2000 }));
+    show(run([step('z', 'browser_act', 'done', 0, 1000), step('a', 'browser_act', 'done', 1000, 2000)], { endedMs: 2000 }));
     expect(host.querySelector('.ck-work-list')).toBeNull();
-    expect(text('.ck-work-title')).toBe('Worked for 2s · 1 step');
+    expect(text('.ck-work-title')).toBe('Worked for 2s · 2 steps');
   });
 
   it('writes a retry as its own step', () => {
     show(run([step('a', 'browser_act', 'done', 0, 1000), step('retry-1', 'retry', 'retry', 1000)]));
     expect(text('.ck-work-title')).toBe('Model stopped answering, retrying');
     expect(workLabel({ tool: 'retry', status: 'retry' })).toBe('Model stopped answering, retrying');
+  });
+
+  it('a lone step that says what the title says is shown once (no list under the title)', () => {
+    show(run([step('retry-1', 'retry', 'retry', 0)]));
+    expect(text('.ck-work-title')).toBe('Model stopped answering, retrying');
+    expect(host.querySelector('.ck-work-list')).toBeNull();
+    expect(host.querySelector('.ck-work-head')?.getAttribute('aria-expanded')).toBeNull();
   });
 
   it('puts the X on the step the job stopped at and keeps the list open', () => {

@@ -6,11 +6,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { AvatarId } from '../../../lib/companion';
 import { plainError } from '../../../lib/potato';
+import { t } from '../../../lib/i18n';
 import { COMPUTER_COPY } from '../../../lib/potato-computer';
 import type { SandboxState } from '../../../lib/potato-sandbox';
 import { headerWords, type ScreenState, type ScreenTransport } from '../../../lib/potatoScreen';
 import { ComputerOverlay } from './ComputerOverlay';
 import { ComputerPreview } from './ComputerPreview';
+import { useDuet } from './HelperAvatar';
 import { StatusPill } from './ui/StatusPill';
 import '../../../styles/cockpit-potato-panel.css';
 
@@ -35,6 +37,7 @@ export interface ComputerPanelProps {
 }
 
 export function ComputerPanel({ bot, avatar, transport, onNotify, whenOff = null, sandboxState = null, onWake, waking, notSetUp, after }: ComputerPanelProps) {
+  const duet = useDuet();
   const [screen, setScreen] = useState<ScreenState | null>(null);
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -87,7 +90,7 @@ export function ComputerPanel({ bot, avatar, transport, onNotify, whenOff = null
         setScreen(await run());
         return true;
       } catch (error) {
-        onNotify?.(plainError(error, 'That did not work. Try again.'));
+        onNotify?.(plainError(error, t('That did not work. Try again.')));
         reload();
         return false;
       } finally {
@@ -109,6 +112,7 @@ export function ComputerPanel({ bot, avatar, transport, onNotify, whenOff = null
     return call(() => transport.handBack());
   };
 
+
   if (!enabled || !screen) return <>{whenOff}</>;
 
   const asking = phase === 'needs_you';
@@ -118,12 +122,11 @@ export function ComputerPanel({ bot, avatar, transport, onNotify, whenOff = null
   return (
     <div className="ck-potato-computer-wrap">
       {notSetUp ?? (
-        <section className="ck-potato-computer" aria-label="Computer">
+        <section className="ck-potato-computer" aria-label={t('Computer')}>
           <ComputerPreview
             bot={bot}
             transport={transport}
             sandboxState={sandboxState}
-            inFullWindow={full}
             onOpen={() => setFull(true)}
             onWake={onWake}
             waking={waking}
@@ -146,6 +149,12 @@ export function ComputerPanel({ bot, avatar, transport, onNotify, whenOff = null
                   </button>
                 </>
               ) : (
+                <>
+                {duet && (
+                  <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => setFull(true)}>
+                    {COMPUTER_COPY.open}
+                  </button>
+                )}
                 <button
                   ref={takeRef}
                   type="button"
@@ -156,6 +165,7 @@ export function ComputerPanel({ bot, avatar, transport, onNotify, whenOff = null
                 >
                   {COMPUTER_COPY.takeControl}
                 </button>
+                </>
               )}
             </div>
           </div>

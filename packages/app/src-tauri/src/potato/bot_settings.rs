@@ -107,6 +107,8 @@ pub struct BotSettings {
     pub custom: Option<CustomProvider>,
     /// The model this bot uses on the Go plan. `None`: the default in Settings.
     pub go_model: Option<String>,
+    /// The Anthropic tier (`sonnet`, `haiku`, `opus`) this bot uses on either Anthropic brain. `None`: the default in Settings.
+    pub anthropic_model: Option<String>,
     pub tools: ToolSwitches,
     /// How much the bot asks before it acts in its computer. Set only by the owner, through the app command
     /// `potato_bot_level_set`; no tool the model can call reads or writes it. Missing: ask when risky.
@@ -127,6 +129,33 @@ pub struct BotSettings {
     pub custom_agents: Vec<super::custom_agents::CustomAgent>,
     /// The approved agent this bot talks through when its brain is "Through my agents". `None`: the companion's own chat.
     pub brain_agent: Option<String>,
+    /// The agent (from the list in `acp/brains.rs`) this bot's brain is, when the brain is the agent brain. Set only by the owner's command.
+    pub acp_brain: Option<String>,
+    /// The model this bot's chat (ACP) sessions start on, with the agent it belongs to. `None`: the agent's own choice.
+    /// Set by the owner (PC chip or phone chip); the later agent brains read it with `saved_acp_model`.
+    pub acp_model: Option<AcpModel>,
+}
+
+/// A bot's saved model for a chat agent: the agent's id and the model value as that agent lists it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AcpModel {
+    pub agent: String,
+    pub model: String,
+}
+
+impl AcpModel {
+    /// A checked pair: both plain, no spaces or control characters.
+    pub fn clean(agent: &str, model: &str) -> Option<AcpModel> {
+        let agent = agent.trim().to_ascii_lowercase();
+        let ok = !agent.is_empty() && agent.len() <= 60 && agent.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+        Some(AcpModel { agent: ok.then_some(agent)?, model: super::store::clean_model_id(Some(model))? })
+    }
+}
+
+/// The model saved for `bot`, when there is one. The one place the later brain work reads it.
+pub fn saved_acp_model(root: &Path, bot: &str) -> Option<AcpModel> {
+    load(root, bot).ok()?.acp_model.filter(|m| !m.agent.is_empty() && !m.model.is_empty())
 }
 
 /// The most sites one list holds.
@@ -245,15 +274,32 @@ pub fn always_allows(root: &Path, bot: &str, classes: &[&str]) -> bool {
     classes.iter().all(|class| super::risk::always_allowable(class) && settings.always_allow.iter().any(|r| r.class == *class))
 }
 
+/// One agent the Advanced tab lists as a brain.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAgentView {
+    pub id: String,
+    pub label: String,
+    pub setup_done: bool,
+}
+
 /// What the Advanced tab reads in one call. Versions come newest first.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BotOptions {
     pub brain: Option<BrainKind>,
+    /// The agent behind the agent brain (`null` when the brain is another one).
+    pub acp_brain: Option<String>,
     /// The bot's own provider. `None`: the default in Settings.
     pub custom: Option<CustomProvider>,
     /// The bot's own Go plan model. `None`: the default in Settings.
     pub go_model: Option<String>,
+    /// The bot's own Anthropic tier. `None`: the default in Settings.
+    pub anthropic_model: Option<String>,
+    /// The model this bot's chat (ACP) sessions start on. `None`: the agent's own.
+    pub acp_model: Option<AcpModel>,
+    /// The agents that can be this bot's brain, and whether each is set up in the computer (filled by the service).
+    pub acp_agents: Vec<AcpAgentView>,
     pub tools: ToolSwitches,
     pub level: Level,
     /// The sandbox Labs switch is on: the computer switch is shown only then.
@@ -264,17 +310,6 @@ pub struct BotOptions {
     pub always_allow: Vec<AlwaysRuleView>,
     /// The owner's limit on the sites the bot's web tools open.
     pub site_limit: SiteLimit,
-}
-
-/// A brain's name in a note, as the person reads it. Generic code names no agent or provider (see `guard_tests`), so the
-/// Go plan and the person's agents are named by what they are for; the Settings list has the full labels.
-pub fn brain_name(kind: BrainKind) -> &'static str {
-    match kind {
-        BrainKind::Deepseek => "DeepSeek",
-        BrainKind::Go => "your Go plan",
-        BrainKind::Agents => "your agents",
-        BrainKind::Custom => "your provider",
-    }
 }
 
 pub fn settings_dir(root: &Path) -> PathBuf {
@@ -382,8 +417,12 @@ fn push_version(settings: &mut BotSettings, text: String, now: i64) {
 pub fn options_of(settings: &BotSettings, sandbox_on: bool) -> BotOptions {
     BotOptions {
         brain: settings.brain,
+        acp_brain: settings.acp_brain.clone(),
         custom: settings.custom.clone(),
         go_model: settings.go_model.clone(),
+        anthropic_model: settings.anthropic_model.clone(),
+        acp_model: settings.acp_model.clone(),
+        acp_agents: Vec::new(),
         tools: settings.tools,
         level: settings.level,
         sandbox_on,

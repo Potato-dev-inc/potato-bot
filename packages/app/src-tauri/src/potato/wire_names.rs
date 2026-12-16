@@ -15,6 +15,11 @@ pub const DEEPSEEK: &str = "deepseek";
 pub const GO: &str = "opencode";
 /// A Custom brain: any OpenAI-compatible endpoint (base URL and model come in their own variables).
 pub const CUSTOM: &str = "custom";
+/// The brain package's Anthropic provider ids (API key, and the person's own plan) and the variables it reads.
+pub const ANTHROPIC: &str = "anthropic";
+pub const ANTHROPIC_PLAN: &str = "anthropic-plan";
+pub const ANTHROPIC_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+pub const PLAN_BIN_ENV: &str = "POTATO_PLAN_BIN";
 /// The inbox query parameter and the key of the answer: where the brain is in the inbox.
 pub const POLL_POSITION: &str = "cursor";
 /// The key of the mouse pointer in the sandbox screen service's reply.

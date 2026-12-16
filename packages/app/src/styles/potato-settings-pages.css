@@ -20,11 +20,10 @@
   max-height: 88vh;
   overflow: hidden;
   border-radius: 14px;
-  background: var(--float-bg);
+  /* Solid, so the settings page behind never shows through the text. */
+  background: var(--list);
   border: 1px solid var(--sep);
   box-shadow: var(--float-shadow);
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
   animation: st-pop 280ms var(--ease-sheet);
   outline: none;
 }
@@ -217,4 +216,27 @@
   .settings .pot-day-figures {
     grid-column: 2;
   }
+}
+
+/* ---------- Connectors and MCP servers: fields stack, switches sit beside their words ---------- */
+.settings .pot-mcp {
+  display: grid;
+  gap: 16px;
+}
+.settings .pot-mcp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.settings .st-body > .st-field {
+  display: block;
+  margin-bottom: 8px;
+}
+.settings .st-body > .st-btn {
+  margin-top: 6px;
+}
+.settings .pot-sub-section + .pot-sub-section {
+  margin-top: 20px;
 }

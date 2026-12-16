@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 
-use super::control::{ControlClient, DEFAULT_PORT};
+use super::control::{Backend, ControlClient, DEFAULT_PORT};
 use super::install::GuestFiles;
-use super::secrets::{RunSecrets, ScreenSecrets};
+use super::secrets::{ControlToken, RunSecrets, ScreenSecrets};
 use super::wsl::{GuestUser, Holder, SandboxName, Wsl, WslError};
 
 /// Reads of the guest in a row that may fail before the boot wait gives up (each also uses one poll).
@@ -38,6 +38,12 @@ pub const MAX_IDLE_MINUTES: u32 = 240;
 pub const GUEST_SHARE: &str = "/usr/local/share/pm-sbx";
 /// The noVNC port inside the distro (view only).
 pub const DEFAULT_VIEW_PORT: u16 = 6080;
+/// Panacea's view-only noVNC-side websocket inside its distro (the control one is `DEFAULT_VIEW_PORT`). Not 6081: a lab uses it.
+pub const PANACEA_VIEW_PORT: u16 = 6090;
+/// Shown when the Panacea computer was made from an image that has no labwc (its windows have no title bar or close button).
+/// "Remove Panacea" (Settings > Bot computer, next to Panacea in the OS list) resets it; the Ubuntu computer stays.
+pub const OLD_PANACEA_IMAGE: &str =
+    "This Panacea was made from an older version and has no window buttons or newer apps. Use Remove Panacea in Settings > Bot computer, then add Panacea again.";
 /// The one script that starts (and stops) the desktop, the VNC servers and the control service. Runs as `pm`.
 pub const START_DESKTOP: &str = "/usr/local/bin/pm-sbx-start-desktop";
 /// The stamp of the guest files the distro was last updated with. Missing on a sandbox made before the
@@ -153,7 +159,8 @@ echo "boot_failed=$( [ -e /run/pm-sbx/boot.failed ] && echo 1 || echo 0 )"
 echo "boot_reason=$(sed -n 's/^reason=//p' /run/pm-sbx/boot.failed 2>/dev/null | head -1)"
 echo "egress_state=$(sed -n 's/^state=//p' /run/pm-sbx/egress-probe.status 2>/dev/null | head -1)"
 echo "egress_reason=$(sed -n 's/^reason=//p' /run/pm-sbx/egress-probe.status 2>/dev/null | head -1)"
-echo "desktop_up=$(listening {view_port})"
+# Panacea: the control wayvnc can die after the websockify is up (its socket is then gone): that is not a screen.
+echo "desktop_up=$( [ "$(listening {view_port})" = 1 ] && {{ [ ! -d /home/pm/.pm-sbx/vnc/sock ] || [ -S /home/pm/.pm-sbx/vnc/sock/ctl.vnc ]; }} && echo 1 || echo 0 )"
 echo "control_up=$(listening {control_port})"
 "#
     )
@@ -314,6 +321,8 @@ pub struct Lifecycle {
     timing: Timing,
     control_port: u16,
     view_port: u16,
+    /// Panacea only: the view-only websocket port (see `ScreenTarget::view_only_port`).
+    view_only_port: Option<u16>,
     window_check: Arc<dyn WindowCheck>,
     /// The guest executables this build ships. A sandbox made before one was added gets them on its next
     /// start (see `ensure_guest_current`), without a reset.
@@ -351,6 +360,7 @@ impl Lifecycle {
             timing: Timing::default(),
             control_port: DEFAULT_PORT,
             view_port: DEFAULT_VIEW_PORT,
+            view_only_port: None,
             window_check: Arc::new(NoWindowCheck),
             guest: None,
             guest_checked: AtomicBool::new(false),
@@ -380,6 +390,22 @@ impl Lifecycle {
         self.view_port = view_port;
         self.control_port = control_port;
         self
+    }
+
+    /// Marks this computer's screen as token-gated with a second, view-only port (Panacea).
+    pub fn with_view_only_port(mut self, port: u16) -> Self {
+        self.view_only_port = Some(port);
+        self
+    }
+
+    pub fn view_only_port(&self) -> Option<u16> {
+        self.view_only_port
+    }
+
+    /// A client for this computer's control service. Panacea (the one with a view-only port) is Wayland (labwc); the others are X11.
+    fn client(&self, token: Arc<ControlToken>) -> ControlClient {
+        let backend = if self.view_only_port.is_some() { Backend::Wayland } else { Backend::X11 };
+        ControlClient::new(self.control_port, token).with_backend(backend)
     }
 
     pub fn with_window_check(mut self, check: Arc<dyn WindowCheck>) -> Self {
@@ -556,7 +582,7 @@ impl Lifecycle {
         match self.read_readiness() {
             Ok(r) if r.ready() => {
                 self.touch(now_ms);
-                Some(Ready { client: ControlClient::new(self.control_port, token), generation: self.generation() })
+                Some(Ready { client: self.client(token), generation: self.generation() })
             }
             _ => None,
         }
@@ -570,7 +596,7 @@ impl Lifecycle {
             return None;
         }
         let token = inner.secrets.as_ref()?.token.clone();
-        Some(ControlClient::new(self.control_port, token))
+        Some(self.client(token))
     }
 
     fn start_cancelled(&self) -> bool {
@@ -624,6 +650,13 @@ impl Lifecycle {
         if self.guest_checked.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // A Panacea made from an image of the sway days (before labwc) cannot run the new files: say so before the start fails obscurely.
+        if self.view_only_port.is_some() {
+            let has_labwc = self.start_wsl.exec(&self.name, GuestUser::Root, &["/usr/bin/test", "-x", "/usr/bin/labwc"], None, super::wsl::SHORT)?;
+            if !has_labwc.success() {
+                return Err(LifecycleError::NotReady(OLD_PANACEA_IMAGE.to_string()));
+            }
+        }
         let version = guest.version();
         let read = self.start_wsl.exec(&self.name, GuestUser::Root, &["/bin/cat", GUEST_VERSION], None, super::wsl::SHORT)?;
         if read.stdout_text().trim() == version {
@@ -643,13 +676,18 @@ impl Lifecycle {
              tr -d '\\r' < {GUEST_SHARE}/desktop/pm-sbx-browser > /usr/local/bin/pm-sbx-browser && chmod 0755 /usr/local/bin/pm-sbx-browser\n\
              tr -d '\\r' < {GUEST_SHARE}/desktop/pm-sbx-lend-view > /usr/local/bin/pm-sbx-lend-view && chmod 0755 /usr/local/bin/pm-sbx-lend-view\n\
              tr -d '\\r' < {GUEST_SHARE}/desktop/pm-sbx-zorin-look.sh > /usr/local/bin/pm-sbx-zorin-look && chmod 0755 /usr/local/bin/pm-sbx-zorin-look\n\
+             if grep -qx 'PM_SBX_SESSION=panacea' /etc/pm-sbx/desktop.conf 2>/dev/null; then tr -d '\\r' < {GUEST_SHARE}/desktop/pm-sbx-hyprctl > /usr/local/bin/hyprctl && chmod 0755 /usr/local/bin/hyprctl; fi\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-control > /usr/local/bin/pm-sbx-control && chmod 0755 /usr/local/bin/pm-sbx-control\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-focus-or-launch > /usr/local/bin/pm-sbx-focus-or-launch && chmod 0755 /usr/local/bin/pm-sbx-focus-or-launch\n\
+             tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-toplevel > /usr/local/bin/pm-sbx-toplevel && chmod 0755 /usr/local/bin/pm-sbx-toplevel\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-cli > /usr/local/bin/pm-sbx-cli && chmod 0755 /usr/local/bin/pm-sbx-cli\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-computer-mcp > /usr/local/bin/pm-sbx-computer-mcp && chmod 0755 /usr/local/bin/pm-sbx-computer-mcp\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-mcp-hub > /usr/local/bin/pm-sbx-mcp-hub && chmod 0755 /usr/local/bin/pm-sbx-mcp-hub\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-secret-hub > /usr/local/sbin/pm-sbx-secret-hub && chmod 0750 /usr/local/sbin/pm-sbx-secret-hub\n\
+             tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-key-relay > /usr/local/sbin/pm-sbx-key-relay && chmod 0750 /usr/local/sbin/pm-sbx-key-relay\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-limits > /usr/local/sbin/pm-sbx-limits && chmod 0750 /usr/local/sbin/pm-sbx-limits\n\
+             tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-acp-tools > /usr/local/sbin/pm-sbx-acp-tools && chmod 0750 /usr/local/sbin/pm-sbx-acp-tools\n\
+             install -d -m 0755 /usr/local/lib/pm-acp && tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-bot-tools > /usr/local/lib/pm-acp/pm-sbx-bot-tools && chmod 0755 /usr/local/lib/pm-acp/pm-sbx-bot-tools\n\
              install -d -m 0755 /var/log/pm-sbx && install -d -o root -g root -m 0700 /var/lib/pm-sbx-root /var/log/pm-sbx-mcp\n\
              install -d -o pm -g pm -m 0700 /var/lib/pm-sbx && install -d -o pm -g pm -m 0755 /var/log/pm-sbx/mcp\n\
              install -d -m 0755 /opt/pm-connectors\n\
@@ -725,12 +763,16 @@ impl Lifecycle {
         // 4. everything answers
         self.poll(self.timing.ready_polls, |r| r.ready())?;
 
+        // 4b. the desktop's own programs, written down once as root before any bot program has run, so that a fill can stop every
+        //     other program of the pm user. (If this fails, a fill refuses: it has no list to go by.)
+        let _ = self.start_wsl.exec(&self.name, GuestUser::Root, &["/usr/bin/python3", "-I", "-", "snapshot"], Some(super::QUIET_SCRIPT.as_bytes().to_vec()), super::wsl::SHORT);
+
         if self.window_check.visible_remote_window() {
             return Err(LifecycleError::VisibleWindow);
         }
 
         self.generation.fetch_add(1, Ordering::SeqCst);
-        let client = ControlClient::new(self.control_port, secrets.token.clone());
+        let client = self.client(secrets.token.clone());
         let mut inner = self.inner.lock();
         inner.secrets = Some(secrets);
         inner.phase = Phase::Ready;

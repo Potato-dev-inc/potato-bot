@@ -55,7 +55,7 @@ const clickEl = async (el: Element | null | undefined) => {
 };
 
 const header = () => host.querySelector('.ck-potato-computer-state')?.textContent;
-const frame = () => document.querySelector('iframe');
+const frame = () => (overlay() ?? document).querySelector('iframe');
 const note = () => (overlay() ?? host).querySelector('.ck-potato-computer-note')?.textContent ?? '';
 const buttons = (within: ParentNode = host) => [...within.querySelectorAll<HTMLButtonElement>('button')].map(nameOf);
 const pressKey = (key: string) => act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
@@ -116,16 +116,16 @@ describe('the preview card', () => {
     expect(host.querySelector('.ck-potato-computer-window')?.textContent).toBe('Inbox - Chromium');
   });
 
-  it('opens the full window in the view mode from its "Open" button, and lets go of the frame', async () => {
+  it('opens the full window in the view mode from its "Open" button, and keeps the card frame', async () => {
     const t = fakeScreenTransport({ phase: 'bot', bot: 'fish' });
     await show(t);
     await clickEl(host.querySelector('.ck-potato-computer-open'));
     expect(overlay()).toBeTruthy();
     expect(t.calls.some((c) => c.method === 'takeOver')).toBe(false);
     expect(t.calls.filter((c) => c.method === 'link').at(-1)!.args).toEqual(['fish', 'view']);
-    // one viewer at a time: the card says where the screen is
-    expect(host.querySelector('iframe')).toBeNull();
-    expect(host.querySelector('.ck-potato-computer-view')?.textContent).toContain('Open in full window');
+    // the card keeps its own view link while the window is open, so closing it shows the screen at once
+    expect(host.querySelector('.ck-potato-computer-frame')).toBeTruthy();
+    expect(t.calls.filter((c) => c.method === 'link' && c.args[1] === 'view').length).toBeGreaterThanOrEqual(2);
     // looking only: closing needs no question
     await click('Close');
     expect(overlay()).toBeNull();

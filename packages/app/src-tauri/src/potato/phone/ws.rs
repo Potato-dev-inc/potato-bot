@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use super::gate::{self, Ctx};
 use super::http::{write_response, Request, Response};
-use crate::mobile_pairing::{Cap, TokenCheck};
+use crate::mobile_pairing::Cap;
 
 pub struct Upgrade {
     key: String,
@@ -65,16 +65,13 @@ pub fn serve(mut stream: TcpStream, ctx: &Arc<Ctx>, req: &Request, upgrade: Upgr
     if let Err(r) = gate::check_host_and_origin(ctx, req, true) {
         return refuse(&mut stream, r);
     }
-    if !ctx.limiter.allow(&format!("auth:{}", gate::client_key(req)), 60, 60_000, ctx.env.now_ms()) {
-        return refuse(&mut stream, Response::error(429, "rate_limited", "Too many tries. Wait a minute."));
-    }
     let Some(token) = offered_token(req) else {
         return refuse(&mut stream, Response::error(401, "unpaired", "This phone is not paired."));
     };
-    let device_id = match ctx.pairing.lock().check_token(&token) {
-        TokenCheck::Valid { device_id, caps } if caps.has(Cap::Watch) => device_id,
-        TokenCheck::Valid { .. } => return refuse(&mut stream, Response::error(403, "not_allowed", "This phone may not watch.")),
-        _ => return refuse(&mut stream, Response::error(401, "unpaired", "This phone is not paired.")),
+    let device_id = match gate::check_device(ctx, req, &token, ctx.env.now_ms()) {
+        Ok((device_id, caps)) if caps.has(Cap::Watch) => device_id,
+        Ok(_) => return refuse(&mut stream, Response::error(403, "not_allowed", "This phone may not watch.")),
+        Err(r) => return refuse(&mut stream, r),
     };
     let accept = tungstenite::handshake::derive_accept_key(upgrade.key.as_bytes());
     let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: pm.v1\r\n\r\n");

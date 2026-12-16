@@ -4,6 +4,7 @@
 // the bot's home are made in the computer, not here.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { plainError } from '../../../lib/potato';
+import { t } from '../../../lib/i18n';
 import { childPath, crumbs, FILES_COPY, fileSize, HOME_PATH, parentPath, type FilePreview, type FilesListing, type FilesTransport } from '../../../lib/potato-files';
 import '../../../styles/cockpit-potato-files.css';
 
@@ -119,13 +120,13 @@ export function ComputerFiles({ bot, transport, awake, onWake, onNotify }: Compu
               {FILES_COPY.asleep(bot.name)}{' '}
               {onWake && (
                 <button type="button" className="ck-potato-link" onClick={onWake}>
-                  Wake
+                  {t('Wake')}
                 </button>
               )}
             </p>
           ) : (
             <>
-              <nav className="ck-potato-files-bar" aria-label="Folder">
+              <nav className="ck-potato-files-bar" aria-label={t('Folder')}>
                 {path !== HOME_PATH && (
                   <button type="button" className="ck-potato-files-up" aria-label={FILES_COPY.up} title={FILES_COPY.up} onClick={() => load(parentPath(path))}>
                     ↑
@@ -157,7 +158,7 @@ export function ComputerFiles({ bot, transport, awake, onWake, onNotify }: Compu
                   {problem}
                 </p>
               )}
-              {!listing && !problem && <p className="ck-sub">{FILES_COPY.loading}</p>}
+              {!listing && !problem && <p className="ck-loading ck-sub">{FILES_COPY.loading}</p>}
               {listing && listing.entries.length === 0 && <p className="ck-sub">{FILES_COPY.empty}</p>}
               {listing && listing.entries.length > 0 && (
                 <ul className="ck-potato-files-list">
@@ -195,7 +196,7 @@ export function ComputerFiles({ bot, transport, awake, onWake, onNotify }: Compu
                       {FILES_COPY.download}
                     </button>
                   </div>
-                  {!preview && !problem && <p className="ck-sub">{FILES_COPY.loading}</p>}
+                  {!preview && !problem && <p className="ck-loading ck-sub">{FILES_COPY.loading}</p>}
                   {preview?.kind === 'image' && preview.image && <img className="ck-potato-files-image" src={preview.image} alt={chosen} />}
                   {preview?.kind === 'text' && preview.text !== null && (
                     <>

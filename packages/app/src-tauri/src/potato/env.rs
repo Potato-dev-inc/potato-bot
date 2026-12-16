@@ -2,7 +2,7 @@
 //! `env_clear()` and gets only the names below, nothing inherited.
 //!
 //! - always: `PATH`, `SystemRoot`, `WINDIR`, `TEMP`, `TMP`;
-//! - the home variables, only for the Go plan brain (it reads the person's sign-in file);
+//! - the home variables, only for the Go plan brain and the Anthropic plan brain (each runs the person's own sign-in; the brain never reads it);
 //! - the brain's own settings: `FISHD_PROVIDER`, `FISHD_MODEL`, `FISHD_VAULT`, `FISHD_PERSONA_DIR`,
 //!   `FISHD_STATE_DIR`, `FISHD_PACK`, plus the fixed `FISHD_VOICE=0`, `FISHD_GATE=heuristic` and
 //!   `FISHD_SHARE_DIR` (an empty folder);
@@ -27,6 +27,10 @@ pub const KEY_NAME: &str = "DEEPSEEK_API_KEY";
 pub const GO_KEY_NAME: &str = wire_names::GO_KEY_ENV;
 /// The key of a Custom (OpenAI-compatible) brain. In the environment only, like the DeepSeek one.
 pub const CUSTOM_KEY_NAME: &str = "POTATO_PROVIDER_API_KEY";
+/// The key of the Anthropic (API key) brain. In the environment only, for that brain only.
+pub const ANTHROPIC_KEY_NAME: &str = wire_names::ANTHROPIC_KEY_ENV;
+/// Where the Anthropic plan brain finds the person's own Anthropic Code settings folder, when they moved it.
+const HOME_DIR_NAME: &str = super::anthropic_cli::CONFIG_DIR_ENV;
 
 /// Which model the brain talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +41,10 @@ pub enum Brain {
     Go,
     /// Any OpenAI-compatible endpoint with a key, a base URL and a model.
     Custom,
+    /// Anthropic with the person's Anthropic API key.
+    Anthropic,
+    /// Anthropic on the person's plan: the brain runs their own the program program, signed in by them. No key.
+    AnthropicPlan,
 }
 
 /// What the host process has, read once by the caller.
@@ -49,7 +57,7 @@ impl HostEnv {
     /// `PATH` is passed in (the app's own discovered path), the rest is read from this process.
     pub fn from_process(path: &str) -> HostEnv {
         let mut values = vec![("PATH".to_string(), path.to_string())];
-        for name in HOST_NAMES.iter().skip(1).chain(HOME_NAMES.iter()) {
+        for name in HOST_NAMES.iter().skip(1).chain(HOME_NAMES.iter()).chain([HOME_DIR_NAME].iter()) {
             if let Some(value) = std::env::var_os(name).and_then(|v| v.into_string().ok()).filter(|v| !v.is_empty()) {
                 values.push(((*name).to_string(), value));
             }
@@ -75,6 +83,8 @@ pub struct Inputs<'a> {
     pub url: &'a str,
     pub token: &'a str,
     pub bot: &'a str,
+    /// This install's random secret (`store::session_salt`): the brain keys the model server's session id with it.
+    pub session_salt: &'a str,
     /// Read from the credential store by the caller; used only for `Brain::DeepSeek`.
     pub deepseek_key: Option<&'a str>,
     /// The active Go plan key, read by the host; used only for `Brain::Go`.
@@ -82,6 +92,9 @@ pub struct Inputs<'a> {
     /// A Custom brain's endpoint and key (read from the credential store by the caller).
     pub custom_base_url: Option<&'a str>,
     pub custom_key: Option<&'a str>,
+    /// The Anthropic brain's API key (only for `Brain::Anthropic`) and the path of the person's the program program (only for `Brain::AnthropicPlan`).
+    pub anthropic_key: Option<&'a str>,
+    pub plan_bin: Option<&'a str>,
     pub host: &'a HostEnv,
 }
 
@@ -111,7 +124,7 @@ impl BrainEnv {
     pub fn secrets(&self) -> Vec<String> {
         self.vars
             .iter()
-            .filter(|(k, _)| k == KEY_NAME || k == GO_KEY_NAME || k == CUSTOM_KEY_NAME || k == "PM_POTATO_TOKEN")
+            .filter(|(k, _)| k == KEY_NAME || k == GO_KEY_NAME || k == CUSTOM_KEY_NAME || k == ANTHROPIC_KEY_NAME || k == "PM_POTATO_TOKEN")
             .map(|(_, v)| v.clone())
             .collect()
     }
@@ -127,7 +140,8 @@ impl BrainEnv {
 
 fn is_allowed(name: &str, brain: Brain) -> bool {
     HOST_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
-        || (brain == Brain::Go && HOME_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        || (matches!(brain, Brain::Go | Brain::AnthropicPlan) && HOME_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        || (brain == Brain::AnthropicPlan && name.eq_ignore_ascii_case(HOME_DIR_NAME))
 }
 
 pub fn build(i: &Inputs) -> BrainEnv {
@@ -144,6 +158,8 @@ pub fn build(i: &Inputs) -> BrainEnv {
         Brain::DeepSeek => wire_names::DEEPSEEK,
         Brain::Go => wire_names::GO,
         Brain::Custom => wire_names::CUSTOM,
+        Brain::Anthropic => wire_names::ANTHROPIC,
+        Brain::AnthropicPlan => wire_names::ANTHROPIC_PLAN,
     };
     let path = |p: &Path| p.to_string_lossy().into_owned();
     let mut own = vec![
@@ -158,6 +174,7 @@ pub fn build(i: &Inputs) -> BrainEnv {
         ("PM_POTATO_URL", i.url.to_string()),
         ("PM_POTATO_TOKEN", i.token.to_string()),
         ("PM_POTATO_BOT", i.bot.to_string()),
+        ("PM_POTATO_SESSION_SALT", i.session_salt.to_string()),
     ];
     if let Some(model) = i.model.filter(|m| !m.trim().is_empty()) {
         own.push(("FISHD_MODEL", model.trim().to_string()));
@@ -174,6 +191,12 @@ pub fn build(i: &Inputs) -> BrainEnv {
         if let Some(base) = i.custom_base_url.filter(|u| !u.trim().is_empty()) {
             vars.push(("PM_PROVIDER_BASE_URL".to_string(), base.trim().to_string()));
         }
+    }
+    if let (Brain::Anthropic, Some(key)) = (i.brain, i.anthropic_key.filter(|k| !k.trim().is_empty())) {
+        vars.push((ANTHROPIC_KEY_NAME.to_string(), key.trim().to_string()));
+    }
+    if let (Brain::AnthropicPlan, Some(bin)) = (i.brain, i.plan_bin.filter(|b| !b.trim().is_empty())) {
+        vars.push((wire_names::PLAN_BIN_ENV.to_string(), bin.trim().to_string()));
     }
     BrainEnv { vars }
 }

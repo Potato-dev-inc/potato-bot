@@ -53,6 +53,7 @@ fn the_image_key_follows_the_desktop_and_the_look() {
     assert_eq!(image_key_for(Desktop::Light), Some("light"));
     assert_eq!(image_key_for(Desktop::Mint), Some("mint"));
     assert_eq!(image_key_for(Desktop::Zorin), Some("zorin"));
+    assert_eq!(image_key_for(Desktop::Panacea), Some("panacea"));
     assert_eq!(image_key_for(Desktop::Xfce), None, "plain XFCE has no image");
     assert_eq!(image_key("xfce", &["xfce", "zorin-look"]), Some("zorin"));
     assert_eq!(image_key("xfce", &["xfce"]), None);

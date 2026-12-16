@@ -6,6 +6,7 @@ import { MessageRow } from './MessageRow';
 import { dayLabel, sameDay } from './messageParts';
 import { Composer } from './Composer';
 import { callProblem, isCalled, refusedNotes } from './botCall';
+import { t } from '../../lib/i18n';
 
 export interface ChannelViewProps {
   space: string;
@@ -33,7 +34,7 @@ export function continuesRun(prev: SpaceMessage | undefined, m: SpaceMessage): b
   return gap >= 0 && gap < GROUP_WITHIN_MS && sameDay(prev.createdAtMs, m.createdAtMs);
 }
 export const READ_ONLY_TEXT = "You can read this channel, but you can't write in it.";
-export const botsLine = (bots: SpaceDetailBot[]) => `Bots here: ${bots.map((b) => b.name).join(' · ')}`;
+export const botsLine = (bots: SpaceDetailBot[]) => t('Bots here: {names}', { names: bots.map((b) => b.name).join(' · ') });
 
 export function ChannelView({ space, channel, menu, onReact, readOnly, bots = [], botsOff = false }: ChannelViewProps) {
   const ch = useChannel(space, channel.id);
@@ -101,15 +102,15 @@ export function ChannelView({ space, channel, menu, onReact, readOnly, bots = []
     <section className="ck-spaces-feed" aria-label={`#${channel.name}`}>
       <h2 className="ck-spaces-feed-title"># {channel.name}</h2>
       {botsOff ? (
-        <p className="ck-spaces-hint ck-spaces-botsline">{BOTS_OFF_TEXT}</p>
+        <p className="ck-spaces-hint ck-spaces-botsline">{t(BOTS_OFF_TEXT)}</p>
       ) : visible.length > 0 ? (
-        <p className="ck-spaces-hint ck-spaces-botsline is-listed">{botsLine(visible)}</p>
+        <p className="ck-spaces-hint ck-spaces-botsline is-listed" title={t("Potato bots that people added. Type @ and a bot's name to call one.")}>{botsLine(visible)}</p>
       ) : null}
       <ol className="ck-spaces-msgs" ref={list}>
         {ch.atStart ? (
-          <li className="ck-spaces-start">This is the start of #{channel.name}.</li>
+          <li className="ck-spaces-start">{t('This is the start of #{name}.', { name: channel.name })}</li>
         ) : (
-          <li><button type="button" className="ck-spaces-quiet" onClick={() => void ch.loadOlder()}>Show older messages</button></li>
+          <li><button type="button" className="ck-spaces-quiet" onClick={() => void ch.loadOlder()}>{t('Show older messages')}</button></li>
         )}
         {shown.map((m, i) => {
           const prev = shown[i - 1];
@@ -120,7 +121,7 @@ export function ChannelView({ space, channel, menu, onReact, readOnly, bots = []
               )}
               <MessageRow message={m} grouped={continuesRun(prev, m)} onReply={setReplyTo} menu={menu} onReact={onReact}
                 names={names} myName={myName} onJump={jump} flash={flash === m.id}
-                fileError={fileErrors[m.id] ?? null} fileSavedAs={savedAs[m.id] ?? null} onGetFile={getFile} onSaveFile={saveFile}
+                fileError={fileErrors[m.id] ?? null} fileSavedAs={savedAs[m.id] ?? null} onGetFile={readOnly ? undefined : getFile} onSaveFile={saveFile}
                 revealBlocked={revealed.has(m.id)} onRevealBlocked={() => setRevealed(new Set(revealed).add(m.id))} />
             </Fragment>
           );
@@ -128,9 +129,9 @@ export function ChannelView({ space, channel, menu, onReact, readOnly, bots = []
       </ol>
       <div ref={end} />
       {ch.error && <p className="ck-spaces-hint is-error" role="alert">{ch.error}</p>}
-      {readOnly && <p className="ck-spaces-readonly" role="status">{READ_ONLY_TEXT}</p>}
+      {readOnly && <p className="ck-spaces-readonly" role="status">{t(READ_ONLY_TEXT)}</p>}
       {!readOnly && (
-        <Composer channelName={channel.name} hint={!botsOff && visible.length > 0 ? CALL_BOT_HINT : undefined}
+        <Composer channelName={channel.name} hint={!botsOff && visible.length > 0 ? t(CALL_BOT_HINT) : undefined}
           problem={(t) => callProblem(t, bots, botsOff)} notes={shownNotes}
           bots={botsOff ? [] : visible.map((b) => ({ id: b.id, name: b.name, ownerName: b.ownerName }))} replyTo={replyTo} onCancelReply={() => setReplyTo(null)}
           disabled={channel.archived} onAttach={attach} onSend={send} />

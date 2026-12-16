@@ -6,10 +6,11 @@ import { useEffect, useState } from 'react';
 import { plainError } from '../../../lib/potato';
 import { MCP_NAME_PATTERN, tauriMcpTransport, type CatalogEntry, type McpNewLink, type McpOverview, type McpServerView, type McpTestResult, type McpTransport } from '../../../lib/potato-mcp';
 import { tauri } from '../../../lib/tauri';
+import { localized, t } from '../../../lib/i18n';
 import { Switch } from '../controls';
 import { Btn, FieldInput, Note, SettingBlock } from '../settings-ui';
 
-export const CONNECTORS_COPY = {
+export const CONNECTORS_COPY = localized({
   heading: 'Connectors',
   intro: 'Let the bot use a service you already have. You connect each one yourself, here. The bot can ask for one, but it can never ask you for a token in chat.',
   privacy: "The token stays on this PC. It is kept in the credential store and handed only to this service's program on the bot's computer. The bot, the chat and the logs never see it.",
@@ -30,7 +31,7 @@ export const CONNECTORS_COPY = {
   linkLocalHint: 'Tick only for a server on this PC or your own network. Plain http is allowed there and nowhere else.',
   linkPrivacy: "A token is optional. It stays on this PC and is sent only to this link's own address.",
   linkNameError: 'Use 1 to 32 characters for the name: lowercase letters, numbers, - and _.',
-};
+});
 
 function Connected({
   server,
@@ -60,12 +61,12 @@ function Connected({
   return (
     <>
       <div className="pot-mcp-actions">
-        <Switch checked={server.enabled} onChange={onToggle} label={`Use ${server.name} for this bot`} disabled={busy} />
-        <Btn small aria-label={`Test ${server.name}`} disabled={busy} onClick={onTest}>
-          Test
+        <Switch checked={server.enabled} onChange={onToggle} label={t('Use {name} for this bot', { name: server.name })} disabled={busy} />
+        <Btn small aria-label={t('Test {name}', { name: server.name })} disabled={busy} onClick={onTest}>
+          {t('Test')}
         </Btn>
-        <Btn small aria-label={`Disconnect ${server.name}`} disabled={busy} onClick={onRemove}>
-          Disconnect
+        <Btn small aria-label={t('Disconnect {name}', { name: server.name })} disabled={busy} onClick={onRemove}>
+          {t('Disconnect')}
         </Btn>
       </div>
       {onSignIn && onSignOut && (
@@ -74,31 +75,31 @@ function Connected({
             {server.signedIn ? (
               <>
                 <span className="st-value">{CONNECTORS_COPY.signedIn}</span>
-                <Btn small aria-label={`Sign out of ${server.name}`} disabled={busy} onClick={onSignOut}>
-                  Sign out
+                <Btn small aria-label={t('Sign out of {name}', { name: server.name })} disabled={busy} onClick={onSignOut}>
+                  {t('Sign out')}
                 </Btn>
               </>
             ) : (
-              <Btn small aria-label={`Sign in to ${server.name}`} disabled={busy} onClick={() => onSignIn(clientId.trim() === '' ? null : clientId.trim())}>
-                Sign in
+              <Btn small aria-label={t('Sign in to {name}', { name: server.name })} disabled={busy} onClick={() => onSignIn(clientId.trim() === '' ? null : clientId.trim())}>
+                {t('Sign in')}
               </Btn>
             )}
           </div>
           {!server.signedIn && (
-            <FieldInput aria-label={`Client id for ${server.name}`} placeholder={CONNECTORS_COPY.clientIdHint} spellCheck={false} value={clientId} onChange={(e) => setClientId(e.target.value)} />
+            <FieldInput aria-label={t('Client id for {name}', { name: server.name })} placeholder={CONNECTORS_COPY.clientIdHint} spellCheck={false} value={clientId} onChange={(e) => setClientId(e.target.value)} />
           )}
           <Note>{CONNECTORS_COPY.signInHelp}</Note>
         </>
       )}
       <div className="pot-mcp-actions">
-        <Switch checked={server.alwaysAllowReads} onChange={onReads} label={`${CONNECTORS_COPY.reads} for ${server.name}`} disabled={busy || !server.enabled} />
+        <Switch checked={server.alwaysAllowReads} onChange={onReads} label={t('{reads} for {name}', { reads: CONNECTORS_COPY.reads, name: server.name })} disabled={busy || !server.enabled} />
         <span className="st-value">{CONNECTORS_COPY.reads}</span>
       </div>
       <Note>{server.alwaysAllowReads ? CONNECTORS_COPY.readsHint : CONNECTORS_COPY.readsOff}</Note>
-      {test && <Note role={test.ok ? 'status' : 'alert'}>{test.ok ? (test.tools.length ? `Tools: ${test.tools.join(', ')}` : 'Works, no tools listed.') : (test.error ?? 'The test failed.')}</Note>}
+      {test && <Note role={test.ok ? 'status' : 'alert'}>{test.ok ? (test.tools.length ? t('Tools: {tools}', { tools: test.tools.join(', ') }) : t('Works, no tools listed.')) : (test.error ?? t('The test failed.'))}</Note>}
       {test?.ok && test.tools.length > 0 && <ToolList server={server} tools={test.tools} busy={busy} onSave={onTools} />}
       {!(test?.ok && test.tools.length > 0) && (server.allowTools.length > 0 || server.blockTools.length > 0) && (
-        <Note>{`${CONNECTORS_COPY.toolsLimited} Press Test to change which.`}</Note>
+        <Note>{t('{limited} Press Test to change which.', { limited: CONNECTORS_COPY.toolsLimited })}</Note>
       )}
     </>
   );
@@ -107,20 +108,20 @@ function Connected({
 /** Which of a server's tools the bot may call. Unticked tools are refused by the app on every call, so the bot cannot use them
  *  even by asking for them another way. Saved as the allow list; the app also keeps a block list that this page leaves as it is. */
 function ToolList({ server, tools, busy, onSave }: { server: McpServerView; tools: string[]; busy: boolean; onSave: (allow: string[]) => void }) {
-  const initial = (t: string) => !server.blockTools.includes(t) && (server.allowTools.length === 0 || server.allowTools.includes(t));
-  const [on, setOn] = useState<Record<string, boolean>>(() => Object.fromEntries(tools.map((t) => [t, initial(t)])));
-  const chosen = tools.filter((t) => on[t]);
+  const initial = (tool: string) => !server.blockTools.includes(tool) && (server.allowTools.length === 0 || server.allowTools.includes(tool));
+  const [on, setOn] = useState<Record<string, boolean>>(() => Object.fromEntries(tools.map((tool) => [tool, initial(tool)])));
+  const chosen = tools.filter((tool) => on[tool]);
   return (
     <>
       <Note>{CONNECTORS_COPY.toolsHelp}</Note>
-      {tools.map((t) => (
-        <div key={t} className="pot-mcp-actions">
-          <Switch checked={on[t] ?? true} onChange={(v) => setOn((o) => ({ ...o, [t]: v }))} label={`Allow ${t} on ${server.name}`} disabled={busy} />
-          <span className="st-value">{t}</span>
+      {tools.map((tool) => (
+        <div key={tool} className="pot-mcp-actions">
+          <Switch checked={on[tool] ?? true} onChange={(v) => setOn((o) => ({ ...o, [tool]: v }))} label={t('Allow {tool} on {name}', { tool, name: server.name })} disabled={busy} />
+          <span className="st-value">{tool}</span>
         </div>
       ))}
-      <Btn small aria-label={`Save tools for ${server.name}`} disabled={busy} onClick={() => onSave(chosen.length === tools.length ? [] : chosen)}>
-        Save tools
+      <Btn small aria-label={t('Save tools for {name}', { name: server.name })} disabled={busy} onClick={() => onSave(chosen.length === tools.length ? [] : chosen)}>
+        {t('Save tools')}
       </Btn>
     </>
   );
@@ -137,18 +138,18 @@ function ConnectForm({ entry, busy, onConnect }: { entry: CatalogEntry; busy: bo
             type="password"
             autoComplete="off"
             spellCheck={false}
-            aria-label={`${entry.title} ${f.label}`}
-            placeholder={f.label}
+            aria-label={t('{title} {label}', { title: entry.title, label: t(f.label) })}
+            placeholder={t(f.label)}
             value={values[f.key] ?? ''}
             onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
           />
-          {f.help && <Note>{f.help}</Note>}
+          {f.help && <Note>{t(f.help)}</Note>}
         </div>
       ))}
       <Note>{CONNECTORS_COPY.privacy}</Note>
       <Btn
         primary
-        aria-label={`Connect ${entry.title}`}
+        aria-label={t('Connect {title}', { title: entry.title })}
         disabled={busy || !ready}
         onClick={() =>
           void onConnect(values).then((ok) => {
@@ -157,7 +158,7 @@ function ConnectForm({ entry, busy, onConnect }: { entry: CatalogEntry; busy: bo
           })
         }
       >
-        Connect
+        {t('Connect')}
       </Btn>
     </>
   );
@@ -172,7 +173,7 @@ function LinkForm({ busy, onAdd }: { busy: boolean; onAdd: (link: McpNewLink) =>
   const submit = async () => {
     setProblem(null);
     if (!MCP_NAME_PATTERN.test(name)) return setProblem(CONNECTORS_COPY.linkNameError);
-    if (!url.trim()) return setProblem('Paste the https link of the tool server.');
+    if (!url.trim()) return setProblem(t('Paste the https link of the tool server.'));
     const ok = await onAdd({ name, url: url.trim(), local, token: token.trim() === '' ? null : token.trim() });
     if (ok) {
       // The typed token leaves this page's memory as soon as the add worked.
@@ -184,9 +185,9 @@ function LinkForm({ busy, onAdd }: { busy: boolean; onAdd: (link: McpNewLink) =>
   };
   return (
     <SettingBlock label={CONNECTORS_COPY.linkHeading} description={CONNECTORS_COPY.linkHelp}>
-      <FieldInput aria-label="Link name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} />
-      <FieldInput aria-label="Tool server link" placeholder="https://example.com/mcp" spellCheck={false} value={url} onChange={(e) => setUrl(e.target.value)} />
-      <FieldInput type="password" autoComplete="off" spellCheck={false} aria-label="Link token" placeholder="Token (optional)" value={token} onChange={(e) => setToken(e.target.value)} />
+      <FieldInput aria-label={t('Link name')} placeholder={t('name')} value={name} onChange={(e) => setName(e.target.value)} />
+      <FieldInput aria-label={t('Tool server link')} placeholder="https://example.com/mcp" spellCheck={false} value={url} onChange={(e) => setUrl(e.target.value)} />
+      <FieldInput type="password" autoComplete="off" spellCheck={false} aria-label={t('Link token')} placeholder={t('Token (optional)')} value={token} onChange={(e) => setToken(e.target.value)} />
       <div className="pot-mcp-actions">
         <Switch checked={local} onChange={setLocal} label={CONNECTORS_COPY.linkLocal} disabled={busy} />
         <span className="st-value">{CONNECTORS_COPY.linkLocal}</span>
@@ -194,14 +195,15 @@ function LinkForm({ busy, onAdd }: { busy: boolean; onAdd: (link: McpNewLink) =>
       <Note>{CONNECTORS_COPY.linkLocalHint}</Note>
       <Note>{CONNECTORS_COPY.linkPrivacy}</Note>
       {problem && <Note role="alert">{problem}</Note>}
-      <Btn primary aria-label="Add link" disabled={busy} onClick={() => void submit()}>
-        Add
+      <Btn primary aria-label={t('Add link')} disabled={busy} onClick={() => void submit()}>
+        {t('Add')}
       </Btn>
     </SettingBlock>
   );
 }
 
-export function ConnectorsSection({ botId, transport = tauriMcpTransport }: { botId: string; transport?: McpTransport }) {
+/** `heading: false` when the sheet around it already has this title. */
+export function ConnectorsSection({ botId, transport = tauriMcpTransport, heading = true }: { botId: string; transport?: McpTransport; heading?: boolean }) {
   const [overview, setOverview] = useState<McpOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -212,7 +214,7 @@ export function ConnectorsSection({ botId, transport = tauriMcpTransport }: { bo
     let live = true;
     transport.overview(botId).then(
       (o) => live && setOverview(o),
-      (e: unknown) => live && setError(plainError(e, 'Could not load connectors.')),
+      (e: unknown) => live && setError(plainError(e, t('Could not load connectors.'))),
     );
     return () => {
       live = false;
@@ -238,9 +240,9 @@ export function ConnectorsSection({ botId, transport = tauriMcpTransport }: { bo
     setError(null);
     try {
       const result = await transport.test(botId, name);
-      setTests((t) => ({ ...t, [name]: result }));
+      setTests((was) => ({ ...was, [name]: result }));
     } catch (e) {
-      setError(plainError(e, 'Could not test that connector.'));
+      setError(plainError(e, t('Could not test that connector.')));
     } finally {
       setBusy(false);
     }
@@ -250,22 +252,22 @@ export function ConnectorsSection({ botId, transport = tauriMcpTransport }: { bo
   const links = overview?.servers.filter((s) => s.url !== null) ?? [];
   return (
     <div className="pot-mcp">
-      <h3>{CONNECTORS_COPY.heading}</h3>
+      {heading && <h3>{CONNECTORS_COPY.heading}</h3>}
       <p>{CONNECTORS_COPY.intro}</p>
       {error && <Note role="alert">{error}</Note>}
       {busy && signing && <Note role="status">{CONNECTORS_COPY.signInWaiting}</Note>}
-      {!overview && !error && <Note>Loading…</Note>}
+      {!overview && !error && <Note>{t('Loading…')}</Note>}
       {overview && (
         <>
-          {!overview.builtin.ready && <Note>{`The bot's computer is not running. Start it to connect a service. ${overview.builtin.reason ?? ''}`.trim()}</Note>}
+          {!overview.builtin.ready && <Note>{`${t("The bot's computer is not running. Start it to connect a service.")} ${overview.builtin.reason ?? ''}`.trim()}</Note>}
           {connectors.map((c) => {
             const server = overview.servers.find((s) => s.name === c.name && s.connector);
-            const about = [c.description, c.maker ? `Made by: ${c.maker}.` : null].filter(Boolean).join(' ');
+            const about = [t(c.description), c.maker ? t('Made by: {maker}.', { maker: c.maker }) : null].filter(Boolean).join(' ');
             return (
-              <SettingBlock key={c.id} label={c.title} description={server ? [about, server.note].filter(Boolean).join(' ') : about}>
+              <SettingBlock key={c.id} label={t(c.title)} description={server ? [about, server.note].filter(Boolean).join(' ') : about}>
                 {c.docs && (
-                  <Btn small aria-label={`About ${c.title}`} onClick={() => void Promise.resolve(tauri.openExternalUrl(c.docs!)).catch(() => {})}>
-                    About
+                  <Btn small aria-label={t('About {title}', { title: c.title })} onClick={() => void Promise.resolve(tauri.openExternalUrl(c.docs!)).catch(() => {})}>
+                    {t('About')}
                   </Btn>
                 )}
                 {server ? (
@@ -273,38 +275,38 @@ export function ConnectorsSection({ botId, transport = tauriMcpTransport }: { bo
                     server={server}
                     busy={busy}
                     test={tests[c.name]}
-                    onToggle={(on) => void run(() => transport.setEnabled(botId, c.name, on), 'Could not change that connector.')}
-                    onReads={(on) => void run(() => transport.setAlwaysAllowReads(botId, c.name, on), 'Could not change that.')}
+                    onToggle={(on) => void run(() => transport.setEnabled(botId, c.name, on), t('Could not change that connector.'))}
+                    onReads={(on) => void run(() => transport.setAlwaysAllowReads(botId, c.name, on), t('Could not change that.'))}
                     onTest={() => void runTest(c.name)}
-                    onRemove={() => void run(() => transport.remove(botId, c.name), 'Could not disconnect that connector.')}
-                    onTools={(allow) => void run(() => transport.setTools(botId, c.name, allow, server.blockTools), 'Could not save the tools.')}
+                    onRemove={() => void run(() => transport.remove(botId, c.name), t('Could not disconnect that connector.'))}
+                    onTools={(allow) => void run(() => transport.setTools(botId, c.name, allow, server.blockTools), t('Could not save the tools.'))}
                   />
                 ) : (
-                  <ConnectForm entry={c} busy={busy || !overview.builtin.ready} onConnect={(values) => run(() => transport.connect(botId, c.id, values), 'Could not connect that service.')} />
+                  <ConnectForm entry={c} busy={busy || !overview.builtin.ready} onConnect={(values) => run(() => transport.connect(botId, c.id, values), t('Could not connect that service.'))} />
                 )}
               </SettingBlock>
             );
           })}
           {links.map((server) => (
-            <SettingBlock key={server.name} label={server.name} description={[server.url, server.local ? 'Local' : null, server.note].filter(Boolean).join(' · ')}>
+            <SettingBlock key={server.name} label={server.name} description={[server.url, server.local ? t('Local') : null, server.note].filter(Boolean).join(' · ')}>
               <Connected
                 server={server}
                 busy={busy}
                 test={tests[server.name]}
-                onToggle={(on) => void run(() => transport.setEnabled(botId, server.name, on), 'Could not change that connector.')}
-                onReads={(on) => void run(() => transport.setAlwaysAllowReads(botId, server.name, on), 'Could not change that.')}
+                onToggle={(on) => void run(() => transport.setEnabled(botId, server.name, on), t('Could not change that connector.'))}
+                onReads={(on) => void run(() => transport.setAlwaysAllowReads(botId, server.name, on), t('Could not change that.'))}
                 onTest={() => void runTest(server.name)}
-                onRemove={() => void run(() => transport.remove(botId, server.name), 'Could not disconnect that connector.')}
-                onTools={(allow) => void run(() => transport.setTools(botId, server.name, allow, server.blockTools), 'Could not save the tools.')}
+                onRemove={() => void run(() => transport.remove(botId, server.name), t('Could not disconnect that connector.'))}
+                onTools={(allow) => void run(() => transport.setTools(botId, server.name, allow, server.blockTools), t('Could not save the tools.'))}
                 onSignIn={(clientId) => {
                   setSigning(true);
-                  void run(() => transport.signIn(botId, server.name, clientId), 'Could not sign in.').finally(() => setSigning(false));
+                  void run(() => transport.signIn(botId, server.name, clientId), t('Could not sign in.')).finally(() => setSigning(false));
                 }}
-                onSignOut={() => void run(() => transport.signOut(botId, server.name), 'Could not sign out.')}
+                onSignOut={() => void run(() => transport.signOut(botId, server.name), t('Could not sign out.'))}
               />
             </SettingBlock>
           ))}
-          <LinkForm busy={busy} onAdd={(link) => run(() => transport.addLink(botId, link), 'Could not add that link.')} />
+          <LinkForm busy={busy} onAdd={(link) => run(() => transport.addLink(botId, link), t('Could not add that link.'))} />
           <Note>{CONNECTORS_COPY.text}</Note>
           <Note>{CONNECTORS_COPY.custom}</Note>
         </>

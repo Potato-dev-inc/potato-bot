@@ -3,9 +3,10 @@
 // it is offered as a file to save. Nothing is run.
 import { useEffect, useState } from 'react';
 import { save } from '@tauri-apps/plugin-dialog';
+import { t } from '../../../lib/i18n';
 import { ARTIFACT_COPY, type ArtifactPreview, type ArtifactTransport } from '../../../lib/potato-artifacts';
 import { plainError, type PotatoFileCard } from '../../../lib/potato';
-import { formatSize } from '../../../lib/potato-sandbox';
+import { fileSize } from '../../../lib/potato-files';
 
 export interface FileCardProps {
   botId: string;
@@ -30,7 +31,7 @@ export function FileCard({ botId, file, files, onNotify }: FileCardProps) {
         if (alive) setPreview(found);
       },
       (error) => {
-        if (alive) setProblem(plainError(error, 'Could not open the file.'));
+        if (alive) setProblem(plainError(error, t('Could not open the file.')));
       },
     );
     return () => {
@@ -45,7 +46,7 @@ export function FileCard({ botId, file, files, onNotify }: FileCardProps) {
       await files.download(botId, file.id, dest);
       onNotify?.(ARTIFACT_COPY.downloaded(file.name));
     } catch (error) {
-      setProblem(plainError(error, 'Could not save the file.'));
+      setProblem(plainError(error, t('Could not save the file.')));
     }
   };
 
@@ -58,19 +59,19 @@ export function FileCard({ botId, file, files, onNotify }: FileCardProps) {
         <span className="ck-potato-file-name" title={file.name}>
           {file.name}
         </span>
-        <span className="ck-potato-file-size">{formatSize(file.size)}</span>
+        <span className="ck-potato-file-size">{fileSize(file.size)}</span>
       </div>
       <div className="ck-potato-file-actions">
         <button type="button" className="ck-potato-action" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
-          Open
+          {t('Open')}
         </button>
         <button type="button" className="ck-potato-action" onClick={() => void saveFile()}>
-          Save
+          {t('Save')}
         </button>
       </div>
       {open && (
         <div className="ck-potato-file-preview">
-          {!preview && !problem && <p className="ck-sub">Loading...</p>}
+          {!preview && !problem && <p className="ck-loading ck-sub">{t('Loading…')}</p>}
           {showPicture && preview?.image && <img className="ck-potato-file-image" src={preview.image} alt={file.name} />}
           {showText && preview?.text != null && (
             <pre className="ck-potato-file-text">
@@ -80,7 +81,7 @@ export function FileCard({ botId, file, files, onNotify }: FileCardProps) {
           )}
           {preview && !showPicture && !showText && (
             <p className="ck-sub">
-              {file.kind === 'html' ? 'HTML is not shown here. Save it and open it in a browser.' : 'No preview. Save it to open it on your computer.'}
+              {file.kind === 'html' ? t('HTML is not shown here. Save it and open it in a browser.') : t('No preview. Save it to open it on your computer.')}
             </p>
           )}
         </div>

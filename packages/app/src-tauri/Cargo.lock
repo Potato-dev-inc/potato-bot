@@ -2371,6 +2371,7 @@ dependencies = [
  "generic-array",
  "hkdf",
  "hmac",
+ "p256",
  "rand_core 0.6.4",
  "sha2 0.10.9",
  "subtle",
@@ -4816,7 +4817,7 @@ dependencies = [
 
 [[package]]
 name = "puppet_master_app"
-version = "1.0.20"
+version = "1.0.21"
 dependencies = [
  "aes-gcm",
  "anyhow",

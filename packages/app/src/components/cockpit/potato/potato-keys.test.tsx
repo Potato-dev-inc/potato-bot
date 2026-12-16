@@ -3,7 +3,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
-import { isListShortcut, isPanelShortcut, usePotatoKeys } from './potato-keys';
+import { isHelpShortcut, isListShortcut, isNewBotShortcut, isPanelShortcut, usePotatoKeys } from './potato-keys';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,5 +64,78 @@ describe('usePotatoKeys', () => {
     act(() => root.unmount());
     act(() => void window.dispatchEvent(key({ key: 'b', ctrlKey: true })));
     expect(toggleList).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Ctrl/Cmd+N', () => {
+  it('is the New bot key, not with Shift or Alt', () => {
+    expect(isNewBotShortcut(key({ key: 'n', ctrlKey: true }))).toBe(true);
+    expect(isNewBotShortcut(key({ key: 'N', metaKey: true }))).toBe(true);
+    expect(isNewBotShortcut(key({ key: 'n', ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(isNewBotShortcut(key({ key: 'n', ctrlKey: true, altKey: true }))).toBe(false);
+    expect(isNewBotShortcut(key({ key: 'n' }))).toBe(false);
+  });
+
+  it('opens the picker through the page, and does nothing when the page gave no action', () => {
+    const newBot = vi.fn();
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    function WithNew() {
+      usePotatoKeys({ toggleList: () => {}, togglePanel: () => {}, newBot });
+      return null;
+    }
+    act(() => root.render(<WithNew />));
+    const e = key({ key: 'n', ctrlKey: true });
+    act(() => void window.dispatchEvent(e));
+    expect(newBot).toHaveBeenCalledTimes(1);
+    expect(e.defaultPrevented).toBe(true);
+    act(() => root.unmount());
+    const plain = key({ key: 'n', ctrlKey: true });
+    act(() => void window.dispatchEvent(plain));
+    expect(newBot).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('jump keys stand down', () => {
+  function mount(actions: Parameters<typeof usePotatoKeys>[0]) {
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    function P() {
+      usePotatoKeys(actions);
+      return null;
+    }
+    act(() => root.render(<P />));
+    return () => act(() => root.unmount());
+  }
+
+  it('Ctrl+/ and ? open the help, but not while typing and Ctrl+N not in a dialog or another field', () => {
+    expect(isHelpShortcut(key({ key: '/', ctrlKey: true }))).toBe(true);
+    expect(isHelpShortcut(key({ key: '?', shiftKey: true }))).toBe(true);
+    expect(isHelpShortcut(key({ key: '/' }))).toBe(false);
+    const newBot = vi.fn();
+    const help = vi.fn();
+    const stop = mount({ toggleList: () => {}, togglePanel: () => {}, newBot, help });
+    const search = document.createElement('input');
+    const composer = document.createElement('textarea');
+    composer.className = 'ck-potato-field';
+    document.body.append(search, composer);
+    act(() => void search.dispatchEvent(key({ key: 'n', ctrlKey: true })));
+    act(() => void search.dispatchEvent(key({ key: '?', shiftKey: true })));
+    act(() => void composer.dispatchEvent(key({ key: '?', shiftKey: true })));
+    expect(newBot).not.toHaveBeenCalled();
+    expect(help).not.toHaveBeenCalled();
+    act(() => void composer.dispatchEvent(key({ key: 'n', ctrlKey: true })));
+    expect(newBot).toHaveBeenCalledTimes(1);
+    act(() => void document.body.dispatchEvent(key({ key: '?', shiftKey: true })));
+    expect(help).toHaveBeenCalledTimes(1);
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.append(dialog);
+    act(() => void document.body.dispatchEvent(key({ key: 'n', ctrlKey: true })));
+    expect(newBot).toHaveBeenCalledTimes(1);
+    dialog.remove();
+    search.remove();
+    composer.remove();
+    stop();
   });
 });

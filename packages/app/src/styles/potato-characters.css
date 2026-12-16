@@ -1,0 +1,134 @@
+/* Potato characters (components/cockpit/potato/PotatoCharacter.tsx): one flat colour per bot (--pf, a theme bot colour), dark ink eyes.
+   No gradients, no glass. Motion (hover blink, typing bob) only when the person has not asked for less motion. */
+.pf {
+  flex: none;
+  display: block;
+  overflow: visible;
+  --pf-ink: #111;
+  --pf-glint: #fff;
+  --pf-cut: #0b0b0b;
+}
+.pf-body,
+.pf-extra {
+  fill: var(--pf, #c4c4c4);
+}
+.pf-line {
+  fill: none;
+  stroke: var(--pf, #c4c4c4);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+.pf-eye,
+.pf-mouth {
+  fill: var(--pf-ink);
+}
+.pf-mouth--line {
+  fill: none;
+  stroke: var(--pf-ink);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.pf-glint {
+  fill: var(--pf-glint);
+}
+.pf-spots {
+  fill: var(--pf-ink);
+  opacity: 0.2;
+}
+.pf-seam {
+  fill: none;
+  stroke: var(--pf-ink);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  opacity: 0.28;
+}
+.pf-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+/* Light theme: the bot colours are pale greys made for black, so the body goes darker and the eyes turn white. */
+[data-theme='light'] .pf {
+  --pf-ink: #fff;
+  --pf-glint: transparent;
+  --pf-cut: #fff;
+}
+[data-theme='light'] .pf-body,
+[data-theme='light'] .pf-extra {
+  fill: color-mix(in srgb, var(--pf, #c4c4c4) 45%, #000);
+}
+[data-theme='light'] .pf-line {
+  stroke: color-mix(in srgb, var(--pf, #c4c4c4) 45%, #000);
+}
+[data-theme='light'] .pf-spots,
+[data-theme='light'] .pf-seam {
+  opacity: 0.5;
+}
+
+/* A group: up to four of its bots in a little pile. Each has a dark edge so the one behind stays readable. */
+.pf-pile {
+  position: relative;
+  flex: none;
+  display: inline-block;
+}
+.pf-pile > .pf {
+  position: absolute;
+}
+.pf-pile .pf-body,
+.pf-pile .pf-extra,
+.pf-row .pf-body,
+.pf-row .pf-extra {
+  stroke: var(--pf-cut);
+  stroke-width: 3.5;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+.pf-row {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.pf-row > .pf + .pf {
+  margin-left: var(--pf-lap, -6px);
+}
+
+/* A bot's name inside a message: its small character, then the name in its colour. */
+.cockpit .ck-potato-mention {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px 0 3px;
+  border-radius: 8px;
+  background: var(--fill-hover);
+  color: var(--pf, inherit);
+  font-weight: 600;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+.cockpit .ck-potato-mention > .pf {
+  align-self: center;
+}
+[data-theme='light'] .cockpit .ck-potato-mention,
+.cockpit[data-theme='light'] .ck-potato-mention {
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pf:hover .pf-eyes,
+  button:hover .pf-eyes {
+    animation: pf-blink 240ms ease-in-out 1;
+  }
+  .pf.is-working {
+    animation: pf-bob 900ms ease-in-out infinite;
+  }
+}
+@keyframes pf-blink {
+  40%,
+  60% {
+    transform: scaleY(0.12);
+  }
+}
+@keyframes pf-bob {
+  50% {
+    transform: translateY(-8%);
+  }
+}

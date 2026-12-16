@@ -5,6 +5,7 @@ import '../../../../styles/cockpit-potato-ui.css';
 
 export type PillTone = 'strong' | 'quiet' | 'dim';
 
-export function StatusPill({ tone = 'quiet', children }: { tone?: PillTone; children: ReactNode }) {
-  return <span className={`ck-potato-pill ck-potato-pill--${tone}`}>{children}</span>;
+/** `st` names the state for the colour themes (they colour the pill by it); Default ignores it. */
+export function StatusPill({ tone = 'quiet', st, children }: { tone?: PillTone; st?: 'wait' | 'error' | 'asleep'; children: ReactNode }) {
+  return <span className={`ck-potato-pill ck-potato-pill--${tone}`} data-st={st}>{children}</span>;
 }

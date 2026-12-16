@@ -28,6 +28,8 @@ export interface PhoneStatus {
   tunnel: { on: boolean; phase: TunnelPhase; url: string | null; error: string | null };
   firewall: { state: FirewallState; message: string };
   devices: PhoneDevice[];
+  /** The Android app shows the same code before the first sign-in typed on the phone. Null when the key store cannot be read. */
+  signInCode?: string | null;
 }
 
 export interface PairingStart {
@@ -50,12 +52,56 @@ export function phoneErrorText(error: unknown, fallback: string): string {
   return text || fallback;
 }
 
-export interface PhoneApi {
+export type DiscordLink = 'waiting' | 'registering' | 'linked' | 'failed';
+
+export interface DiscordStatus {
+  workerUrl: string | null;
+  redirectUrl: string | null;
+  clientId: string | null;
+  workerUp: boolean;
+  discordSaved: boolean;
+  keysMatch: boolean;
+  link: DiscordLink;
+  linkProblem: string | null;
+  ownerClaimed: boolean;
+  claimOpen: boolean;
+  /** The Cloudflare account the Worker lives in. */
+  accountName?: string | null;
+  /** While Connect Cloudflare runs. */
+  connectStage?: 'tools' | 'browser' | 'setup' | null;
+}
+
+export type DiscordSetupResult = { status: 'pick_account'; accounts: Array<{ id: string; name: string }> } | { status: 'done'; url: string };
+
+export interface DiscordSetupArgs {
+  /** A pasted Cloudflare API token. Sent once, never stored by the UI. Left out: the Connect Cloudflare sign-in is used. */
+  token?: string;
+  accountId?: string;
+  clientId?: string;
+  /** Discord client secret. Sent once, never shown back. */
+  clientSecret?: string;
+}
+
+/** The "Sign in with Discord" commands. */
+export interface DiscordApi {
+  discordStatus(): Promise<DiscordStatus>;
+  discordSetup(args: DiscordSetupArgs): Promise<DiscordSetupResult>;
+  /** Connect Cloudflare: tools, browser sign-in, Worker setup. The token never reaches the page. */
+  discordConnect(accountId?: string): Promise<DiscordSetupResult>;
+  discordConnectCancel(): Promise<void>;
+  /** Opens the system browser itself. */
+  discordClaim(): Promise<void>;
+  discordOwnerReset(): Promise<void>;
+}
+
+export interface PhoneApi extends DiscordApi {
   status(): Promise<PhoneStatus>;
   pairingStart(opts?: { via?: PairVia; relinkDeviceId?: string }): Promise<PairingStart>;
   deviceRevoke(deviceId: string): Promise<PhoneStatus>;
   /** Only the PC can say this; the phone API has no route for it. */
   deviceControlSet(deviceId: string, on: boolean): Promise<PhoneStatus>;
+  /** Starts the phone server (same setting the app saves) when it is off. */
+  enable(): Promise<PhoneStatus>;
   setPort(port: number): Promise<PhoneStatus>;
   setCustomAddress(address: string | null): Promise<PhoneStatus>;
   tunnelSet(on: boolean): Promise<PhoneStatus>;
@@ -68,9 +114,16 @@ export function makePhoneApi(invoke: PhoneInvoke): PhoneApi {
     pairingStart: (opts) => invoke<PairingStart>('phone_pairing_start', { via: opts?.via, relinkDeviceId: opts?.relinkDeviceId }),
     deviceRevoke: (deviceId) => invoke<PhoneStatus>('phone_device_revoke', { deviceId }),
     deviceControlSet: (deviceId, on) => invoke<PhoneStatus>('phone_device_control_set', { deviceId, on }),
+    enable: () => invoke<PhoneStatus>('phone_enable'),
     setPort: (port) => invoke<PhoneStatus>('phone_set_port', { port }),
     setCustomAddress: (address) => invoke<PhoneStatus>('phone_set_custom_address', { address }),
     tunnelSet: (on) => invoke<PhoneStatus>('phone_tunnel_set', { on }),
     firewallAllow: () => invoke<PhoneStatus>('phone_firewall_allow'),
+    discordStatus: () => invoke<DiscordStatus>('phone_discord_status'),
+    discordSetup: (args) => invoke<DiscordSetupResult>('phone_discord_setup', { ...args }),
+    discordConnect: (accountId) => invoke<DiscordSetupResult>('phone_discord_connect', { accountId }),
+    discordConnectCancel: () => invoke<void>('phone_discord_connect_cancel'),
+    discordClaim: () => invoke<void>('phone_discord_claim'),
+    discordOwnerReset: () => invoke<void>('phone_discord_owner_reset'),
   };
 }

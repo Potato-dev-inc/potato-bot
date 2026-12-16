@@ -97,6 +97,16 @@ pub struct StepInfo {
     pub exit: Option<i64>,
 }
 
+/// How long a reply took and which model gave it. Every field is optional: an older brain sends none of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReplyTiming {
+    pub first_token_ms: Option<u64>,
+    pub total_ms: Option<u64>,
+    pub temperature: Option<f64>,
+    /// Set only when the backup model answered instead of the main one.
+    pub backup_model: Option<String>,
+}
+
 /// One event from the brain.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -104,7 +114,7 @@ pub enum Event {
     Typing { conversation_id: String, on: bool },
     Reply { conversation_id: String, in_reply_to: String, segments: Vec<String>, kaomoji: Option<String>, tone: Option<String>, note: bool },
     Mood { mood: String, intensity: u64, energy: u64, hunger: u64 },
-    Usage { model: String, prompt_tokens: u64, completion_tokens: u64, cache_hit_tokens: u64, cache_miss_tokens: u64 },
+    Usage { model: String, prompt_tokens: u64, completion_tokens: u64, cache_hit_tokens: u64, cache_miss_tokens: u64, timing: ReplyTiming },
     HelperRequest { request_id: String, conversation_id: String, task: String, project: Option<String> },
     /// `steps`: tool calls the turn had run before it failed (0 for a turn that did no work, or an older brain).
     Error { code: ErrorCode, conversation_id: Option<String>, in_reply_to: Option<String>, steps: u64 },
@@ -118,6 +128,8 @@ pub enum Event {
     /// One tool started or ended inside a running turn (or the model call is being asked again). Never carries
     /// arguments or results: the tool's name, whether it worked, and one short safe line.
     Progress { conversation_id: String, id: String, tool: String, phase: ProgressPhase, ok: bool, log: Option<String>, info: StepInfo },
+    /// The reply text so far of the turn running now (the whole text each time, "" clears it). Shown live, never saved.
+    Partial { conversation_id: String, text: String },
     /// The brain started working on these sends (read into the running turn, or began a turn for them). Clears "Queued".
     Picked { conversation_id: String, ids: Vec<String> },
     /// A type this version does not know (a later surface's `inbound`, or anything newer). Ignored.
@@ -132,6 +144,11 @@ fn text(value: &Value, key: &str, max: usize) -> Option<String> {
 fn count(value: &Value, key: &str) -> u64 {
     const CEILING: f64 = 10_000_000.0;
     value.get(key).and_then(Value::as_f64).filter(|n| n.is_finite() && *n > 0.0).map(|n| n.min(CEILING) as u64).unwrap_or(0)
+}
+
+/// `count`, but None when the key is missing or not a number.
+fn opt_count(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0).map(|n| n.min(86_400_000.0) as u64)
 }
 
 fn strings(value: &Value, key: &str, max_items: usize, max_chars: usize) -> Vec<String> {
@@ -188,6 +205,12 @@ pub fn parse_event(value: &Value) -> Option<Event> {
             completion_tokens: count(value, "completionTokens"),
             cache_hit_tokens: count(value, "cacheHitTokens"),
             cache_miss_tokens: count(value, "cacheMissTokens"),
+            timing: ReplyTiming {
+                first_token_ms: opt_count(value, "firstTokenMs"),
+                total_ms: opt_count(value, "totalMs"),
+                temperature: value.get("temperature").and_then(Value::as_f64).filter(|t| t.is_finite() && (0.0..=2.0).contains(t)),
+                backup_model: text(value, "backupModel", 80).filter(|m| !m.trim().is_empty()),
+            },
         },
         "helper_request" => {
             let task = text(value, "task", MAX_TASK)?;
@@ -240,6 +263,7 @@ pub fn parse_event(value: &Value) -> Option<Event> {
                 exit: value.get("exit").and_then(Value::as_i64),
             },
         },
+        "partial" => Event::Partial { conversation_id: text(value, "conversationId", 200)?, text: text(value, "text", 4000).unwrap_or_default() },
         "picked" => Event::Picked { conversation_id: text(value, "conversationId", 200)?, ids: strings(value, "ids", 32, 128) },
         other => Event::Unknown(other.chars().take(40).collect()),
     })
@@ -434,6 +458,58 @@ pub fn with_lend(mut item: Value, lend: bool) -> Value {
     item
 }
 
+/// Adds `capabilities.life`: the Life notebook tools are offered on this turn (Labs on, the owner's own private chat, not a
+/// routine). Only added when true, like `lend`. Call after `with_capabilities`.
+pub fn with_life(mut item: Value, life: bool) -> Value {
+    if !life {
+        return item;
+    }
+    if let Some(Value::Object(caps)) = item.get_mut("capabilities") {
+        caps.insert("life".into(), json!(true));
+    }
+    item
+}
+
+/// Adds `capabilities.watch`: wake-ups are on, for an owner's turn or a wake turn. Like `with_lend`, only added when true. wake-core
+pub fn with_watch(mut item: Value, watch: bool) -> Value {
+    if !watch {
+        return item;
+    }
+    if let Some(Value::Object(caps)) = item.get_mut("capabilities") {
+        caps.insert("watch".into(), json!(true));
+    }
+    item
+}
+
+/// Adds `capabilities.workflow`: this turn is one step of a workflow, so the brain offers `workflow_step` (and nothing that sets
+/// things up). Like `with_watch`, only added when true.
+pub fn with_workflow(mut item: Value, on: bool) -> Value {
+    if !on {
+        return item;
+    }
+    if let Some(Value::Object(caps)) = item.get_mut("capabilities") {
+        caps.insert("workflow".into(), json!(true));
+    }
+    item
+}
+
+/// Adds `capabilities.orders`: the owner gave orders for the app of this wake turn, so it may say "this is what they are about". wake-core
+pub fn with_orders(mut item: Value, orders: bool) -> Value {
+    if let Some(Value::Object(caps)) = item.get_mut("capabilities").filter(|_| orders) {
+        caps.insert("orders".into(), json!(true));
+    }
+    item
+}
+
+/// Adds `outside: true` to a `send` or a `sandbox_result`: the turn has read text that came from a notification, so the brain's own
+/// lasting tools (its persona notes, skills, what it thinks of people) are shut for it. Only added when true.
+pub fn with_outside(mut item: Value, outside: bool) -> Value {
+    if outside {
+        item["outside"] = json!(true);
+    }
+    item
+}
+
 /// The answer to a `sandbox_call`. `result` is JSON the dispatcher already cleaned.
 pub fn sandbox_result_ok(call_id: &str, result: Value) -> Value {
     item("sandbox_result", json!({ "callId": call_id, "ok": true, "result": result }))
@@ -451,6 +527,12 @@ pub fn sandbox_result_err(call_id: &str, code: &str, message: &str, needs_you: b
 
 pub fn pause_item(reason: PauseReason) -> Value {
     item("pause", json!({ "reason": reason.as_str() }))
+}
+
+/// The last turns of the owner's chat for a brain that just started: `(role, text)` pairs, role `user` or `assistant`.
+pub fn history_item(conversation_id: &str, turns: &[(&str, String)]) -> Value {
+    let turns: Vec<Value> = turns.iter().map(|(role, text)| json!({ "role": role, "text": cut(text, MAX_SEND_TEXT) })).collect();
+    item("history", json!({ "conversationId": conversation_id, "turns": turns }))
 }
 
 pub fn resume_item() -> Value {

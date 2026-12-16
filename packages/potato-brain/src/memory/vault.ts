@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface Jot {
   path: string;
@@ -127,8 +127,17 @@ export function readWindow(root: string, relPath: string, fromLine: number, coun
 
 export function readDoc(root: string, relPath: string): string {
   const full = resolveInside(root, relPath);
-  return readFileSync(full, "utf8").replace(/\r\n?/g, "\n");
+  const text = readFileSync(full, "utf8").replace(/\r\n?/g, "\n");
+  return OWN_LISTS.test(relative(resolve(root), full).replace(/\\/g, "/")) ? text.split("\n").map((l) => (FROM_OUTSIDE.test(l) ? "" : l)).join("\n") : text;
 }
+
+/** The files the app keeps for the owner, where a line may have come from a phone notification. */
+const OWN_LISTS = /(?:^|\/)(?:nodes\/life\/[^/]+|open-work)\.md$/i;
+/**
+ * Such a line, as the app marks it (`life/mod.rs` is_outside, `watch/mod.rs` todo_mark). Memory leaves it out (the line number stays):
+ * memory gives text with no mark, so only the app's own tools, which mark the turn, hand these lines over.
+ */
+const FROM_OUTSIDE = / \| src=(?:notification:|chat after a notification)|\(from a .+ notification\) /;
 
 export function appendLine(root: string, relPath: string, line: string): void {
   const full = resolveInside(root, relPath);

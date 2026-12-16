@@ -1,11 +1,12 @@
 // Spaces (Labs `spaces_enabled`): the people column. Presence comes only from the space data (online, away, offline).
 import type { ReactNode } from 'react';
 import type { PresenceState, SpaceDetailBot, SpaceMember } from '../../lib/spaces';
+import { t } from '../../lib/i18n';
 
 const LABEL: Record<PresenceState, string> = { online: 'Online', away: 'Away', offline: 'Offline' };
 
 export function PresenceDot({ state }: { state: PresenceState }) {
-  return <span className={`ck-spaces-dot is-${state}`} role="img" aria-label={LABEL[state]} title={LABEL[state]} />;
+  return <span className={`ck-spaces-dot is-${state}`} role="img" aria-label={t(LABEL[state])} title={t(LABEL[state])} />;
 }
 
 const ORDER: Record<PresenceState, number> = { online: 0, away: 1, offline: 2 };
@@ -36,31 +37,31 @@ export interface MemberListProps {
 export function MemberList({ members, open = false, menu, bots = [] }: MemberListProps) {
   const sorted = sortMembers(members);
   return (
-    <aside className={`ck-spaces-members ck-spaces-people${open ? ' is-open' : ''}`} aria-label="People">
-      <h2 className="ck-spaces-feed-title">People ({members.length})</h2>
+    <aside className={`ck-spaces-members ck-spaces-people${open ? ' is-open' : ''}`} aria-label={t('People')}>
+      <h2 className="ck-spaces-feed-title">{t('People ({n})', { n: members.length })}</h2>
       <ul>
         {sorted.map((m) => (
           <li key={m.member} className={`ck-spaces-member${m.blocked ? ' is-blocked' : ''}`}>
             <PresenceDot state={m.presence} />
             <span className="ck-spaces-member-name">
               {m.name}
-              {m.isMe ? ' (you)' : ''}
+              {m.isMe ? ` ${t('(you)')}` : ''}
             </span>
-            {m.role === 'owner' && <span className="ck-spaces-role">Owner</span>}
-            {m.blocked && <span className="ck-spaces-role">Blocked</span>}
+            {m.role === 'owner' && <span className="ck-spaces-role">{t('Owner')}</span>}
+            {m.blocked && <span className="ck-spaces-role">{t('Blocked')}</span>}
             {menu?.(m)}
           </li>
         ))}
       </ul>
       {bots.length > 0 && (
         <>
-          <h2 className="ck-spaces-feed-title ck-spaces-subhead">Bots</h2>
-          <ul aria-label="Bots">
+          <h2 className="ck-spaces-feed-title ck-spaces-subhead">{t('Bots')}</h2>
+          <ul aria-label={t('Bots')}>
             {bots.map((b) => (
               <li key={b.id} className={`ck-spaces-botmember${b.muted ? ' is-muted' : ''}`}>
                 <span className="ck-spaces-botmark" aria-hidden="true" />
                 <span className="ck-spaces-member-name">{b.name}</span>
-                <span className="ck-spaces-role">Bot · {b.ownerName}{b.mine ? ' (yours)' : ''}{b.muted ? ' · Hidden' : ''}</span>
+                <span className="ck-spaces-role">{t('Bot · {name}', { name: b.ownerName })}{b.mine ? ` ${t('(yours)')}` : ''}{b.muted ? ` · ${t('Hidden')}` : ''}</span>
               </li>
             ))}
           </ul>

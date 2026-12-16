@@ -317,12 +317,31 @@ impl std::fmt::Debug for ScreenSrc {
     }
 }
 
+/// The token the relay puts in the guest websocket's address (Panacea: the guest's screen servers have no password of their own and
+/// a websockify in front of each checks this). It prints nothing and is read once with `as_str`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayToken(String);
+
+impl RelayToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RelayToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RelayToken(..)")
+    }
+}
+
 /// What a link is allowed to reach right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
-    /// The guest's websocket forward on this computer.
+    /// The guest's websocket forward on this computer (for Panacea, the one that matches the link's mode).
     pub port: u16,
     pub claims: Claims,
+    /// Panacea only: what the relay adds to the guest websocket's address. `None` for the computers whose page types the password.
+    pub token: Option<RelayToken>,
 }
 
 /// The header words and buttons of the Computer panel.
@@ -333,6 +352,8 @@ pub struct ScreenState {
     /// `free`, `bot` ("<bot> is using it"), `you` ("You have control") or `needs_you` ("Needs you").
     pub phase: &'static str,
     pub bot: Option<String>,
+    /// The holder's name, filled in by the command layer (the hub knows ids only).
+    pub bot_name: Option<String>,
     pub card_id: Option<String>,
     pub reason: Option<String>,
     /// When the "Needs you" card runs out.
@@ -487,6 +508,7 @@ impl ScreenHub {
             enabled: self.enabled(),
             phase,
             bot,
+            bot_name: None,
             card_id,
             reason: card.map(|c| c.reason.clone()),
             card_expires_ms: card.map(|c| c.expires_ms),
@@ -612,8 +634,10 @@ impl ScreenHub {
             a: audience.wire(),
         };
         let sealed = self.key.seal(&claims);
-        let password = fragment_password(&secrets, mode);
-        Ok(ScreenSrc(format!("{root}/{sealed}/embed.html{query}#vnc={password}")))
+        // A token-gated screen (Panacea) has no password for the page: the relay adds the token, so none is put in the address.
+        // The fragment stays so the viewer can still read `&fast=1` after it.
+        let fragment = if target.view_only_port.is_some() { "gated=1".to_string() } else { format!("vnc={}", fragment_password(&secrets, mode)) };
+        Ok(ScreenSrc(format!("{root}/{sealed}/embed.html{query}#{fragment}")))
     }
 
     /// The sandbox is up and has passwords to give (what `link_at` needs before it makes a link), without making one.
@@ -671,7 +695,16 @@ impl ScreenHub {
                 }
             }
         }
-        Ok(Grant { port: target.view_port, claims: claims.clone() })
+        let (port, token) = match (target.view_only_port, &target.passwords) {
+            // A token-gated screen: the view-only link gets the view-only websocket and the view password, the control link the other pair.
+            (Some(view_only), Some(secrets)) => {
+                let port = if claims.m == Mode::View { view_only } else { target.view_port };
+                (port, Some(RelayToken(fragment_password(secrets, claims.m))))
+            }
+            (Some(_), None) => return Err(ScreenError::NotRunning),
+            (None, _) => (target.view_port, None),
+        };
+        Ok(Grant { port, claims: claims.clone(), token })
     }
 }
 

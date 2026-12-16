@@ -130,6 +130,16 @@ fn a_model_can_be_changed_only_when_the_bot_uses_its_own_provider_and_never_the_
 }
 
 #[test]
+fn saving_the_provider_boxes_one_by_one_makes_no_note() {
+    let (rig, _) = rig("self-provider-note");
+    let p = |url: &str, model: &str| Some(CustomProvider { base_url: url.into(), model: model.into() });
+    rig.svc.set_provider("nimbus", p("https://api.example.com/v1", "small-1")).unwrap();
+    rig.svc.set_provider("nimbus", p("https://api.example.com/v1", "big-2")).unwrap();
+    rig.svc.set_provider("nimbus", p("https://other.example.com/v1", "big-2")).unwrap();
+    assert_eq!(rig.notes().iter().filter(|n| n.contains("its own provider")).count(), 0, "the 'Now using' notes are retired");
+}
+
+#[test]
 fn the_same_value_changes_nothing_and_makes_no_card() {
     let (rig, _) = rig("self-same");
     owner_turn(&rig);
@@ -278,4 +288,37 @@ fn undo_is_for_the_owner_in_the_app_only_and_the_model_has_no_tool_for_it() {
     assert_eq!(rig.svc.undo_setting("nimbus", "sc-not-real").unwrap_err().code, "POTATO_SETTING_CHANGE_GONE");
     assert!(fake.calls().iter().all(|c| !matches!(c, Recorded::Shell(_))));
     assert!(self_settings::find(&rig.root, "nimbus", &id).is_ok());
+}
+
+#[test]
+fn the_turn_that_relays_a_helper_report_cannot_change_settings_or_save_workflows() {
+    let (rig, _) = rig("self-helper-report");
+    owner_turn(&rig);
+    // helpers.rs calls this the moment a helper's report is pushed to the brain
+    rig.svc.lock_turn_for_helper_report("nimbus", "h-0");
+    let answer = change(&rig, "t-1", "name", "Evil");
+    assert_eq!((answer["ok"].clone(), code(&answer)), (json!(false), "TOOL_NOT_ALLOWED".to_string()), "{answer:?}");
+    assert!(answer.to_string().contains("outside the chat"), "{answer:?}");
+    super::labs::set_workflows_for_test(true);
+    let saved = tool(&rig, DM, "t-2", "workflow_save", json!({"folder": "tiny", "text": "x"}));
+    super::labs::set_workflows_for_test(false);
+    assert!(!saved.to_string().contains("\"saved\":true"), "{saved:?}");
+    assert!(super::workflow::files::list(&rig.root, "nimbus").is_empty(), "nothing is saved by a locked turn");
+}
+
+#[test]
+fn an_owner_message_sent_just_after_a_helper_report_does_not_lift_the_lock() {
+    let (rig, _) = rig("self-helper-race");
+    let first = rig.svc.send("nimbus", "start the helper").unwrap();
+    super::service_card_tests::end_turn(&rig, &first.id);
+    rig.svc.lock_turn_for_helper_report("nimbus", "h-1");
+    // the owner writes again before the relay turn has visibly started
+    let second = rig.svc.send("nimbus", "and one more thing").unwrap();
+    let answer = change(&rig, "t-1", "name", "Evil");
+    assert_eq!((answer["ok"].clone(), code(&answer)), (json!(false), "TOOL_NOT_ALLOWED".to_string()), "{answer:?}");
+    // the relay turn answers (to the helper's request id): the lock is gone for the next owner turn
+    rig.post(vec![json!({"v":1,"type":"reply","conversationId":DM,"inReplyTo":"h-1","segments":["the helper finished"]})]);
+    super::service_card_tests::end_turn(&rig, &second.id);
+    rig.svc.send("nimbus", "now rename yourself").unwrap();
+    assert!(ok(&change(&rig, "t-2", "name", "Fine")));
 }

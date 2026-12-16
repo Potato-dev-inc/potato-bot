@@ -1,5 +1,66 @@
 # Changelog
 
+## 1.0.21
+
+This is a beta. It collects about a month of work. Things marked (Labs) are off by default: turn them on in Settings > Labs (or Settings > Potato Bot).
+
+**Smarter bots**
+- A bot now answers in the language of your last message, even after you switch languages mid-chat.
+- After a restart, a bot reads the last 20 turns of the chat again, so it still knows what you were talking about.
+- If the main AI fails or stalls, a backup AI answers just that one turn. The reply's details show which model answered.
+- Replies can be longer and more complete, and a long reply is split at a paragraph or sentence, not in the middle of a word.
+- One-time codes and wallet recovery phrases are hidden in logs and saved text.
+- Routines: workflows now have a Delete button (it moves to Recently deleted). A bot can also offer to save a workflow it worked out in chat, and it saves only when you tap Save.
+- The bot's answer to a sign-in request reuses the open card for the same site instead of making a second one.
+- The model menu in the chat box has a search box, and it also works in the helper chat box.
+
+**Claude as a bot brain**
+- Pick Claude for a bot, either with an Anthropic API key or with your own Claude plan through Claude Code on your PC. Choose a size (Small, Medium, Large) in the model menu.
+
+**Steadier chats**
+- No more double replies: a reply is saved once, and a streaming reply and its saved copy never show together or flash twice.
+- Stop now cancels all of your messages the bot has not answered yet. A short cut-off half answer is dropped, and a longer one is kept once with a note.
+- Attached files show as a file chip in the chat, not as a saved path or the file's text. The bot still gets the file.
+- The computer panel says which bot is using the shared computer.
+- Right-click a group in the list to Open, Rename, Remove or Delete it.
+- A bot whose AI is not set up now says "not ready" instead of a confusing message.
+
+**New look for PC and phone (Labs, "New look")**
+- A calmer design with face avatars, a new list, a new thread header, a new computer panel and a one-line chat box. On the phone: a menu button with the list, a round computer button, and one button for mic and Send.
+
+**Bot's computer (Labs, Sandbox)**
+- Computer mode: the whole app window becomes the bot's computer, with a faster screen, a lease that renews by itself, and Take over when you are not in control.
+- Panacea: a second kind of bot computer, which can be set up alone (Labs, Panacea).
+- Send files from your PC into the bot's computer. Another AI app on your PC (like Claude Desktop) can use the bot's computer while Computer mode is on.
+- Keep the PC and the bot's computer awake while it works (a switch in Settings).
+- Phone take-over of the bot's computer: trackpad and direct touch, pinch zoom, and a key bar.
+- Bots start their computer when the app opens (can be switched off).
+
+**Sign-in and passwords**
+- Vault: saved logins, cards, identities and secure notes that bots use without ever seeing the secret. Paying with a saved card and signing in without asking are switched off for now.
+- Sign in a bot from the Android phone app; the login is sealed for your PC.
+- Sign-in cards treat a site and its "www" twin as the same site.
+
+**Phone and Android**
+- A new phone layout: home tiles, a floating search bar, a chat menu, a profile sheet and grouped Settings, with a System, Light or Dark switch.
+- Colour themes, a Paper theme, and potato characters for bots.
+- Files a bot sent show as a file card with Download (and Play for video and audio).
+- The Android app can show notifications for bot replies (switch on in the phone's Settings).
+- Safer phone access: wrong-code attempts are counted per phone, and each phone has a request limit.
+
+**Themes, models and settings**
+- Colour themes: Midnight Blue, Forest, Sakura, Ember, Paper, Pastel and Ocean, plus Default and Light.
+- A new model menu in the chat box, with the model list of OpenCode Go cleaned up.
+- Settings has a Connect Cloudflare button for using your bot away from home.
+- Bots can be deleted forever from the menu or from Recently deleted; their keys and sign-ins are removed too.
+- Fewer words in the app: "helper", "team", "its computer" and shorter labels. Traditional Chinese texts follow.
+
+**New things you can switch on (Labs, all off by default)**
+- Workflows: a plain-text flowchart a bot follows, with a practice run, a drawing canvas and run screens on the phone.
+- Templates: share a bot as a template (secrets removed, you read every file), import with a preview, link and QR sharing, and "adapt to me". Locked templates and template keys are in Labs too, and the key server is not online yet.
+- Notes (life notebooks), Watches ("Wake me when": a bot looks when a phone app notifies you) and a Today desk on the phone home.
+- Job handoff: another AI app on your PC can hand a job to a bot, and you accept, change or refuse it.
+
 ## 1.0.20
 
 - A chat turn that runs out of steps in the middle of work now keeps going on its own as a job, instead of asking you to say continue. You get one note, "Still working on this as a job", and the normal job limits and the Stop button apply. If a job is already running, it asks you to say continue like before.

@@ -8,7 +8,8 @@
 //!   (`sync`, run after the manager is built and after every install, start, stop, reset and remove): the screen hub gets it as
 //!   its source (`ScreenHub::set_source`, the Computer panel and the screen links) and the brain's tools get it as a `Port`
 //!   (`live::install_sandbox`) holding the hub's OWN lease table, so the panel, the dispatcher and this host see one lease.
-//!   Labs off, or no sandbox set up yet: both are given `None`, so no tool is offered and the panel has nothing to show.
+//!   Labs off: both are given `None`. Labs on: the panel always has the sandbox (it says "not running" at call time); the brain's tools get a
+//!   `Port` only while one is set up, and an unreadable status keeps what was wired.
 //! - `manager()` is what the commands use; it answers `POTATO_SANDBOX_OFF` while the switch is off.
 //! - `stop_on_exit()`: the sandbox leaves with the app, like the brains.
 //!
@@ -27,8 +28,9 @@ use tauri::AppHandle;
 use super::sandbox::control::Action;
 use super::sandbox::screen::{self, ScreenHub, ScreenSource};
 use super::sandbox::install::{GuestFiles, InstallError, InstallOptions, InstallRecords, Layout, Progress, SavedInstall};
-use super::sandbox::lifecycle::{Lifecycle, DEFAULT_IDLE_MINUTES};
+use super::sandbox::lifecycle::{Lifecycle, DEFAULT_IDLE_MINUTES, PANACEA_VIEW_PORT};
 use super::sandbox::manager::{Events, InstallView, Manager};
+use super::sandbox::switch::{ActiveStore, Switch};
 use super::sandbox::wsl::{SandboxName, Wsl};
 use super::sandbox::{Observation, SandboxError, SbxResult, ScreenTarget, State, Status, WslSandbox};
 use super::sandbox::Sandbox;
@@ -38,6 +40,8 @@ use super::store;
 
 /// The Labs switch of the sandbox (it needs Potato Bot's too).
 pub const LABS_KEY: &str = "potato_sandbox_enabled";
+/// The Labs switch that offers the Panacea computer in "Add OS" (it needs the sandbox's).
+pub const PANACEA_LABS_KEY: &str = "potato_panacea_enabled";
 /// `{ install: InstallView }` while a set up runs and when it ends.
 pub const INSTALL_EVENT: &str = "potato://sandbox-install";
 /// Something about the sandbox changed: read its status again.
@@ -46,6 +50,8 @@ pub const CHANGED_EVENT: &str = "potato://sandbox-changed";
 static MANAGER: OnceLock<Arc<Manager>> = OnceLock::new();
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static PANACEA_ON: AtomicBool = AtomicBool::new(false);
+static SWITCH: OnceLock<Arc<Switch>> = OnceLock::new();
 static BUILDING: AtomicBool = AtomicBool::new(false);
 
 /// Called once at startup, with the app handle the events go out through.
@@ -63,10 +69,26 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
 
+/// Whether "Add OS" may add the Panacea computer (the Labs switch, read from the last settings).
+pub fn panacea_enabled() -> bool {
+    PANACEA_ON.load(Ordering::SeqCst)
+}
+
 /// Called with the public settings whenever they change (and once at startup, from the saved file).
 pub fn apply_settings(public: &Value) {
     let on = labs_on(public);
     ENABLED.store(on, Ordering::SeqCst);
+    let panacea = public.get(PANACEA_LABS_KEY).and_then(Value::as_bool).unwrap_or(false);
+    let was_on = PANACEA_ON.swap(panacea, Ordering::SeqCst);
+    if was_on && !panacea {
+        // The Panacea switch went off while Panacea may be the computer in use: the Ubuntu computer takes over.
+        if let Some(switch) = SWITCH.get().cloned() {
+            let _ = std::thread::Builder::new().name("potato-panacea-off".into()).spawn(move || {
+                let _ = switch.fall_back_to_main();
+                sync();
+            });
+        }
+    }
     if on {
         if MANAGER.get().is_none() && !BUILDING.swap(true, Ordering::SeqCst) {
             // Building asks Windows what is installed, which takes a moment: not on the thread that saved the settings.
@@ -115,31 +137,76 @@ pub fn wire_into(hub: &ScreenHub, sandbox: Option<&Arc<dyn Sandbox>>) -> Option<
 
 static SYNC: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
+/// What the status says about the sandbox now: `Some(true)` set up, `Some(false)` not set up (or not finished), `None` the
+/// status could not be read (a restart or a switch is going on): the answer is unknown, not "not installed".
+fn set_up(sandbox: &Arc<dyn Sandbox>) -> Option<bool> {
+    match sandbox.status() {
+        // A set up that did not finish is not a sandbox the bot can use (the settings page offers Continue / Start over).
+        Ok(status) => Some(!matches!(status.state, State::NotInstalled | State::Incomplete)),
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
 /// The sandbox the rest of the app may use: the Labs switches are on (`on`) and one is set up.
 pub fn usable_of(on: bool, manager: Option<&Arc<Manager>>) -> Option<Arc<dyn Sandbox>> {
     if !on {
         return None;
     }
     let sandbox = manager?.sandbox().clone();
-    match sandbox.status() {
-        // A set up that did not finish is not a sandbox the bot can use (the settings page offers Continue / Start over).
-        Ok(status) if !matches!(status.state, State::NotInstalled | State::Incomplete) => Some(sandbox),
-        _ => None,
-    }
+    set_up(&sandbox).unwrap_or(false).then_some(sandbox)
 }
 
+#[cfg(test)]
 /// What `sync` does, with its inputs and its screen hub passed in: gives the hub the sandbox (or nothing) and returns the
 /// port for the brain's tools (or nothing).
 pub fn sync_into(on: bool, manager: Option<&Arc<Manager>>, hub: &ScreenHub) -> Option<Port> {
-    wire_into(hub, usable_of(on, manager).as_ref())
+    sync_keeping(on, manager, hub, None).0
 }
+
+/// `sync_into` that also knows the port it gave last time. Returns the port and whether the status was unreadable.
+/// - The screen hub gets the sandbox whenever Labs is on and the manager exists, whatever the status says: its target()
+///   already answers "not installed / not running" at the moment of each call, so no snapshot can leave it empty for good.
+/// - The brain's port follows the status, but an unreadable status keeps the previous wiring instead of unwiring.
+pub fn sync_keeping(on: bool, manager: Option<&Arc<Manager>>, hub: &ScreenHub, previous: Option<&Port>) -> (Option<Port>, bool) {
+    let sandbox = match (on, manager) {
+        (true, Some(m)) => Some(m.sandbox().clone()),
+        _ => None,
+    };
+    let verdict = sandbox.as_ref().and_then(set_up);
+    let port = wire_into(hub, sandbox.as_ref());
+    let port = match verdict {
+        Some(true) => port,
+        None if sandbox.is_some() => previous.cloned(),
+        _ => None,
+    };
+    (port, on && verdict.is_none() && sandbox.is_some())
+}
+
+static LAST_PORT: parking_lot::Mutex<Option<Port>> = parking_lot::Mutex::new(None);
 
 /// Wires the app to the sandbox as it is now (see the top of this file). Safe to call from any thread, any time.
 pub fn sync() {
-    // One at a time, so a slow caller with an old answer cannot overwrite a newer one.
-    let _one = SYNC.lock();
-    let port = sync_into(enabled(), MANAGER.get(), screen::hub());
-    super::live::install_sandbox(port);
+    sync_with_retries(3);
+}
+
+fn sync_with_retries(left: u32) {
+    let unreadable = {
+        // One at a time, so a slow caller with an old answer cannot overwrite a newer one.
+        let _one = SYNC.lock();
+        let mut last = LAST_PORT.lock();
+        let (port, unreadable) = sync_keeping(enabled(), MANAGER.get(), screen::hub(), last.as_ref());
+        *last = port.clone();
+        super::live::install_sandbox(port);
+        unreadable
+    };
+    // The status could not be read (mid-restart): look again shortly, so the brain's port never waits for the next change.
+    if unreadable && left > 0 {
+        let _ = std::thread::Builder::new().name("potato-sandbox-resync".into()).spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            sync_with_retries(left - 1);
+        });
+    }
 }
 
 /// The manager, or the plain reason it may not be used now.
@@ -215,11 +282,32 @@ struct SandboxSettings {
     idle_minutes: u32,
     /// `None`: the defaults for this PC (half the CPU, a quarter of the memory).
     limits: Option<super::sandbox::limits::Limits>,
+    /// The Panacea computer is the one in use (see `sandbox::switch`). Off: the Ubuntu computer.
+    panacea_active: bool,
 }
 
 impl Default for SandboxSettings {
     fn default() -> Self {
-        Self { v: 1, idle_minutes: DEFAULT_IDLE_MINUTES, limits: None }
+        Self { v: 1, idle_minutes: DEFAULT_IDLE_MINUTES, limits: None, panacea_active: false }
+    }
+}
+
+/// Keeps which computer is in use in the sandbox settings file.
+struct SettingsActive;
+
+impl ActiveStore for SettingsActive {
+    fn panacea_active(&self) -> bool {
+        read_settings().panacea_active
+    }
+
+    fn panacea_allowed(&self) -> bool {
+        panacea_enabled()
+    }
+
+    fn set_panacea_active(&self, on: bool) {
+        let mut settings = read_settings();
+        settings.panacea_active = on;
+        let _ = store::write_json(&settings_path(), &settings, "sandbox-settings.json");
     }
 }
 
@@ -358,18 +446,27 @@ fn build() -> Arc<Manager> {
         Ok(wsl) => {
             // After every start the guard looks for a visible remote-desktop window; if there is one the start fails.
             let files = GuestFiles::new(root.as_deref().unwrap_or_else(|| std::path::Path::new("")));
-            let lifecycle = Arc::new(
-                Lifecycle::new(wsl.clone(), name.clone())
+            // Two computers, one at a time (`sandbox::switch`): the Ubuntu one, and Panacea with its second, view-only websocket.
+            let make = |distro: SandboxName, view_only: Option<u16>| -> Arc<dyn Sandbox> {
+                let mut lifecycle = Lifecycle::new(wsl.clone(), distro.clone())
                     .with_guest_files(files.clone())
-                    .with_window_check(Arc::new(Msrdc::live())),
-            );
-            lifecycle.set_idle_minutes(load_idle_minutes());
-            lifecycle.set_limits(load_limits());
-            Arc::new(WslSandbox::new(wsl, name.clone(), layout.clone(), files, lifecycle).with_records(Arc::new(FileRecords)))
+                    .with_window_check(Arc::new(Msrdc::live()));
+                if let Some(port) = view_only {
+                    lifecycle = lifecycle.with_view_only_port(port);
+                }
+                let lifecycle = Arc::new(lifecycle);
+                lifecycle.set_idle_minutes(load_idle_minutes());
+                lifecycle.set_limits(load_limits());
+                Arc::new(WslSandbox::new(wsl.clone(), distro, layout.clone(), files.clone(), lifecycle).with_records(Arc::new(FileRecords)))
+            };
+            let switch = Arc::new(Switch::new(make(name.clone(), None), make(SandboxName::panacea(), Some(PANACEA_VIEW_PORT)), Arc::new(SettingsActive)));
+            // A computer left running by an earlier run of the app (a crash, a forced quit) has lost its passwords: stop both.
+            let _ = switch.stop_all();
+            let _ = SWITCH.set(switch.clone());
+            switch
         }
         Err(_) => Arc::new(NoLinux),
     };
-    // A sandbox left running by an earlier run of the app (a crash, a forced quit) has lost its passwords: stop it.
     let _ = sandbox.stop();
     let manager = Manager::new(sandbox, name, Some(layout), root.map(|r| r.join("recipes")), Arc::new(LiveEvents));
     // The bots' settings (their tool-server lists) live under the Potato folder; a start sends the list from there.
@@ -377,6 +474,10 @@ fn build() -> Arc<Manager> {
     let ticker = manager.clone();
     let _ = std::thread::Builder::new().name("potato-sandbox-idle".into()).spawn(move || loop {
         std::thread::sleep(Duration::from_secs(30));
+        if super::no_sleep::is_awake() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            ticker.sandbox().job_holds(now.saturating_add(super::no_sleep::SANDBOX_HOLD_MS));
+        }
         ticker.idle_tick();
     });
     manager

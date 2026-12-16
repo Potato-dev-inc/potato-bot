@@ -6,15 +6,17 @@
 //!   MIT), with a random 24-byte nonce and the envelope header as associated data.
 //! - **Sealing a key or a join request to one device:** HPKE (RFC 9180) base mode,
 //!   DHKEM(X25519, HKDF-SHA256) + HKDF-SHA256 + ChaCha20-Poly1305, `hpke` 0.12 (MIT OR Apache-2.0).
+//! - **Opening a sign-in from the Android app:** the same HPKE with DHKEM(P-256, HKDF-SHA256) + HKDF-SHA256 +
+//!   AES-128-GCM, because Android 8 has P-256 and AES-GCM built in, but not X25519 or ChaCha20-Poly1305.
 //! - **Invite code proof:** HMAC-SHA256 (`hmac` 0.12, RustCrypto), so the relay never sees the code.
 //!
 //! Padding: an envelope's plaintext is padded to 1, 4 or 16 KiB, so its size says little.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use hpke::aead::ChaCha20Poly1305 as HpkeChaCha;
+use hpke::aead::{AesGcm128, ChaCha20Poly1305 as HpkeChaCha};
 use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::{DhP256HkdfSha256, X25519HkdfSha256};
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 use rand::RngCore;
 
@@ -103,6 +105,47 @@ pub fn hpke_open(secret: &KemSecret, enc: &[u8], info: &[u8], ct: &[u8]) -> Resu
     let enc = <X25519HkdfSha256 as hpke::Kem>::EncappedKey::from_bytes(enc).map_err(|_| CryptoError("bad sealed key"))?;
     hpke::single_shot_open::<HpkeChaCha, HkdfSha256, X25519HkdfSha256>(&OpModeR::Base, &sk, &enc, info, ct, b"")
         .map_err(|_| CryptoError("could not open: not sealed to this device, or changed"))
+}
+
+// ------------------------------------------------------------------- P-256, for the Android app
+
+type P256Private = <DhP256HkdfSha256 as hpke::Kem>::PrivateKey;
+
+/// A P-256 secret for HPKE (32 bytes).
+pub struct P256Secret(P256Private);
+
+impl P256Secret {
+    pub fn generate() -> Self {
+        Self(DhP256HkdfSha256::gen_keypair(&mut rand::rngs::OsRng).0)
+    }
+
+    pub fn from_bytes(bytes: &[u8; 32]) -> Option<Self> {
+        P256Private::from_bytes(bytes).ok().map(Self)
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.0.to_bytes().into()
+    }
+
+    /// The public key, uncompressed (65 bytes, first byte 4).
+    pub fn public(&self) -> Vec<u8> {
+        DhP256HkdfSha256::sk_to_pk(&self.0).to_bytes().to_vec()
+    }
+
+    /// Opens an HPKE base-mode message (P-256, HKDF-SHA256, AES-128-GCM) sealed to this key under `info`.
+    pub fn open(&self, enc: &[u8], info: &[u8], ct: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let enc = <DhP256HkdfSha256 as hpke::Kem>::EncappedKey::from_bytes(enc).map_err(|_| CryptoError("bad sealed key"))?;
+        hpke::single_shot_open::<AesGcm128, HkdfSha256, DhP256HkdfSha256>(&OpModeR::Base, &self.0, &enc, info, ct, b"")
+            .map_err(|_| CryptoError("could not open: not sealed to this key, or changed"))
+    }
+}
+
+/// What the Android app does, for tests: seal to a P-256 public key. Returns the encapsulated key and the ciphertext.
+#[cfg(test)]
+pub fn p256_seal(public: &[u8], info: &[u8], plaintext: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let pk = <DhP256HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(public).unwrap();
+    let (enc, ct) = hpke::single_shot_seal::<AesGcm128, HkdfSha256, DhP256HkdfSha256, _>(&OpModeS::Base, &pk, info, plaintext, b"", &mut rand::rngs::OsRng).unwrap();
+    (enc.to_bytes().to_vec(), ct)
 }
 
 // ------------------------------------------------------------------------------------ the AEAD

@@ -36,6 +36,7 @@ fn approval(command: &str) -> New {
         connector: None,
         login: None,
         mcp_add: None,
+        vault: None,
         speaker: "Nimbus".to_string(),
         home: None,
     }
@@ -54,6 +55,7 @@ fn question(text: &str, choices: &[&str]) -> New {
         connector: None,
         login: None,
         mcp_add: None,
+        vault: None,
         speaker: "Nimbus".to_string(),
         home: None,
     }
@@ -390,4 +392,20 @@ fn keep_going_adds_one_more_period_of_the_same_size_and_stop_stops() {
     let job = jobs::load(&root, "nimbus").unwrap();
     assert_eq!((job.status, job.stop_reason.as_deref()), (Status::Stopped, Some(jobs::reason::TIME_LIMIT)));
     assert_eq!((job.extra_ms, job.extra_nano), (0, 0), "Stop grants nothing");
+}
+
+#[test]
+fn a_read_error_is_not_a_damaged_file_and_nothing_is_moved_aside() {
+    let root = temp("readerr");
+    let file = store::state_dir(&root, "nimbus").unwrap().join(FILE);
+    std::fs::create_dir_all(&file).unwrap(); // reading a directory as a file fails with an I/O error, not bad JSON
+    assert!(open_cards(&root, "nimbus").is_empty());
+    assert!(file.is_dir(), "left where it was");
+    assert!(!store::state_dir(&root, "nimbus").unwrap().join(ASIDE_FILE).exists());
+    // a save in that state is refused and never replaces what is there
+    assert!(raise(&root, "nimbus", approval("git push"), 5_000).is_err());
+    assert!(file.is_dir(), "the original is untouched");
+    // once it reads again, saving works
+    std::fs::remove_dir(&file).unwrap();
+    assert!(raise(&root, "nimbus", approval("git push"), 6_000).is_ok());
 }

@@ -3,6 +3,7 @@
 // turns it into the words the page shows. `fakeUsageTransport` is the in-memory twin for tests.
 import { invoke } from '@tauri-apps/api/core';
 import { dollars, plainError } from './potato';
+import { getLocale, t } from './i18n';
 
 /** One nano-dollar is a billionth of a dollar; one cent is 10,000,000 of them. */
 export const NANO_PER_CENT = 10_000_000;
@@ -78,7 +79,7 @@ export const EMPTY_TOTALS: UsageTotals = { messages: 0, tokens: 0, costNano: 0, 
 /** Dollars from nano-dollars, two decimals. A few cents or less shows as "Under $0.01" rather than "$0.00". */
 export function moneyText(nano: number): string {
   const value = Math.max(0, nano) / (NANO_PER_CENT * 100);
-  if (value > 0 && value < 0.01) return 'Under $0.01';
+  if (value > 0 && value < 0.01) return t('Under $0.01');
   return `$${value.toFixed(2)}`;
 }
 
@@ -102,28 +103,28 @@ export function limitPercent(todayNano: number, limitCents: number): number {
 
 /** The words under a limit bar: nothing, then a warning at 80%, then the stop at 100%. */
 export function limitWord(percent: number): string {
-  if (percent >= 100) return 'Limit reached. It stops until tomorrow.';
-  if (percent >= 80) return 'Close to the limit.';
+  if (percent >= 100) return t('Limit reached. It stops until tomorrow.');
+  if (percent >= 80) return t('Close to the limit.');
   return '';
 }
 
 /** `Today`, `Yesterday`, or the short date (`Oct 30`). */
 export function dayLabel(date: string, today: string): string {
-  if (date === today) return 'Today';
+  if (date === today) return t('Today');
   const parsed = new Date(`${date}T00:00:00`);
   if (Number.isNaN(parsed.getTime())) return date;
   const before = new Date(`${today}T00:00:00`);
   before.setDate(before.getDate() - 1);
-  if (before.getTime() === parsed.getTime()) return 'Yesterday';
-  return parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  if (before.getTime() === parsed.getTime()) return t('Yesterday');
+  return parsed.toLocaleDateString(getLocale() === 'zh-TW' ? 'zh-TW' : 'en-US', { month: 'short', day: 'numeric' });
 }
 
 /** A plain sentence for a usage read that failed. */
 export function usageError(error: unknown): string {
-  return plainError(error, 'Could not read the usage.');
+  return plainError(error, t('Could not read the usage.'));
 }
 
 /** `$0.50 a day` for the limit, reusing the settings wording. */
 export function limitText(cents: number): string {
-  return `${dollars(cents)} a day`;
+  return t('{amount} a day', { amount: dollars(cents) });
 }

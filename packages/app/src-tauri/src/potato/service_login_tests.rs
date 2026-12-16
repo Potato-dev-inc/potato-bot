@@ -81,6 +81,45 @@ fn request_login_makes_a_card_for_the_site_with_three_buttons_and_the_job_waits(
 }
 
 #[test]
+fn a_second_request_for_the_same_site_reuses_the_open_card() {
+    let (rig, _) = up("login-dup");
+    let _ = running(&rig);
+    let first = ask_login(&rig, "l-1");
+    let again = ask_login(&rig, "l-2");
+    assert!(ok(&again) && again["result"]["card"] == json!(true), "{again:?}");
+    assert_eq!(again["result"]["cardId"], first["result"]["cardId"]);
+    assert_eq!(open(&rig).len(), 1, "one card, not two");
+}
+
+#[test]
+fn the_www_twin_reuses_the_open_card_but_another_subdomain_does_not() {
+    let (rig, _) = up("login-twin");
+    let _ = running(&rig);
+    let first = ask_login(&rig, "l-1");
+    let twin = tool(&rig, DM, "l-2", login::TOOL, json!({"site": "www.login.example.com", "why": "to read your orders"}));
+    assert_eq!(twin["result"]["cardId"], first["result"]["cardId"], "{twin:?}");
+    assert_eq!(open(&rig).len(), 1);
+    let other = tool(&rig, DM, "l-3", login::TOOL, json!({"site": "shop.login.example.com", "why": "to read your orders"}));
+    assert!(ok(&other) && other["result"]["cardId"] != first["result"]["cardId"], "{other:?}");
+    assert_eq!(open(&rig).len(), 2);
+}
+
+#[test]
+fn request_login_refuses_when_the_computer_cannot_fill_a_form_and_points_to_take_over() {
+    let (rig, fake) = up("login-cannot");
+    let first = running(&rig);
+    fake.set_cannot_sign_in(true);
+    let answer = ask_login(&rig, "l-1");
+    assert_eq!(code(&answer), "LOGIN_CANNOT_FILL", "{answer:?}");
+    assert!(answer.to_string().contains("take over the screen"), "{answer:?}");
+    assert!(open(&rig).is_empty(), "no card that could never work");
+    assert!(asked(&fake).is_empty(), "it asked nothing of the page");
+    fake.set_cannot_sign_in(false);
+    assert!(ok(&ask_login(&rig, "l-2")), "a computer that can fill gets its card");
+    end_turn(&rig, &first);
+}
+
+#[test]
 fn request_login_is_for_the_owner_s_private_chat_only() {
     let (rig, _) = rig("login-where");
     store::add_bot(&rig.root, "mochi", "potato", 2).unwrap();
@@ -405,6 +444,31 @@ fn take_over_and_not_now_are_ordinary_answers_with_their_own_words_for_the_bot()
     assert!(not_now.contains("Not now") && not_now.contains("Do not ask again"), "{not_now}");
 }
 
+#[test]
+fn typing_a_message_never_answers_an_open_sign_in_card() {
+    let (rig, _) = up("login-typed");
+    let first = running(&rig);
+    ask_login(&rig, "l-1");
+    end_turn(&rig, &first);
+    let card = one_card(&rig);
+    rig.svc.send("nimbus", "use www.instagram.com").unwrap();
+    let found = cards::find(&rig.root, "nimbus", &card.id).unwrap();
+    assert_eq!((found.state, found.answer), (State::Open, None), "the card is still waiting");
+    let rows = store::read_messages(&rig.root, &store::app_conversation("nimbus"), 100, None).unwrap();
+    assert!(rows.iter().all(|m| m.kind != MsgKind::DecisionResult), "no 'You chose' row: {rows:?}");
+}
+
+#[test]
+fn an_answer_names_who_pressed_in_the_bot_s_log() {
+    let (rig, _) = up("login-source");
+    let first = running(&rig);
+    ask_login(&rig, "l-1");
+    end_turn(&rig, &first);
+    let card = one_card(&rig);
+    rig.svc.answer_card_from("nimbus", &card.id, "2", "phone").unwrap();
+    assert!(rig.svc.log_lines("nimbus").iter().any(|l| l.contains("card answered") && l.contains("source=phone")), "{:?}", rig.svc.log_lines("nimbus"));
+}
+
 // ---- the real origin on the card, and Sign out ------------------------------------------------------------------
 
 #[test]
@@ -442,9 +506,10 @@ fn sign_out_clears_the_cards_site_and_nothing_else_and_needs_a_sign_in_card() {
     rig.svc.send("nimbus", "work").unwrap();
     ask_login(&rig, "l-1");
     let card = one_card(&rig);
-    fake.queue_browser_replies(&[r#"{"ok":true,"cookiesCleared":3}"#]);
+    fake.queue_browser_replies(&[r#"{"ok":true,"cookiesCleared":3}"#, r#"{"ok":true,"cookiesCleared":0}"#]);
     assert_eq!(rig.svc.forget_site("nimbus", &card.id).unwrap().cookies_cleared, 3);
-    assert_eq!(fake.calls().last(), Some(&Recorded::Browser(vec!["forget".to_string(), json!({"origin": SITE}).to_string()])));
+    // The card's site first, then its exact www twin.
+    assert_eq!(fake.calls().iter().rev().nth(1), Some(&Recorded::Browser(vec!["forget".to_string(), json!({"origin": SITE}).to_string()])));
     tool(&rig, DM, "a-1", "request_approval", json!({"action": "Deploy", "why": "x"}));
     let plain = open(&rig).into_iter().find(|c| c.login.is_none()).unwrap();
     assert!(rig.svc.forget_site("nimbus", &plain.id).is_err(), "only a sign-in card names a site");

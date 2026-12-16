@@ -2,6 +2,7 @@
 // buttons. Nothing starts without Start. Change folder lists the recent projects by name; the chosen name goes with
 // Start, and the app matches it against the recent list again (a path is never taken from here or from the bot).
 import { useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { plainError } from '../../../lib/potato';
 import '../../../styles/cockpit-potato-cards.css';
 
@@ -36,7 +37,7 @@ export function HelperCard({ name, task, project, agentLabel, open, onStart, onN
     try {
       await call();
     } catch (error) {
-      setProblem(plainError(error, 'That did not work. Try again.'));
+      setProblem(plainError(error, t('That did not work. Try again.')));
     } finally {
       setBusy(false);
     }
@@ -53,18 +54,18 @@ export function HelperCard({ name, task, project, agentLabel, open, onStart, onN
     });
 
   return (
-    <section className={`ck-potato-card${open ? '' : ' is-closed'}`} aria-label={`${name} wants a helper`}>
+    <section className={`ck-potato-card${open ? '' : ' is-closed'}`} aria-label={t('{name} wants to start an agent', { name })}>
       <p className="ck-potato-card-title">
-        {name} wants a helper: <span className="ck-potato-card-task">{task}</span>
+        {t('{name} wants to start an agent:', { name })} <span className="ck-potato-card-task">{task}</span>
       </p>
       <p className="ck-sub ck-potato-card-fact">
-        Folder: <span className="ck-mono">{shown || 'not chosen yet'}</span>
+        {t('Folder:')} <span className="ck-mono">{shown || t('not chosen yet')}</span>
       </p>
-      <p className="ck-sub ck-potato-card-fact">Agent: {agentLabel}</p>
+      <p className="ck-sub ck-potato-card-fact">{t('Agent: {agent}', { agent: agentLabel })}</p>
       {open && choosing && folders && (
-        <div className="ck-potato-card-folders" role="group" aria-label="Recent folders">
+        <div className="ck-potato-card-folders" role="group" aria-label={t('Recent folders')}>
           {folders.length === 0 ? (
-            <p className="ck-sub">No recent folders yet. Open a project first, then try again.</p>
+            <p className="ck-sub">{t('No recent folders yet. Open a project first, then try again.')}</p>
           ) : (
             folders.map((folder) => (
               <button
@@ -86,13 +87,13 @@ export function HelperCard({ name, task, project, agentLabel, open, onStart, onN
       {open && (
         <div className="ck-potato-card-actions">
           <button type="button" className="ck-btn ck-btn--primary" disabled={busy} onClick={() => void run(() => onStart(picked ?? undefined))}>
-            Start
+            {t('Start')}
           </button>
           <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => void changeFolder()}>
-            Change folder
+            {t('Change folder')}
           </button>
           <button type="button" className="ck-btn ck-btn--plain" disabled={busy} onClick={() => void run(onNotNow)}>
-            Not now
+            {t('Not now')}
           </button>
         </div>
       )}

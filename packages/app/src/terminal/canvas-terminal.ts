@@ -39,7 +39,7 @@ export interface LocalInputOverlay {
 }
 
 export const DEFAULT_THEME: TerminalTheme = {
-  background: '#1b1a19',
+  background: '#141414',
   foreground: '#f4f2ef',
   cursor: '#f29a3c',
   black: '#000000',

@@ -55,8 +55,10 @@ export function voiceLanguage(nav: { language?: string } | undefined = globalThi
  * Can this browser recognize `lang` on the device? Only a clear "available" answer counts. A language that still
  * has to be downloaded does not, because starting the download is not ours to decide.
  */
-export async function checkOnDeviceVoice(ctor: SpeechRecognitionCtor | null, lang: string): Promise<VoiceCheck> {
+export async function checkOnDeviceVoice(ctor: SpeechRecognitionCtor | null, lang: string, ua: string | undefined = globalThis.navigator?.userAgent): Promise<VoiceCheck> {
   if (!ctor) return { ok: false, reason: 'no-api' };
+  // The Android WebView (UA has "; wv)") crashes its renderer on the on-device probe: do not ask it, mic stays off there.
+  if (ua && /; wv\)/.test(ua)) return { ok: false, reason: 'no-on-device' };
   let probe: SpeechRecognitionLike;
   try {
     probe = new ctor();

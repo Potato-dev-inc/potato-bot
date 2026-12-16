@@ -202,4 +202,37 @@ describe('Agents in the sandbox on the Advanced tab', () => {
       expect(invoke.mock.calls.filter(([c]) => String(c).startsWith('potato_agent') ).every(([, a]) => !JSON.stringify(a ?? {}).includes(TYPED))).toBe(true);
     });
   });
+  it('picks an AI provider for an agent: the call reaches the host with the provider id, and the page never shows a key', async () => {
+    const PROVIDER = { id: 'pv_0a1b2c3d', name: 'Fake AI', kind: 'openai', baseUrl: 'https://fake.example.com/v1', model: 'fake-1', addedAt: 1 };
+    let current: string | null = null;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      switch (command) {
+        case 'potato_agents_get':
+          return view([{ ...ROW, provider: current }], 'scribe');
+        case 'potato_providers_list':
+          return [PROVIDER];
+        case 'potato_bot_agent_provider_set':
+          current = (args?.provider as string | null) ?? null;
+          return view([{ ...ROW, provider: current }], 'scribe');
+        case 'potato_notify_get':
+          return 'reply';
+        case 'potato_memory_list':
+          return [];
+        default:
+          return { items: [], helpers: [] };
+      }
+    });
+    await mount();
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Provider for Scribe"]')!;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['None', 'Fake AI']);
+    expect(host.textContent).toContain('The agent only gets a code that works for one turn.');
+    await act(async () => {
+      select.value = 'pv_0a1b2c3d';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    expect(invoke).toHaveBeenCalledWith('potato_bot_agent_provider_set', { botId: 'fish', agentId: 'scribe', provider: 'pv_0a1b2c3d' });
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="Provider for Scribe"]')!.value).toBe('pv_0a1b2c3d');
+    expect(host.innerHTML).not.toMatch(/sk-fake/);
+  });
 });

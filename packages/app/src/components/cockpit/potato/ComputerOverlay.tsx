@@ -6,13 +6,15 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AvatarId } from '../../../lib/companion';
+import { t } from '../../../lib/i18n';
 import { COMPUTER_COPY } from '../../../lib/potato-computer';
 import { headerWords, type ScreenMode, type ScreenState, type ScreenTransport } from '../../../lib/potatoScreen';
-import { Avatar } from '../../companion/Avatar';
+import { PotatoCharacter } from './PotatoCharacter';
 import { useSheetKeys } from '../Sheet';
 import { StatusPill, type PillTone } from './ui/StatusPill';
 import { Glyph } from './ui/Glyph';
 import { ComputerClipboard } from './ComputerClipboard';
+import { ScreenFrames } from './ScreenFrames';
 import { useScreenLink } from './useScreenLink';
 import '../../../styles/cockpit-potato-overlay.css';
 
@@ -70,7 +72,7 @@ export function ComputerOverlay({ bot, avatar, transport, screen, busy, onTakeCo
   return createPortal(
     <div ref={ref} className="ck-potato-overlay" role="dialog" aria-modal="true" aria-label={COMPUTER_COPY.overlayTitle(bot.name)} tabIndex={-1}>
       <header className="ck-potato-overlay-bar">
-        {avatar && <Avatar id={avatar} size={24} state={screen.phase === 'bot' ? 'working' : 'idle'} name={bot.name} />}
+        {avatar && <PotatoCharacter id={bot.id} size={24} working={screen.phase === 'bot'} />}
         <h2 className="ck-potato-overlay-title">{COMPUTER_COPY.overlayTitle(bot.name)}</h2>
         <p className="ck-potato-overlay-state" role="status">
           {tone ? <StatusPill tone={tone}>{words}</StatusPill> : <span className="ck-sub">{words}</span>}
@@ -93,7 +95,7 @@ export function ComputerOverlay({ bot, avatar, transport, screen, busy, onTakeCo
             {COMPUTER_COPY.imDone}
           </button>
         )}
-        <button type="button" className="ck-icon-btn" aria-label={COMPUTER_COPY.close} title={COMPUTER_COPY.close} onClick={wantClose}>
+        <button type="button" className="ck-icon-btn" aria-label={COMPUTER_COPY.close} title={COMPUTER_COPY.closeHint} onClick={wantClose}>
           <Glyph name="close" />
         </button>
       </header>
@@ -115,17 +117,7 @@ export function ComputerOverlay({ bot, avatar, transport, screen, busy, onTakeCo
         </div>
       )}
       <div className="ck-potato-overlay-body">
-        {view.link && (
-          <iframe
-            key={`${view.link.mode}-${view.attempt}`}
-            ref={view.frame}
-            className="ck-potato-overlay-frame"
-            title={`${bot.name}'s computer`}
-            src={view.link.src}
-            sandbox="allow-scripts allow-same-origin"
-            allow="clipboard-read; clipboard-write"
-          />
-        )}
+        <ScreenFrames view={view} className="ck-potato-overlay-frame" title={t("{name}'s computer", { name: bot.name })} />
         {view.note && (
           <div className="ck-potato-computer-note" role="status">
             <span>{view.note}</span>

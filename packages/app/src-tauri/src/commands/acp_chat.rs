@@ -56,10 +56,26 @@ pub fn start_error_text(error: &StartError) -> String {
 /// Starts a chat session: `{pane_id, agent, lane: "acp"}`. Needs the Labs switch, and the agent's choice to be Chat
 /// unless `explicit` is true. The adapter is started before the pane exists, so a failure leaves nothing behind.
 #[tauri::command]
-pub async fn acp_chat_start(app: AppHandle, state: State<'_, AppState>, agent_id: String, folder: String, explicit: Option<bool>) -> Result<Value, String> {
+pub async fn acp_chat_start(app: AppHandle, state: State<'_, AppState>, agent_id: String, folder: String, explicit: Option<bool>, bot_id: Option<String>, model: Option<String>) -> Result<Value, String> {
     let deps = live_deps(&app, &state.registry);
+    // The bot's saved model for this agent (a model saved for another agent is not this agent's).
+    let bot_for_record = bot_id.clone().filter(|b| !b.trim().is_empty());
+    let record_deps = deps.conversations.clone();
+    let bot_model = bot_id
+        .and_then(|bot| crate::potato::live::service().and_then(|s| crate::potato::bot_settings::saved_acp_model(s.root(), &bot)))
+        .filter(|m| m.agent == agent_id.trim().to_ascii_lowercase())
+        .map(|m| m.model);
     let request = StartRequest { agent_id, folder: PathBuf::from(folder), explicit: explicit.unwrap_or(false) };
-    let started = tauri::async_runtime::spawn_blocking(move || chat::start_gated(&deps, request)).await.map_err(|e| format!("ACP_START_FAILED: {e}"))?;
+    let started = tauri::async_runtime::spawn_blocking(move || -> Result<_, StartError> {
+        let chat = chat::start_gated(&deps, request)?;
+        if let (Some(bot), Some(conversations)) = (bot_for_record.as_deref(), record_deps.as_ref()) {
+            conversations.set_bot(chat.pane_id(), bot);
+        }
+        chat::default_model::apply_at_start(&chat, model.as_deref(), bot_model.as_deref());
+        Ok(chat)
+    })
+    .await
+    .map_err(|e| format!("ACP_START_FAILED: {e}"))?;
     match started {
         Ok(session) => Ok(json!({ "pane_id": session.pane_id(), "agent": session.agent_id(), "lane": chat::LANE })),
         Err(error) => Err(start_error_text(&error)),
@@ -113,7 +129,11 @@ pub async fn acp_chat_state(pane_id: String) -> Result<Value, String> {
 pub async fn acp_chat_set_config(pane_id: String, option_id: String, value: String) -> Result<Value, String> {
     let session = chat::get(&pane_id).ok_or_else(|| format!("PANE_NOT_FOUND: {pane_id} is not a chat session"))?;
     let worker = session.clone();
-    tauri::async_runtime::spawn_blocking(move || worker.set_config(&option_id, &value))
+    tauri::async_runtime::spawn_blocking(move || {
+        worker.set_config(&option_id, &value)?;
+        chat::default_model::remember_pick(&worker, &option_id, &value);
+        Ok::<(), crate::acp::error::AcpError>(())
+    })
         .await
         .map_err(|e| format!("INTERNAL: {e}"))?
         .map_err(|e| match e {
@@ -145,4 +165,18 @@ pub async fn acp_chat_retry_sign_in(pane_id: String) -> Result<(), String> {
         Err(chat::SendError::Busy) => Err("ACP_BUSY: The agent is working. Try again when the turn ends.".to_string()),
         Err(chat::SendError::Gone) => Err("PANE_NOT_FOUND: The chat was closed.".to_string()),
     }
+}
+
+/// The chip's data for a chat agent: the models by size, every exact model, the one in use and the bot's saved one (and a
+/// notice when it is gone). `pane_id` prefers that live chat's list; else the cache; else one short probe session (no prompt).
+#[tauri::command]
+pub async fn acp_models_list(agent: String, pane_id: Option<String>, bot_id: Option<String>) -> Result<Value, String> {
+    let saved = bot_id
+        .and_then(|bot| crate::potato::live::service().and_then(|s| crate::potato::bot_settings::saved_acp_model(s.root(), &bot)))
+        .filter(|m| m.agent == agent.trim().to_ascii_lowercase())
+        .map(|m| m.model);
+    tauri::async_runtime::spawn_blocking(move || crate::acp::model_view::list(&agent, pane_id.as_deref(), saved.as_deref(), true))
+        .await
+        .map_err(|e| format!("INTERNAL: {e}"))?
+        .map_err(|e| format!("ACP_MODELS_UNAVAILABLE: {e}"))
 }

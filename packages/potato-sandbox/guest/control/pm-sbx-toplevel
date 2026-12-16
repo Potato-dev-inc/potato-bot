@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+# Puppet Master original. Panacea's window list and window actions through the wlr-foreign-toplevel-management protocol, which labwc
+# (Panacea's window manager) speaks. labwc has no command line to talk to it (sway had swaymsg), and no tool for this is in Arch's own
+# repositories, so this is a small Wayland client on the standard library only (the wire format is five lines of struct).
+#
+# Usage: pm-sbx-toplevel list | active | focus APP_ID | close [APP_ID] | minimize [APP_ID] | maximize [APP_ID]
+# list prints one JSON object per window: {"app_id", "title", "active", "minimized", "maximized"}. active prints the active one or nothing.
+# Exit 0 when the window was found (and the action sent), 1 when there was none, 2 on a bad call, 3 when the compositor is not there.
+
+import json
+import os
+import re
+import socket
+import struct
+import sys
+
+APP_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+STATE_MAXIMIZED, STATE_MINIMIZED, STATE_ACTIVATED = 0, 1, 2
+MANAGER = "zwlr_foreign_toplevel_manager_v1"
+TIMEOUT_SEC = 4
+
+
+def pad(n):
+    return (n + 3) & ~3
+
+
+class Wayland:
+    """Just enough of the wire protocol: requests are (object, opcode, payload); events come back as (object, opcode, payload)."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(TIMEOUT_SEC)
+        self.sock.connect(path)
+        self.buf = b""
+        self.next_id = 2
+
+    def new_id(self):
+        self.next_id += 1
+        return self.next_id - 1
+
+    def send(self, obj, opcode, payload=b""):
+        self.sock.sendall(struct.pack("<II", obj, ((8 + len(payload)) << 16) | opcode) + payload)
+
+    @staticmethod
+    def string(text):
+        raw = text.encode() + b"\0"
+        return struct.pack("<I", len(raw)) + raw + b"\0" * (pad(len(raw)) - len(raw))
+
+    def event(self):
+        while len(self.buf) < 8 or len(self.buf) < (struct.unpack_from("<II", self.buf)[1] >> 16):
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("the compositor closed the connection")
+            self.buf += chunk
+        obj, word = struct.unpack_from("<II", self.buf)
+        size, opcode = word >> 16, word & 0xFFFF
+        payload, self.buf = self.buf[8:size], self.buf[size:]
+        return obj, opcode, payload
+
+
+def read_string(payload, at):
+    (length,) = struct.unpack_from("<I", payload, at)
+    return payload[at + 4 : at + 4 + max(length - 1, 0)].decode("utf-8", "replace"), at + 4 + pad(length)
+
+
+def connect():
+    runtime, display = os.environ.get("XDG_RUNTIME_DIR", ""), os.environ.get("WAYLAND_DISPLAY", "")
+    if not runtime or not display:
+        raise ConnectionError("no WAYLAND_DISPLAY")
+    return Wayland(os.path.join(runtime, display))
+
+
+def roundtrip(wl, handlers):
+    """wl_display.sync, then dispatch every event until its callback answers. handlers: {object id: function(opcode, payload)}."""
+    callback = wl.new_id()
+    wl.send(1, 0, struct.pack("<I", callback))
+    while True:
+        obj, opcode, payload = wl.event()
+        if obj == callback:
+            return
+        if obj == 1 and opcode == 0:
+            raise ConnectionError("the compositor reported a protocol error")
+        if obj in handlers:
+            handlers[obj](opcode, payload)
+
+
+def windows_and_seat(wl):
+    """-> (manager object id, seat object id, {handle id: window dict}); the manager is None when the compositor has no such protocol."""
+    registry = wl.new_id()
+    wl.send(1, 1, struct.pack("<I", registry))
+    globals_ = {}
+
+    def on_registry(opcode, payload):
+        if opcode == 0:
+            (name,) = struct.unpack_from("<I", payload)
+            interface, at = read_string(payload, 4)
+            (version,) = struct.unpack_from("<I", payload, at)
+            globals_.setdefault(interface, (name, version))
+
+    roundtrip(wl, {registry: on_registry})
+    if MANAGER not in globals_ or "wl_seat" not in globals_:
+        return None, None, {}
+    ids = {}
+    for interface, version in ((MANAGER, 3), ("wl_seat", 1)):
+        name, offered = globals_[interface]
+        ids[interface] = wl.new_id()
+        wl.send(registry, 0, struct.pack("<I", name) + wl.string(interface) + struct.pack("<II", min(version, offered), ids[interface]))
+    windows = {}
+
+    def on_manager(opcode, payload):
+        if opcode == 0:  # toplevel(new_id): the server allocates the id
+            (handle,) = struct.unpack_from("<I", payload)
+            windows[handle] = {"app_id": "", "title": "", "state": [], "handle": handle}
+            handlers[handle] = lambda op, data, h=handle: on_handle(h, op, data)
+
+    def on_handle(handle, opcode, payload):
+        window = windows[handle]
+        if opcode == 0:
+            window["title"] = read_string(payload, 0)[0]
+        elif opcode == 1:
+            window["app_id"] = read_string(payload, 0)[0]
+        elif opcode == 4:
+            (length,) = struct.unpack_from("<I", payload)
+            window["state"] = list(struct.unpack_from("<%dI" % (length // 4), payload, 4))
+        elif opcode == 6:
+            windows.pop(handle, None)
+
+    handlers = {ids[MANAGER]: on_manager}
+    roundtrip(wl, handlers)
+    roundtrip(wl, handlers)
+    return ids[MANAGER], ids["wl_seat"], windows
+
+
+def describe(window):
+    state = window["state"]
+    return {
+        "app_id": window["app_id"],
+        "title": window["title"],
+        "active": STATE_ACTIVATED in state,
+        "minimized": STATE_MINIMIZED in state,
+        "maximized": STATE_MAXIMIZED in state,
+    }
+
+
+def pick(windows, app_id):
+    """The window to act on: the one with this app_id (a non-minimised one first), or the active window when no app_id is given."""
+    found = [w for w in windows.values() if (w["app_id"] == app_id if app_id else STATE_ACTIVATED in w["state"])]
+    found.sort(key=lambda w: STATE_MINIMIZED in w["state"])
+    return found[0] if found else None
+
+
+def run(argv):
+    command = argv[0] if argv else ""
+    app_id = argv[1] if len(argv) > 1 else ""
+    if command not in ("list", "active", "focus", "close", "minimize", "maximize") or len(argv) > 2:
+        return 2
+    if (command == "focus" and not app_id) or (app_id and not APP_ID_RE.fullmatch(app_id)) or (command in ("list", "active") and app_id):
+        return 2
+    wl = None
+    try:
+        wl = connect()
+        manager, seat, windows = windows_and_seat(wl)
+        if manager is None:
+            return 3
+        if command == "list":
+            for window in windows.values():
+                print(json.dumps(describe(window)))
+            return 0
+        if command == "active":
+            window = pick(windows, "")
+            if window:
+                print(json.dumps(describe(window)))
+            return 0 if window else 1
+        window = pick(windows, app_id)
+        if window is None:
+            return 1
+        handle = window["handle"]
+        if command == "focus":
+            wl.send(handle, 3)  # unset_minimized
+            wl.send(handle, 4, struct.pack("<I", seat))  # activate
+        elif command == "close":
+            wl.send(handle, 5)
+        elif command == "minimize":
+            wl.send(handle, 2)
+        else:
+            wl.send(handle, 1 if STATE_MAXIMIZED in window["state"] else 0)
+        roundtrip(wl, {})  # the compositor has handled the request before this process leaves
+        return 0
+    except (OSError, ConnectionError, struct.error):
+        return 3
+    finally:
+        if wl is not None:
+            wl.sock.close()
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

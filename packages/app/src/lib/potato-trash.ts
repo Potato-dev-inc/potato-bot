@@ -3,13 +3,14 @@
 // `fakeTrashTransport` is the in-memory twin for tests.
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './cockpit-api';
+import { t } from './i18n';
 
-export type TrashKind = 'note' | 'routine' | 'bot';
+export type TrashKind = 'note' | 'routine' | 'bot' | 'room';
 
 export interface TrashItem {
   id: string;
   kind: TrashKind;
-  /** The bot the item belonged to. */
+  /** The bot the item belonged to (for a group: the group's id). */
   bot: string;
   /** The note's name, the routine's title or the bot's name. */
   title: string;
@@ -20,6 +21,25 @@ export interface TrashItem {
 export interface TrashTransport {
   list(): Promise<TrashItem[]>;
   restore(id: string): Promise<void>;
+  /** "Delete now": removes the item for good (a bot's keys too). */
+  deleteNow?(id: string): Promise<void>;
+}
+
+/** The app's toast call: a line, with an optional button (Undo). */
+export type Notify = (text: string, action?: { label: string; run: () => void }) => void;
+
+/** Puts back the newest deleted bot with this id. Rejects when it is not in Recently deleted. */
+export async function restoreLastBot(transport: TrashTransport, botId: string): Promise<void> {
+  const mine = (await transport.list()).filter((i) => i.kind === 'bot' && i.bot === botId).sort((a, b) => b.deletedAt - a.deletedAt)[0];
+  if (!mine) throw new Error(t('That bot is not in Recently deleted any more.'));
+  await transport.restore(mine.id);
+}
+
+/** Puts back the newest deleted group with this id (its lines and members come with it). Rejects when it is not in Recently deleted. */
+export async function restoreLastRoom(transport: TrashTransport, roomId: string): Promise<void> {
+  const mine = (await transport.list()).filter((i) => i.kind === 'room' && i.bot === roomId).sort((a, b) => b.deletedAt - a.deletedAt)[0];
+  if (!mine) throw new Error(t('That group is not in Recently deleted any more.'));
+  await transport.restore(mine.id);
 }
 
 /** How long "Undo" stays on screen after a delete. */
@@ -34,11 +54,12 @@ export function daysLeft(item: TrashItem, now: number): number {
   return Math.max(1, Math.ceil((item.deletedAt + TRASH_DAYS * DAY_MS - now) / DAY_MS));
 }
 
-const NOT_ON_DESKTOP = 'Recently deleted needs the Puppet Master desktop app.';
+const notOnDesktop = () => t('Recently deleted needs the Potato Bot desktop app.');
 
 export const tauriTrashTransport: TrashTransport = {
   list: () => (isTauri() ? invoke<TrashItem[]>('potato_trash_list') : Promise.resolve([])),
-  restore: (id) => (isTauri() ? invoke<void>('potato_trash_restore', { id }) : Promise.reject(new Error(NOT_ON_DESKTOP))),
+  restore: (id) => (isTauri() ? invoke<void>('potato_trash_restore', { id }) : Promise.reject(new Error(notOnDesktop()))),
+  deleteNow: (id) => (isTauri() ? invoke<void>('potato_trash_delete_now', { id }) : Promise.reject(new Error(notOnDesktop()))),
 };
 
 export interface FakeTrashTransport extends TrashTransport {
@@ -62,6 +83,12 @@ export function fakeTrashTransport(seed: TrashItem[] = [], fail?: string): FakeT
     list: () => run('list', [], () => items.map((i) => ({ ...i }))),
     restore: (id) =>
       run('restore', [id], () => {
+        const at = items.findIndex((i) => i.id === id);
+        if (at < 0) throw new Error('That item is no longer in Recently deleted.');
+        items.splice(at, 1);
+      }),
+    deleteNow: (id) =>
+      run('deleteNow', [id], () => {
         const at = items.findIndex((i) => i.id === id);
         if (at < 0) throw new Error('That item is no longer in Recently deleted.');
         items.splice(at, 1);

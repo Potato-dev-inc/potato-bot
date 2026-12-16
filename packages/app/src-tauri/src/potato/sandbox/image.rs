@@ -93,11 +93,12 @@ impl Manifest {
 }
 
 /// Which image a set up uses. `desktop` is the desktop recipe (`Desktop::recipe_id`), `recipes` every recipe chosen.
-/// Light, Mint, and XFCE with the Zorin look have an image; plain XFCE has none.
+/// Light, Mint, Panacea, and XFCE with the Zorin look have an image; plain XFCE has none.
 pub fn image_key(desktop: &str, recipes: &[&str]) -> Option<&'static str> {
     match desktop {
         "light" => Some("light"),
         "mint" => Some("mint"),
+        "panacea" => Some("panacea"),
         "xfce" if recipes.contains(&"zorin-look") => Some("zorin"),
         _ => None,
     }

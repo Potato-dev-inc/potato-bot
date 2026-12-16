@@ -39,6 +39,8 @@ describe('words', () => {
   it('names who has the screen', () => {
     expect(headerWords(state({ phase: 'bot', bot: 'fish' }), 'fish', 'Fish')).toBe('Fish is using it');
     expect(headerWords(state({ phase: 'bot', bot: 'other' }), 'fish', 'Fish')).toBe('Another bot is using it');
+    expect(headerWords(state({ phase: 'bot', bot: 'hoot', botName: 'Hoot' }), 'fish', 'Fish')).toBe('Hoot is using it');
+    expect(headerWords(state({ phase: 'needs_you', bot: 'hoot', botName: 'Hoot' }), 'fish', 'Fish')).toBe('Hoot needs you');
     expect(headerWords(state({ phase: 'you' }), 'fish', 'Fish')).toBe('You have control');
     expect(headerWords(state({ phase: 'needs_you', bot: 'fish', cardId: 'needs-1' }), 'fish', 'Fish')).toBe('Needs you');
     expect(headerWords(state({ phase: 'needs_you', bot: 'other' }), 'fish', 'Fish')).toBe('Another bot needs you');

@@ -3,12 +3,14 @@
 // the bot's: only this button undoes it.
 import { useState } from 'react';
 import { plainError, type PotatoMessage, type PotatoTransport } from '../../../lib/potato';
+import { localized } from '../../../lib/i18n';
+import { noteText } from '../../../lib/potato-notes';
 
-export const CHANGE_COPY = {
+export const CHANGE_COPY = localized({
   undo: 'Undo',
   undone: 'Undone',
   failed: 'Could not undo this change.',
-} as const;
+} as const);
 
 export interface SettingChangeNoteProps {
   message: PotatoMessage;
@@ -38,7 +40,7 @@ export function SettingChangeNote({ message, botId, transport, onChanged }: Sett
 
   return (
     <>
-      {message.text}{' '}
+      {noteText(message.text)}{' '}
       {change.undone ? (
         <span className="ck-potato-change-done">{CHANGE_COPY.undone}</span>
       ) : (

@@ -4,12 +4,11 @@
 /* ---------- list ---------- */
 .cockpit .ck-potato-list {
   flex: none;
-  width: var(--potato-list-w, 240px);
+  width: var(--potato-list-w, 280px);
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-side);
-  border-right: 1px solid var(--sep);
 }
 .cockpit .ck-potato-list-scroll {
   flex: 1;
@@ -21,6 +20,9 @@
   padding: 8px;
   font-size: 12px;
   line-height: 1.45;
+}
+.cockpit .ck-potato-empty > p {
+  margin: 0 0 4px;
 }
 .cockpit .ck-potato-group {
   margin: 0 0 2px;
@@ -40,22 +42,26 @@
   position: relative;
 }
 .cockpit .ck-potato-conv {
-  align-items: flex-start;
-  gap: 10px;
-  padding: 8px;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 12px;
   text-align: left;
+}
+/* The open row is a raised fill only: no stripe at its edge. */
+.cockpit .ck-potato-conv.is-active::before {
+  display: none;
+}
+.cockpit .ck-potato-conv .ck-row-title {
+  font-size: 15px;
+  font-weight: 600;
 }
 .cockpit .ck-potato-conv-face {
   flex: none;
-  width: 26px;
+  width: 40px;
   display: grid;
   place-items: center;
-  padding-top: 1px;
-  /* Accent: the bot avatar ring, a 1.5px orange ring that says "this is a Potato Bot". */
-  height: 26px;
-  margin-top: 1px;
-  border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--accent-line);
+  height: 40px;
   position: relative;
 }
 .cockpit .ck-potato-conv-main {
@@ -92,6 +98,10 @@
   line-height: 15px;
   color: var(--label-3);
 }
+/* Every row is an app bot, so the tag says nothing in the list. */
+.cockpit .ck-potato-conv-top .ck-potato-tag {
+  display: none;
+}
 .cockpit .ck-potato-time {
   margin-left: auto;
   flex: none;
@@ -108,7 +118,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--label-3);
 }
 .cockpit .ck-potato-conv.is-unread .ck-potato-last {
@@ -145,12 +155,12 @@
 /* The "..." button of a row: shown on hover, or when it has the keyboard, or while its menu is open. */
 .cockpit .ck-potato-more {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 5px;
+  right: 5px;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: 6px;
   background: var(--bg-side);
@@ -163,6 +173,7 @@
 }
 .cockpit .ck-potato-row-wrap:hover .ck-potato-more,
 .cockpit .ck-potato-row-wrap.is-menu-open .ck-potato-more,
+.cockpit .ck-potato-row-wrap:focus-within .ck-potato-more,
 .cockpit .ck-potato-more:focus-visible {
   opacity: 1;
 }
@@ -178,7 +189,6 @@
 .cockpit .ck-potato-list-foot {
   flex: none;
   padding: 6px 8px 8px;
-  border-top: 1px solid var(--sep);
 }
 .cockpit .ck-potato-make .ck-row-title {
   color: var(--label-2);
@@ -201,8 +211,30 @@
   transition: opacity 160ms var(--ease);
 }
 .cockpit .ck-potato-make-row:hover .ck-potato-make-delete,
+.cockpit .ck-potato-make-row:focus-within .ck-potato-make-delete,
 .cockpit .ck-potato-make-delete:focus-visible {
   opacity: 1;
+}
+/* A touch screen has no hover: the row's "..." and the delete cross stay drawn, with a bigger target. */
+@media (hover: none), (pointer: coarse) {
+  .cockpit .ck-potato-more,
+  .cockpit .ck-potato-make-delete {
+    opacity: 1;
+  }
+  .cockpit .ck-potato-more {
+    width: 32px;
+    height: 32px;
+    top: 4px;
+    right: 4px;
+  }
+  .cockpit .ck-potato-make-delete {
+    width: 32px;
+    height: 32px;
+  }
+  /* The always-drawn "..." would cover the time. */
+  .cockpit .ck-potato-row-wrap.has-menu .ck-potato-time {
+    margin-right: 30px;
+  }
 }
 
 /* ---------- head: the Bots | Activity switch and the button that makes the list small ---------- */
@@ -210,10 +242,10 @@
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  position: relative;
   gap: 8px;
-  height: 44px;
-  padding: 0 8px 0 12px;
+  height: 60px;
+  padding: 0 14px 0 12px;
 }
 
 /* The Bots | Activity switch: the pressed button is the raised one. */
@@ -222,25 +254,39 @@
   box-shadow: var(--raise-hi);
   color: var(--label);
 }
+.cockpit .ck-potato-views .ck-seg-btn[aria-pressed='true']:focus-visible {
+  box-shadow: var(--raise-hi), var(--focus);
+}
 
 /* ---------- search ---------- */
 .cockpit .ck-potato-search {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  margin: 0 8px 6px;
-  padding: 0 6px 0 9px;
-  border: 1px solid var(--sep);
-  border-radius: 8px;
-  background: var(--fill);
-  color: var(--label-3);
-  transition: box-shadow 160ms var(--ease);
+  gap: 8px;
+  width: 36px;
+  height: 36px;
+  margin-left: auto;
+  padding: 0 11px;
+  border-radius: 18px;
+  background: var(--fill-hover);
+  color: var(--label);
+  overflow: hidden;
+  cursor: text;
 }
-.cockpit .ck-potato-search:focus-within {
-  color: var(--label-2);
-  box-shadow: var(--focus);
+.cockpit .ck-potato-search > svg {
+  flex: none;
+}
+/* A round button until it is used: with the keyboard in it, or with words in it, it covers the head's left side. */
+.cockpit .ck-potato-search:focus-within,
+.cockpit .ck-potato-search:has(.ck-potato-search-input:not(:placeholder-shown)) {
+  position: absolute;
+  left: 12px;
+  right: 58px;
+  z-index: 2;
+  width: auto;
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 1px var(--sep);
 }
 .cockpit .ck-potato-search-input {
   flex: 1;
@@ -251,8 +297,11 @@
   outline: none;
   background: transparent;
   color: var(--label);
-  font-size: 12px;
+  font-size: 14px;
   font-family: inherit;
+}
+.cockpit .ck-potato-search-input:focus-visible {
+  box-shadow: none;
 }
 .cockpit .ck-potato-search-input::placeholder {
   color: var(--label-3);
@@ -370,6 +419,14 @@
   justify-content: center;
   padding: 0;
 }
+.cockpit .ck-potato-list.is-mini .ck-potato-me {
+  flex-direction: column;
+  padding: 0;
+}
+.cockpit .ck-potato-list.is-mini .ck-potato-conv-face {
+  width: 36px;
+  height: 36px;
+}
 .cockpit .ck-potato-list.is-mini .ck-potato-list-scroll {
   padding: 4px 8px;
 }
@@ -409,4 +466,183 @@
   font-size: 9px;
   font-weight: 700;
   line-height: 1;
+}
+
+/* ---------- the head's quiet tabs and round buttons ---------- */
+.cockpit .ck-potato-views {
+  flex: none;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+}
+.cockpit .ck-potato-views .ck-seg-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--label-3);
+}
+.cockpit .ck-potato-headbtn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--fill-hover);
+  color: var(--label);
+  transition: background-color 160ms var(--ease);
+}
+.cockpit .ck-potato-headbtn:hover {
+  background: var(--fill-active);
+}
+.cockpit .ck-potato-list.is-mini .ck-potato-headbtn {
+  margin: 0 auto;
+}
+
+/* ---------- tiles: the favourite bots and the groups, a large face with the name under it ---------- */
+.cockpit .ck-potato-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.cockpit .ck-potato-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 4px 8px;
+  border-radius: 14px;
+  transition: background-color 160ms var(--ease);
+}
+.cockpit .ck-potato-tile:hover {
+  background: var(--fill);
+}
+.cockpit .ck-potato-tile.is-active {
+  background: var(--fill-active);
+}
+.cockpit .ck-potato-tile-face {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  background: var(--fill-hover);
+  color: var(--label);
+}
+/* A group: its bots' faces, two on top and one under. */
+.cockpit .ck-potato-tile-face--group {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  justify-content: center;
+  gap: 2px 3px;
+  padding: 0 4px;
+}
+.cockpit .ck-potato-tile-face--plus {
+  background: var(--fill);
+  color: var(--label-3);
+}
+.cockpit .ck-potato-tile-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+}
+.cockpit .ck-potato-tile.ck-potato-conv .ck-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* ---------- the bottom row: you, and the page's buttons ---------- */
+.cockpit .ck-potato-me {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 2px 2px 4px;
+}
+.cockpit .ck-potato-me-settings {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--fill-hover);
+  color: var(--label);
+  cursor: pointer;
+}
+.cockpit .ck-potato-me-settings:hover {
+  background: var(--fill-active, var(--fill-hover));
+}
+.cockpit .ck-potato-list.is-mini .ck-potato-me-settings {
+  flex: none;
+  width: 36px;
+  justify-content: center;
+  padding: 0;
+}
+.cockpit .ck-potato-me-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cockpit .ck-potato-me .ck-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+/* Words for a screen reader only (the round New bot button, the Groups heading over the tiles). */
+.cockpit .ck-potato-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* The computer mode switch: an icon and its words; in the strip (list folded) only the icon fits. */
+.cockpit .ck-potato-computer-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.cockpit .ck-potato-computer-mode-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cockpit .ck-potato-list.is-mini .ck-potato-computer-mode-label {
+  display: none;
+}
+.cockpit .ck-potato-list.is-mini .ck-potato-computer-mode-toggle {
+  width: 36px;
+  padding: 0;
+}
+
+/* "Delete bot…" / "Delete group…": the one red item in a menu, . */
+.cockpit .ck-potato-menu-item.is-danger {
+  color: var(--st-err);
 }

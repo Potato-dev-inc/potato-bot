@@ -5,6 +5,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { chatExportSave } from './chatExport';
 import type { BrainKind } from './potato';
+import { getLocale, localized, t } from './i18n';
+import { GO_DEFAULT_MODEL, GO_MODELS, goModelLabel } from './potato-go-models';
+import type { ModelChipData } from './acpChat';
 
 /** The three tool switches of a bot. All on by default. */
 export interface ToolSwitches {
@@ -51,7 +54,7 @@ export interface SiteLimit {
   sites: string[];
 }
 
-export const SITES_COPY = {
+export const SITES_COPY = localized({
   title: 'Sites',
   line: 'Choose the only sites the bot’s web tools may open. Only you can change this.',
   switchLabel: 'Only these sites',
@@ -68,15 +71,28 @@ export const SITES_COPY = {
   cannotTitle: 'What this does not cover.',
   cannot:
     'It limits the bot’s web tools: reading a page, opening a site in its browser, and opening an address in an app. It does not stop commands the bot runs in its terminal, links the bot clicks inside a page, other programs in its computer, or anything you do yourself when you take over. It is a guard on the tools, not a firewall.',
-} as const;
+} as const);
 
 /** What the Advanced tab reads. `versions` are newest first. `brain` null is "Use the default". */
+/** One agent a bot can use as its brain, inside its computer. `setupDone`: it was installed there. */
+export interface AcpAgentChoice {
+  id: string;
+  label: string;
+  setupDone: boolean;
+}
+
 export interface BotOptions {
   brain: BrainKind | null;
+  /** Which agent the `acp` brain is. Absent from an older app: none. */
+  acpBrain?: string | null;
+  /** The agents that can be a brain. Absent from an older app: none. */
+  acpAgents?: AcpAgentChoice[];
   /** The bot's own provider. `null`: the default in Settings. */
   custom: BotProvider | null;
   /** The bot's own Go plan model. `null`: the default in Settings. Absent from an older app: the default. */
   goModel?: string | null;
+  /** The bot's own Claude tier (sonnet, haiku, opus). `null`: the default in Settings. Absent from an older app: the default. */
+  anthropicModel?: string | null;
   tools: ToolSwitches;
   /** `ask_when_risky` unless the owner chose otherwise. */
   level: BotLevel;
@@ -103,10 +119,16 @@ export interface BotSettingsTransport {
   options(botId: string): Promise<BotOptions>;
   /** `null` goes back to the default brain. */
   setBrain(botId: string, brain: BrainKind | null): Promise<BotOptions>;
+  /** Uses an agent in the bot's computer as its brain; `null` goes back to the default brain. */
+  setAcpBrain(botId: string, agent: string | null): Promise<BotOptions>;
+  /** Installs the agent in the computer. Rejects with a plain sentence. */
+  setupAcpBrain(agent: string): Promise<void>;
   /** `null` goes back to the default provider in Settings. */
   setProvider(botId: string, custom: BotProvider | null): Promise<BotOptions>;
   /** The model this bot uses on the Go plan. `null` goes back to the default in Settings. */
   setGoModel(botId: string, model: string | null): Promise<BotOptions>;
+  /** The Claude tier this bot uses on either Claude brain. `null` goes back to the default in Settings. */
+  setClaudeModel(botId: string, model: string | null): Promise<BotOptions>;
   setTools(botId: string, tools: ToolSwitches): Promise<BotOptions>;
   setLevel(botId: string, level: BotLevel): Promise<BotOptions>;
   /** Saves the limit on the sites the bot's web tools open. An invalid site rejects with a plain sentence and saves nothing. */
@@ -126,8 +148,11 @@ export interface BotSettingsTransport {
 export const tauriBotSettingsTransport: BotSettingsTransport = {
   options: (botId) => invoke<BotOptions>('potato_bot_options_get', { botId }),
   setBrain: (botId, brain) => invoke<BotOptions>('potato_bot_brain_set', { botId, brain }),
+  setAcpBrain: (botId, agent) => invoke<BotOptions>('potato_bot_acp_brain_set', { botId, agent }),
+  setupAcpBrain: (agent) => invoke<void>('potato_acp_brain_setup', { agent }),
   setProvider: (botId, custom) => invoke<BotOptions>('potato_bot_provider_set', { botId, custom }),
   setGoModel: (botId, model) => invoke<BotOptions>('potato_bot_go_model_set', { botId, model }),
+  setClaudeModel: (botId, model) => invoke<BotOptions>('potato_bot_claude_model_set', { botId, model }),
   setTools: (botId, tools) => invoke<BotOptions>('potato_bot_tools_set', { botId, tools }),
   setLevel: (botId, level) => invoke<BotOptions>('potato_bot_level_set', { botId, level }),
   setSites: (botId, limit) => invoke<BotOptions>('potato_bot_sites_set', { botId, enabled: limit.enabled, sites: limit.sites }),
@@ -146,17 +171,116 @@ export const tauriBotSettingsTransport: BotSettingsTransport = {
 
 // ---- copy and small rules -----------------------------------------------------------------------
 
-export const BRAIN_CHOICE_LABEL: Record<BrainKind, string> = { deepseek: 'DeepSeek', go: 'OpenCode Go', agents: 'My TUI agent', custom: 'API provider (OpenAI-compatible)' };
+/** The labels are read when asked, so a language change shows at once. */
+export const BRAIN_CHOICE_LABEL: Record<BrainKind, string> = {
+  deepseek: 'DeepSeek',
+  go: 'OpenCode Go',
+  get agents() {
+    return t('My TUI agent');
+  },
+  get custom() {
+    return t('API provider (OpenAI-compatible)');
+  },
+  get acp() {
+    return t('Agent in its computer');
+  },
+  get anthropic() {
+    return t('Claude (API key)');
+  },
+  get anthropic_plan() {
+    return t('Claude (my plan)');
+  },
+};
 
 /** The choices of the Model row, in order. The first is the default; its label names the default brain. */
 export function brainChoices(defaultBrain: BrainKind): { value: BrainKind | 'default'; label: string }[] {
   return [
-    { value: 'default', label: `Use the default (${BRAIN_CHOICE_LABEL[defaultBrain]})` },
+    { value: 'default', label: t('Use the default ({brain})', { brain: BRAIN_CHOICE_LABEL[defaultBrain] }) },
     { value: 'deepseek', label: BRAIN_CHOICE_LABEL.deepseek },
     { value: 'go', label: BRAIN_CHOICE_LABEL.go },
+    { value: 'anthropic', label: BRAIN_CHOICE_LABEL.anthropic },
+    { value: 'anthropic_plan', label: BRAIN_CHOICE_LABEL.anthropic_plan },
     { value: 'custom', label: BRAIN_CHOICE_LABEL.custom },
     { value: 'agents', label: BRAIN_CHOICE_LABEL.agents },
   ];
+}
+
+// ---- the composer's model menu: the same choices and calls as the Advanced tab's Model row ----------
+
+export interface ModelMenuItem {
+  /** `default`, `deepseek`, `custom`, `agents`, `agent:<id>`, `go:<model>` or `amodel:<model>`. */
+  id: string;
+  label: string;
+  hint?: string;
+  group: string;
+  disabled?: boolean;
+}
+
+/** The brains and the Go models, as menu rows. A saved Go model the list does not know still gets its row. */
+export function modelMenuItems(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = ''): ModelMenuItem[] {
+  const brain = t('Brain');
+  const setup = t('Set it up in Advanced');
+  const [use, deepseek, , claude, claudePlan, custom, agents] = brainChoices(defaultBrain);
+  const goId = opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL);
+  const goIds = GO_MODELS.some((m) => m.id === goId) ? GO_MODELS : [...GO_MODELS, { id: goId, label: goModelLabel(goId) }];
+  return [
+    { id: 'default', label: use.label, group: brain },
+    { id: 'deepseek', label: deepseek.label, group: brain },
+    { id: 'custom', label: custom.label, group: brain, hint: opts.custom ? undefined : setup, disabled: !opts.custom },
+    { id: 'agents', label: agents.label, group: brain },
+    ...(opts.acpAgents ?? []).map((a) => ({ id: `agent:${a.id}`, label: a.label, group: brain, hint: a.setupDone ? undefined : setup, disabled: !a.setupDone })),
+    { id: 'anthropic', label: claude.label, group: brain },
+    { id: 'anthropic_plan', label: claudePlan.label, group: brain },
+    ...goIds.map((m) => ({ id: `go:${m.id}`, label: m.label, group: BRAIN_CHOICE_LABEL.go })),
+  ];
+}
+
+/** The brain that answers: the bot's own, else the default in Settings. */
+const effectiveBrain = (opts: BotOptions, defaultBrain: BrainKind): BrainKind => opts.brain ?? defaultBrain;
+
+/** The checked row. "Use the default" stays checked while the bot follows Settings; the Go model is checked on the Go brain only. */
+export function currentModelId(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = ''): string {
+  if (opts.brain === null) return 'default';
+  if (opts.brain === 'go') return `go:${opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL)}`;
+  if (opts.brain === 'acp') return `agent:${opts.acpBrain ?? ''}`;
+  return opts.brain;
+}
+
+/** The button's words: the Go model, the agent, or the brain's name. */
+export function currentModelLabel(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = ''): string {
+  const brain = effectiveBrain(opts, defaultBrain);
+  const name =
+    brain === 'go'
+      ? goModelLabel(opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL))
+      : brain === 'acp'
+        ? opts.acpAgents?.find((a) => a.id === opts.acpBrain)?.label ?? BRAIN_CHOICE_LABEL.acp
+        : BRAIN_CHOICE_LABEL[brain];
+  // Following Settings reads "Default (DeepSeek)", so it never looks like the explicit DeepSeek row.
+  return opts.brain === null ? t('Default ({brain})', { brain: name }) : name;
+}
+
+/** Said on `window` after the composer menu changes a bot, so an open Advanced tab reads its settings again. */
+export const MODEL_CHANGED_EVENT = 'pm:potato-model-changed';
+
+/** The agent's own models (Opus, Sonnet ...) when the bot's brain is an agent that is set up; else none. */
+export function agentModelItems(opts: BotOptions, data: ModelChipData | null): { agent: string; items: ModelMenuItem[]; current: string | null } | null {
+  const agent = opts.acpAgents?.find((a) => a.id === opts.acpBrain);
+  // Only the bot's own agent brain: a saved model restarts the brain only then (set_acp_model), a default one would not take effect.
+  if (opts.brain !== 'acp' || !agent?.setupDone || !data?.models || data.models.length < 2) return null;
+  return { agent: agent.id, current: data.saved ?? data.current ?? null, items: data.models.map((m) => ({ id: `amodel:${m.value}`, label: m.name, group: t('{agent} models', { agent: agent.label }) })) };
+}
+
+/** Applies a row with the same calls as the Model row, in order; the first failure stops the rest. */
+export async function pickModel(transport: BotSettingsTransport, botId: string, id: string): Promise<BotOptions> {
+  if (id === 'default') return transport.setBrain(botId, null);
+  if (id.startsWith('agent:')) return transport.setAcpBrain(botId, id.slice(6));
+  if (id.startsWith('go:')) {
+    const model = id.slice(3);
+    // Always set the brain: the cached options may be stale, and the call is harmless when it is already Go.
+    await transport.setBrain(botId, 'go');
+    return transport.setGoModel(botId, model);
+  }
+  return transport.setBrain(botId, brainFromValue(id));
 }
 
 /** The Model row's value for a saved choice. */
@@ -166,18 +290,18 @@ export function brainValue(brain: BrainKind | null): BrainKind | 'default' {
 
 /** The row's value back to what is saved: `default` is `null`. */
 export function brainFromValue(value: string): BrainKind | null {
-  return value === 'deepseek' || value === 'go' || value === 'agents' || value === 'custom' ? value : null;
+  return value === 'deepseek' || value === 'go' || value === 'agents' || value === 'custom' || value === 'anthropic' || value === 'anthropic_plan' ? value : null;
 }
 
 export const TOOL_ROWS: readonly { id: ToolName; label: string; line: string }[] = [
-  { id: 'helpers', label: 'Helpers', line: 'Start local agents to do work on this computer. You still press Start.' },
+  { id: 'helpers', label: 'Local agents', line: 'Start local agents to do work on this computer. You still press Start.' },
   { id: 'computer', label: 'Computer', line: "Let the bot use its sandbox computer: the screen, a terminal, files and the wallpaper." },
   { id: 'web', label: 'Web reading', line: 'Let the bot open and read web pages in the sandbox, in its browser or as plain text.' },
 ];
 
 /** The tool rows this bot can show: the computer row only when the sandbox Labs switch is on. */
 export function toolRows(sandboxOn: boolean): typeof TOOL_ROWS {
-  return TOOL_ROWS.filter((row) => row.id !== 'computer' || sandboxOn);
+  return TOOL_ROWS.filter((row) => row.id !== 'computer' || sandboxOn).map((row) => ({ ...row, label: t(row.label), line: t(row.line) }));
 }
 
 /** Typing the name is the only way to delete. Spaces at the ends do not count. */
@@ -187,7 +311,7 @@ export function nameTypedRight(typed: string, name: string): boolean {
 
 /** `Nov 1, 3:10 PM`: the date and the clock of one saved version. */
 export function versionWhen(at: number): string {
-  return new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return new Date(at).toLocaleString(getLocale() === 'zh-TW' ? 'zh-TW' : 'en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 /** The first line of a version, cut to 80 characters: the row's preview. */
@@ -196,7 +320,7 @@ export function versionPreview(text: string): string {
   return first.length > 80 ? `${first.slice(0, 79)}…` : first;
 }
 
-export const ADVANCED_COPY = {
+export const ADVANCED_COPY = localized({
   name: 'Name',
   nameLabel: 'Bot name',
   saveName: 'Save name',
@@ -219,17 +343,17 @@ export const ADVANCED_COPY = {
   bot: 'Bot',
   exportChat: 'Export chat',
   exporting: 'Saving…',
-  exported: (path: string) => `Saved the chat to ${path}.`,
-  remove: 'Delete bot',
-  removeTitle: (name: string) => `Delete ${name}?`,
-  removeLine: "Its chat and brain memory move to the removed folder. Tick the box below to remove its companion too, which frees one of the three companion slots.",
+  exported: (path: string) => t('Saved the chat to {path}.', { path }),
+  remove: 'Move to Recently deleted',
+  removeTitle: (name: string) => t('Delete {name}?', { name }),
+  removeLine: "Its chat and brain memory move to the removed folder. Tick the box below to delete its companion too, which frees one of the three companion slots.",
   alsoDeleteCompanion: 'Delete its companion too',
-  alsoDeleteCompanionLine: 'Removes the companion from the sidebar and the three-companion limit. Its home folder is kept.',
-  typeToConfirm: (name: string) => `Type ${name} to confirm`,
+  alsoDeleteCompanionLine: 'Deletes the companion from the sidebar and the three-companion limit. Its home folder is kept.',
+  typeToConfirm: (name: string) => t('Type {name} to confirm', { name }),
   cancel: 'Cancel',
   deleteNow: 'Delete',
   renamed: 'Name saved.',
-};
+});
 
 // ---- the fake -----------------------------------------------------------------------------------
 
@@ -294,6 +418,16 @@ export function fakeBotSettingsTransport(seed: FakeBotSettingsSeed = {}): FakeBo
         state.brain = brain;
         return snapshot();
       }),
+    setAcpBrain: (botId, agent) =>
+      run('setAcpBrain', [botId, agent], () => {
+        state.brain = agent ? 'acp' : null;
+        state.acpBrain = agent;
+        return snapshot();
+      }),
+    setupAcpBrain: (agent) =>
+      run('setupAcpBrain', [agent], () => {
+        state.acpAgents = (state.acpAgents ?? []).map((a) => (a.id === agent ? { ...a, setupDone: true } : a));
+      }),
     setProvider: (botId, custom) =>
       run('setProvider', [botId, custom], () => {
         state.custom = custom;
@@ -302,6 +436,11 @@ export function fakeBotSettingsTransport(seed: FakeBotSettingsSeed = {}): FakeBo
     setGoModel: (botId, model) =>
       run('setGoModel', [botId, model], () => {
         state.goModel = model && model.trim() !== '' ? model.trim() : null;
+        return snapshot();
+      }),
+    setClaudeModel: (botId, model) =>
+      run('setClaudeModel', [botId, model], () => {
+        state.anthropicModel = model && model.trim() !== '' ? model.trim() : null;
         return snapshot();
       }),
     setTools: (botId, tools) =>

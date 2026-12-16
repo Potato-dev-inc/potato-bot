@@ -57,9 +57,10 @@ export const ROOM_LINES_LIMIT = 200;
  * group) changed. `gone` is true when the app says the group no longer exists; `problem` is a plain sentence for any
  * other failure.
  */
-export function useRoomLines(transport: RoomsTransport, roomId: string): { lines: RoomLine[]; gone: boolean; problem: string | null; loaded: boolean } {
+export function useRoomLines(transport: RoomsTransport, roomId: string): { lines: RoomLine[]; gone: boolean; problem: string | null; loaded: boolean; reload: () => void } {
   const [state, setState] = useState<{ roomId: string; lines: RoomLine[]; gone: boolean; problem: string | null; loaded: boolean }>({ roomId, lines: [], gone: false, problem: null, loaded: false });
   const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((n) => n + 1), []);
 
   useEffect(() => {
     let live = true;
@@ -91,5 +92,5 @@ export function useRoomLines(transport: RoomsTransport, roomId: string): { lines
   }, [transport, roomId]);
 
   const current = state.roomId === roomId;
-  return { lines: current ? state.lines : [], gone: current && state.gone, problem: current ? state.problem : null, loaded: current && state.loaded };
+  return { lines: current ? state.lines : [], gone: current && state.gone, problem: current ? state.problem : null, loaded: current && state.loaded, reload };
 }

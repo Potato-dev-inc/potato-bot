@@ -3,14 +3,15 @@
 import { useEffect, useState } from 'react';
 import { plainError } from '../../../lib/potato';
 import { NOTIFY_CHOICES, tauriNotifyTransport, type NotifyChoice, type NotifyTransport } from '../../../lib/potato-notify';
+import { localized, t } from '../../../lib/i18n';
 import { PanelSection } from './ui/PanelSection';
 
-export const NOTIFY_COPY = {
+export const NOTIFY_COPY = localized({
   title: 'Notifications',
   hint: 'Phone pushes from this bot.',
   loadFailed: 'Could not read this setting.',
   saveFailed: 'Could not save that choice.',
-};
+});
 
 export interface NotifySectionProps {
   botId: string;
@@ -62,7 +63,7 @@ export function NotifySection({ botId, transport = tauriNotifyTransport }: Notif
               checked={choice === option.id}
               onChange={() => void pick(option.id)}
             />
-            <span>{option.label}</span>
+            <span>{t(option.label)}</span>
           </label>
         ))}
       </fieldset>

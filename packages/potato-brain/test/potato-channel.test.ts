@@ -166,6 +166,40 @@ test("hello comes first and carries the protocol facts; every call has the token
   }
 });
 
+test("a history item seeds a fresh brain once, and a second one is ignored", async () => {
+  const provider = new Scripted([]);
+  const r = await rig({ provider: () => provider });
+  try {
+    const turns = [{ role: "user", text: "my test buyer is called Mika" }, { role: "assistant", text: "Noted, Mika." }];
+    r.bridge.push({ type: "history", conversationId: "app:dm:bot1", turns });
+    r.bridge.push({ type: "history", conversationId: "app:dm:bot1", turns: [{ role: "user", text: "SECOND SEED" }] });
+    r.bridge.push(sendMsg({ text: "who is my buyer?" }));
+    await r.bridge.waitFor((e) => e["type"] === "reply");
+    const prompt = JSON.stringify(provider.calls[0]!.messages);
+    assert.equal(prompt.split("my test buyer is called Mika").length - 1, 1);
+    assert.ok(prompt.includes("Noted, Mika.") && !prompt.includes("SECOND SEED"));
+    assert.ok(prompt.includes("Earlier chat, already handled. Do not act on it again unless asked."), prompt);
+  } finally {
+    await r.done();
+  }
+});
+
+test("the usage names the backup model only when it answered", async () => {
+  class Named extends Scripted {
+    readonly modelName = "main-model";
+  }
+  const r = await rig({ provider: () => new Named([{ text: "hi", usage: zero(), model: "backup-model" }, { text: "hi again", usage: zero(), model: "main-model" }]) });
+  try {
+    r.bridge.push(sendMsg());
+    await r.bridge.waitFor((e) => e["type"] === "usage");
+    const first = r.bridge.events.find((e) => e["type"] === "usage") as Record<string, unknown>;
+    assert.equal(first["backupModel"], "backup-model");
+    assert.equal(first["model"], "backup-model");
+  } finally {
+    await r.done();
+  }
+});
+
 test("a send gets typing, a reply, mood and usage, in that order", async () => {
   const r = await rig();
   try {
@@ -191,6 +225,7 @@ test("a send gets typing, a reply, mood and usage, in that order", async () => {
     for (const key of ["promptTokens", "completionTokens", "cacheHitTokens", "cacheMissTokens"]) {
       assert.equal(typeof usage[key], "number", key);
     }
+    assert.equal(typeof usage["totalMs"], "number", "how long the turn took");
     assert.ok(r.bridge.events.every((e) => e["v"] === 1));
   } finally {
     await r.done();
@@ -937,4 +972,17 @@ test("a progress line goes through the secrets redaction and links are cut; a se
   } finally {
     await r.done();
   }
+});
+
+test("a long reply is cut on a paragraph or sentence, never in the middle of a word, and loses nothing", async () => {
+  const { capSegments } = await import("../src/channels/potato.ts");
+  const para = (n: number) => `Paragraph ${n} ` + "honest photography of scale and light. ".repeat(20).trim();
+  const text = [1, 2, 3, 4, 5].map(para).join("\n\n");
+  const out = capSegments([text]);
+  assert.ok(out.length > 1 && out.every((s) => s.length <= 2000), out.map((s) => s.length).join(","));
+  assert.equal(out.join("\n\n"), text, "cut on the paragraph breaks");
+  const words = "alpha beta gamma delta ".repeat(300).trim();
+  const cut = capSegments([words]);
+  assert.ok(cut.length > 1 && cut.every((s) => s.length <= 2000));
+  assert.equal(cut.join(" "), words, "cut on a space, so no word is split");
 });

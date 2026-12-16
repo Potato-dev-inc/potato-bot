@@ -14,6 +14,12 @@ export interface RoomMeta {
   sandbox: boolean;
   /** the author is not the owner (a stranger); version 1 never sets it */
   sandboxOnly: boolean;
+  /** wake-core: this line, or work still open here, comes from a phone notification */
+  outside?: boolean;
+  /** wake-core: the notification that goes with the line, fenced by the app */
+  record?: string;
+  /** wake-core: the app gave the line to this bot alone (the owner's orders about a notification): it answers, whatever the gate says */
+  only?: boolean;
 }
 
 /** One room turn, ready for the channel to run on this bot's agent. */
@@ -54,7 +60,7 @@ export class RoomRunner {
   async onLine(f: RoomFacts, meta: RoomMeta): Promise<Verdict> {
     const t = this.opts.transport;
     const now = this.opts.now();
-    const v = this.gate(f, { silence: this.silence, now });
+    const v: Verdict = meta.only ? { kind: "speak", why: "addressed" } : this.gate(f, { silence: this.silence, now });
     if (v.kind === "pass") {
       t.pass(f.roomId, f.line.id, v.why);
       return v;
@@ -65,7 +71,7 @@ export class RoomRunner {
         conversationId: roomConversationId(f.roomId),
         replyTo: f.line.id,
         userText: `[${f.line.from.name}] ${f.line.text.slice(0, TEXT_CHARS)}`,
-        context: roomContext(f),
+        context: meta.record ? `${roomContext(f)}\n${meta.record}` : roomContext(f),
         owner: f.line.from.kind === "person" && !meta.sandboxOnly,
         sandbox: meta.sandbox,
         tools: meta.tools,

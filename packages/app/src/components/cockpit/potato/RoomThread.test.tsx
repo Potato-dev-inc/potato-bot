@@ -3,8 +3,9 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AvatarId } from '../../../lib/companion';
 import { fakePotatoTransport } from '../../../lib/potato';
-import { fakeRoomsTransport, ROOM_NOTE_HOP, type FakeRooms, type RoomView } from '../../../lib/potato-rooms';
+import { fakeRoomsTransport, ROOM_COPY, ROOM_NOTE_HOP, roomHue, type FakeRooms, type RoomView } from '../../../lib/potato-rooms';
 import { RoomThread, type RoomThreadProps } from './RoomThread';
 import { bot, buttonByText, typeInto } from './test-helpers';
 
@@ -82,7 +83,7 @@ const flush = async (n = 4) => {
 };
 const rowTexts = () => Array.from(host.querySelectorAll('ol.ck-potato-rows > li')).map((li) => li.textContent ?? '');
 const openMenu = async () => {
-  await act(async () => (host.querySelector('button[aria-label="Group menu"]') as HTMLButtonElement).click());
+  await act(async () => (host.querySelector('button[aria-label="Team menu"]') as HTMLButtonElement).click());
 };
 const pickMenu = async (label: string) => {
   const item = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent === label);
@@ -92,10 +93,10 @@ const pickMenu = async (label: string) => {
 describe('RoomThread', () => {
   it('shows the empty state with the first bot name', async () => {
     await show();
-    expect(host.textContent).toContain('Say hi. Call a bot with @ and its name, for example @Fish. Say everyone to hear from all of them.');
-    expect(host.querySelector('textarea')?.getAttribute('placeholder')).toBe('Message the group');
+    expect(host.textContent).toContain('Say hi. Call a helper with @ and its name, for example @Fish. Type @everyone to hear from all of them.');
+    expect(host.querySelector('textarea')?.getAttribute('placeholder')).toBe('Message the team, or @ one helper');
     expect(host.querySelector('h1')?.textContent).toBe('Weekend');
-    expect(host.textContent).toContain('2 bots');
+    expect(host.textContent).toContain('2 helpers');
   });
 
   it('sends with Enter and shows the reply with the bot name above it', async () => {
@@ -127,6 +128,43 @@ describe('RoomThread', () => {
     await act(async () => root.render(<RoomThread room={{ ...room, typing: ['Potato'] }} transport={rooms} potato={fakePotatoTransport({ bots: [] })} bots={[]} onDeleted={() => {}} onNotify={() => {}} now={NOW} />));
     expect(host.textContent).toContain('Potato is typing…');
     expect(host.textContent).not.toContain('Say hi.');
+  });
+
+  it('keeps two bots with the same name apart: typing is by bot id', async () => {
+    const rooms = fakeRoomsTransport({ names: { a: 'Mochi', b: 'Mochi' } });
+    const room = await rooms.create('Twins', ['a', 'b']);
+    rooms.addLine(room.id, { from: { kind: 'bot', id: 'a', name: 'Mochi' }, text: 'first' });
+    rooms.addLine(room.id, { from: { kind: 'bot', id: 'b', name: 'Mochi' }, text: 'second' });
+    const avatars = new Map<string, AvatarId>([['a', 'mochi'], ['b', 'bit']]);
+    await act(async () => root.render(<RoomThread room={{ ...room, typing: ['Mochi'], typingIds: ['b'] }} transport={rooms} potato={fakePotatoTransport({ bots: [] })} bots={[]} avatars={avatars} onDeleted={() => {}} onNotify={() => {}} now={NOW} />));
+    await flush();
+    // One typing row with one face (bot b), not two.
+    const row = host.querySelector('.ck-potato-typing')!;
+    expect(row.querySelectorAll('.pf-row > *').length).toBe(1);
+    expect(row.textContent).toContain('Mochi is typing…');
+  });
+
+  it('shows several typing bots on one line, and gives each bot a steady colour', async () => {
+    const { rooms, room } = await show();
+    await act(async () => root.render(<RoomThread room={{ ...room, typing: ['Potato', 'Fish'] }} transport={rooms} potato={fakePotatoTransport({ bots: [] })} bots={[]} onDeleted={() => {}} onNotify={() => {}} now={NOW} />));
+    expect(host.textContent).toContain('Potato and Fish are typing…');
+    expect(host.querySelectorAll('.ck-potato-typing').length).toBe(1);
+    expect(ROOM_COPY.typingMany(['A', 'B', 'C'])).toBe('A, B and C are typing…');
+    expect(ROOM_COPY.typingMany(['A', 'B', 'C', 'D'])).toBe('A, B and 2 more are typing…');
+    expect(roomHue(['fish', 'potato'], 'fish')).not.toBe(roomHue(['fish', 'potato'], 'potato'));
+    expect(roomHue(['fish', 'potato'], 'gone')).toBeUndefined();
+  });
+
+  it('draws an empty group with its bots, each name in its own colour', async () => {
+    await show();
+    const tints = Array.from(host.querySelectorAll<HTMLElement>('.ck-potato-roomempty .is-tinted')).map((el) => el.style.getPropertyValue('--rh'));
+    expect(tints.length).toBe(2);
+    expect(new Set(tints).size).toBe(2);
+  });
+
+  it('names its Stop button for the whole group', async () => {
+    await show();
+    expect(host.querySelector('button[aria-label="Stop every helper in this team"]')?.textContent).toBe('Stop');
   });
 
   it('lists the group bots and everyone after @, and narrows by what is typed', async () => {
@@ -198,16 +236,34 @@ describe('RoomThread', () => {
   it('asks before deleting, then deletes and says so', async () => {
     const { rooms, onDeleted } = await show();
     await openMenu();
-    await pickMenu('Delete group');
-    expect(host.textContent).toContain('Delete this group?');
-    expect(host.textContent).toContain('The chat is removed. The bots stay.');
+    await pickMenu('Remove team');
+    expect(host.textContent).toContain('Remove this team?');
+    expect(host.textContent).toContain('The chat moves to Recently deleted for 7 days, and you can bring it back. The helpers stay.');
     expect(rooms.rooms).toHaveLength(1);
     await act(async () => buttonByText(host, 'Cancel')?.click());
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(rooms.rooms).toHaveLength(1);
     await openMenu();
-    await pickMenu('Delete group');
-    await act(async () => buttonByText(host.querySelector('[role="dialog"]') as HTMLElement, 'Delete group')?.click());
+    await pickMenu('Remove team');
+    await act(async () => buttonByText(host.querySelector('[role="dialog"]') as HTMLElement, 'Remove team')?.click());
+    await flush();
+    expect(onDeleted).toHaveBeenCalledTimes(1);
+    expect(rooms.rooms).toHaveLength(0);
+  });
+
+  it('Delete group… asks, then removes the group for good and its bots stay', async () => {
+    const { rooms, onDeleted } = await show();
+    await openMenu();
+    await pickMenu('Delete team…');
+    const dialog = () => host.querySelector('[role="alertdialog"]') as HTMLElement;
+    expect(dialog().textContent).toContain('Delete Weekend forever?');
+    expect(dialog().textContent).toContain('The group chat is removed. Its bots stay.');
+    await act(async () => buttonByText(dialog(), 'Cancel')?.click());
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(rooms.rooms).toHaveLength(1);
+    await openMenu();
+    await pickMenu('Delete team…');
+    await act(async () => buttonByText(dialog(), 'Delete')?.click());
     await flush();
     expect(onDeleted).toHaveBeenCalledTimes(1);
     expect(rooms.rooms).toHaveLength(0);
@@ -216,7 +272,7 @@ describe('RoomThread', () => {
   it('refuses an empty name when renaming and renames with a good one', async () => {
     const { rooms } = await show();
     await openMenu();
-    await pickMenu('Rename group');
+    await pickMenu('Rename team');
     const field = host.querySelector('input[aria-label="Name"]') as HTMLInputElement;
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {
@@ -239,9 +295,9 @@ describe('RoomThread', () => {
   it('changes the bots of the group with the same checklist', async () => {
     const { rooms } = await show();
     await openMenu();
-    await pickMenu('Change bots');
+    await pickMenu('Change helpers');
     const dialog = host.querySelector('[role="dialog"]') as HTMLElement;
-    expect(dialog.getAttribute('aria-label')).toBe('Change bots');
+    expect(dialog.getAttribute('aria-label')).toBe('Change helpers');
     expect(dialog.querySelector('input[type="text"]')).toBeNull();
     const boxes = Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
     expect(boxes.map((b) => b.checked)).toEqual([true, true, false]);
@@ -268,6 +324,18 @@ describe('RoomThread', () => {
     root = createRoot(host);
     await show({}, { states: { fish: 'idle', potato: 'idle' } });
     expect(buttonByText(host, 'Stop')).toBeUndefined();
+  });
+
+  it('asks the list to read again once an unread line was marked read', async () => {
+    const onRead = vi.fn();
+    const rooms = fakeRoomsTransport({ names: NAMES });
+    const room = await rooms.create('Weekend', ['fish', 'potato']);
+    await act(async () =>
+      root.render(<RoomThread room={{ ...room, unread: 2 }} transport={rooms} potato={fakePotatoTransport({ bots: [] })} bots={[]} onDeleted={() => {}} onNotify={() => {}} onRead={onRead} now={NOW} />),
+    );
+    await flush();
+    expect(rooms.read).toContain(room.id);
+    expect(onRead).toHaveBeenCalledTimes(1);
   });
 
   it('closes gracefully when the group is gone, once', async () => {
@@ -331,9 +399,24 @@ describe('RoomThread scrolling', () => {
     await add(rooms, room.id, { from: { kind: 'bot', id: 'fish', name: 'Fish' }, text: 'second' });
     await flush();
     expect(scroller.scrollTop).toBe(0);
+    expect(buttonByText(host, '1 new, jump to latest')).toBeDefined();
 
-    await act(async () => buttonByText(host, 'Jump to latest')?.click());
+    await act(async () => buttonByText(host, '1 new, jump to latest')?.click());
     expect(scroller.scrollTop).toBe(1000);
-    expect(buttonByText(host, 'Jump to latest')).toBeUndefined();
+    expect(buttonByText(host, '1 new, jump to latest')).toBeUndefined();
   });
+});
+
+it('draws a question about a phone notification with its buttons, answers it at the bot that asked, then shows the answer', async () => {
+  const { rooms, room, potato } = await show();
+  const view = { kind: 'question' as const, why: 'From a School notification.', choices: ['Yes', 'No', 'Other', 'Dismiss'] };
+  const answer = vi.spyOn(potato, 'answerCard').mockResolvedValue({ cardId: 'c1', answer: 'choice:1', jobResumed: false, turnStarted: false });
+  await act(async () => void rooms.addLine(room.id, { from: { kind: 'bot', id: 'fish', name: 'Fish' }, text: 'Shall I plan this?', card: { id: 'c1', view } }));
+  await act(async () => {});
+  expect(host.textContent).toContain('Shall I plan this?');
+  await act(async () => buttonByText(host, 'No')!.click());
+  expect(answer).toHaveBeenCalledWith('fish', 'c1', '1');
+  await act(async () => void rooms.addLine(room.id, { from: { kind: 'bot', id: 'fish', name: 'Fish' }, text: 'An answered one', card: { id: 'c2', view: { ...view, answer: 'choice:0' } } }));
+  await act(async () => {});
+  expect(buttonByText([...host.querySelectorAll('.ck-potato-card-row')].pop() as HTMLElement, 'Yes')).toBeFalsy();
 });

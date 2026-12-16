@@ -32,7 +32,12 @@ fn every_event_type_the_brain_sends_parses() {
     // camelCase usage names, exactly as the brain writes them
     assert_eq!(
         event(json!({"v":1,"type":"usage","model":"fake","promptTokens":10,"completionTokens":5,"cacheHitTokens":0,"cacheMissTokens":10})),
-        Some(Event::Usage { model: "fake".into(), prompt_tokens: 10, completion_tokens: 5, cache_hit_tokens: 0, cache_miss_tokens: 10 })
+        Some(Event::Usage { model: "fake".into(), prompt_tokens: 10, completion_tokens: 5, cache_hit_tokens: 0, cache_miss_tokens: 10, timing: ReplyTiming::default() })
+    );
+    // the timing a newer brain adds
+    assert_eq!(
+        event(json!({"v":1,"type":"usage","model":"fake","promptTokens":1,"completionTokens":1,"cacheHitTokens":0,"cacheMissTokens":1,"firstTokenMs":850,"totalMs":4200,"temperature":1.0,"backupModel":"glm-5.3-flash"})),
+        Some(Event::Usage { model: "fake".into(), prompt_tokens: 1, completion_tokens: 1, cache_hit_tokens: 0, cache_miss_tokens: 1, timing: ReplyTiming { first_token_ms: Some(850), total_ms: Some(4200), temperature: Some(1.0), backup_model: Some("glm-5.3-flash".into()) } })
     );
     assert_eq!(
         event(json!({"v":1,"type":"helper_request","requestId":"h-1","conversationId":"app:dm:nimbus","task":"add a readme","project":"demo-a"})),

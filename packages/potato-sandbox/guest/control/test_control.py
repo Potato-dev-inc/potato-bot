@@ -418,6 +418,108 @@ class CaptureHelperTests(unittest.TestCase):
             control.plan_steps({"steps": [{"waitMs": True}]}, settings)
 
 
+class ScreenSpeedTests(unittest.TestCase):
+    """Computer mode's screen speed step: a fixed x11vnc command pair per mode, never taken from the request."""
+
+    def test_plan_accepts_only_the_two_modes(self):
+        settings = settings_for()
+        _, planned, _, _ = control.plan_steps({"steps": [{"screen_speed": "fast"}, {"screen_speed": "normal"}]}, settings)
+        self.assertEqual(planned, [("speed", "fast"), ("speed", "normal")])
+        for bad in ("turbo", ["fast"], None, True):
+            with self.subTest(bad=bad), self.assertRaisesRegex(control.RequestError, "invalid screen speed"):
+                control.plan_steps({"steps": [{"screen_speed": bad}]}, settings)
+
+    @staticmethod
+    def fake_x11vnc(drop_first_command=False, queries_before_apply=0):
+        """Stands in for x11vnc: one pending value per key. Optionally loses the first -R (busy), and applies a -R only
+        after `queries_before_apply` -Q calls (no viewer yet: x11vnc picks remote commands up slowly)."""
+        state = {"wait": 66, "defer": 66, "nap": 1}  # what x11vnc has applied
+        sent, dropped, pending = [], [], {}  # pending: key -> (value, query count at which it applies)
+        queries = [0]
+
+        def run(argv, **kwargs):
+            flag, value = argv[-2], argv[-1]
+            if flag == "-R":
+                sent.append(value)
+                if drop_first_command and not dropped:
+                    dropped.append(value)
+                elif value == "nonap":
+                    state["nap"] = 0
+                elif value == "nap":
+                    state["nap"] = 1
+                else:
+                    key, number = value.split(":")
+                    due = pending.get(key, (0, queries[0] + queries_before_apply))[1]  # a resend keeps the slot's wait
+                    pending[key] = (int(number), due)
+                return subprocess.CompletedProcess(argv, 0, b">>> sending\n", b"")
+            queries[0] += 1
+            for key, (number, due) in list(pending.items()):
+                if queries[0] >= due:
+                    state[key] = number
+                    del pending[key]
+            # Real x11vnc 0.9.16 answers nap:0 to -Q nap whatever the setting is.
+            shown = 0 if value == "nap" else state[value]
+            return subprocess.CompletedProcess(argv, 0, f"ans={value}:{shown}\n".encode(), b"")
+
+        return run, sent, state
+
+    def test_run_sets_and_checks_the_fixed_remote_commands(self):
+        settings = settings_for()
+        run, sent, state = self.fake_x11vnc()
+        with mock.patch.object(control.subprocess, "run", side_effect=run), mock.patch.object(control.time, "sleep"):
+            control.run_desktop(settings, {"steps": [{"screen_speed": "fast"}], "observe": False})
+            self.assertEqual((sent, state), (["wait:5", "defer:5", "nonap"], {"wait": 5, "defer": 5, "nap": 0}))
+            sent.clear()
+            control.run_desktop(settings, {"steps": [{"screen_speed": "normal"}], "observe": False})
+        self.assertEqual((sent, state), (["wait:66", "defer:66", "nap"], {"wait": 66, "defer": 66, "nap": 1}))
+
+    def test_normal_speed_sends_nap_without_reading_it_back(self):
+        run, sent, state = self.fake_x11vnc()
+        queries = []
+
+        def spy(argv, **kwargs):
+            if argv[-2] == "-Q":
+                queries.append(argv[-1])
+            return run(argv, **kwargs)
+
+        with mock.patch.object(control.subprocess, "run", side_effect=spy), mock.patch.object(control.time, "sleep"):
+            control.set_screen_speed("normal", DISPLAY)
+        self.assertEqual(sent, ["wait:66", "defer:66", "nap"])
+        self.assertNotIn("nap", queries)
+        self.assertEqual(state, {"wait": 66, "defer": 66, "nap": 1})
+
+    def test_a_lost_command_is_sent_again(self):
+        run, sent, state = self.fake_x11vnc(drop_first_command=True)
+        with mock.patch.object(control.subprocess, "run", side_effect=run), mock.patch.object(control.time, "sleep"):
+            control.set_screen_speed("fast", DISPLAY)
+        self.assertEqual(sent, ["wait:5", "wait:5", "defer:5", "nonap"])
+        self.assertEqual(state, {"wait": 5, "defer": 5, "nap": 0})
+
+    def test_a_slow_x11vnc_is_read_back_without_resending(self):
+        run, sent, state = self.fake_x11vnc(queries_before_apply=8)
+        with mock.patch.object(control.subprocess, "run", side_effect=run), mock.patch.object(control.time, "sleep"):
+            control.set_screen_speed("fast", DISPLAY)
+        self.assertEqual(sent, ["wait:5", "defer:5", "nonap"])
+        self.assertEqual(state, {"wait": 5, "defer": 5, "nap": 0})
+
+    def test_a_command_not_applied_within_the_window_is_an_error(self):
+        run, sent, state = self.fake_x11vnc(queries_before_apply=40)
+        with mock.patch.object(control.subprocess, "run", side_effect=run), mock.patch.object(control.time, "sleep"):
+            with self.assertRaisesRegex(control.RequestError, "did not change speed"):
+                control.set_screen_speed("fast", DISPLAY)
+
+    def test_a_refused_or_ignored_command_is_an_error(self):
+        settings = settings_for()
+        failed = subprocess.CompletedProcess([], 1, b"", b"no x11vnc")
+        with mock.patch.object(control.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(control.RequestError, "did not change speed"):
+                control.run_desktop(settings, {"steps": [{"screen_speed": "fast"}], "observe": False})
+        ignored = subprocess.CompletedProcess([], 0, b"ans=wait:66\n", b"")
+        with mock.patch.object(control.subprocess, "run", return_value=ignored), mock.patch.object(control.time, "sleep"):
+            with self.assertRaisesRegex(control.RequestError, "did not change speed"):
+                control.set_screen_speed("fast", DISPLAY)
+
+
 class FocusWrapperTests(unittest.TestCase):
     def test_wm_class_matches_whole_components_case_insensitively(self):
         self.assertTrue(focus.class_matches("google-chrome.Google-chrome", "google-chrome"))
@@ -613,6 +715,299 @@ class HttpTests(unittest.TestCase):
         with mock.patch.object(control, "run_control_argv", side_effect=RuntimeError("computer action failed")):
             status, body = self.post("/v1/desktop", {"steps": [{"argv": xdotool("mouseup", "1")}]})
         self.assertEqual((status, body), (500, {"error": "computer action failed"}))
+
+
+# ---- Panacea (labwc): the Wayland forms ----
+
+WLF = ["env", "PM_SBX_WAYLAND=1"]
+WL_LAUNCHERS = {
+    "terminal": control.Launcher("/usr/bin/foot", "foot", False),
+    "browser": control.Launcher("/usr/bin/firefox", "firefox", False),
+}
+
+
+def wayland_settings(sock=""):
+    base = settings_for(launchers=WL_LAUNCHERS)
+    return control.dataclasses.replace(base, wayland=True, wl_ctl_sock=sock)
+
+
+class WaylandAllowlistTests(unittest.TestCase):
+    def allowed(self, argv):
+        return control.allowed_control_argv(argv, DISPLAY, WL_LAUNCHERS, wayland=True)
+
+    def test_emitted_forms_are_allowed(self):
+        for tail in [
+            ["pm-sbx-pointer", "move", "10", "20"],
+            ["pm-sbx-pointer", "click", "10", "20", "1"],
+            ["pm-sbx-pointer", "click", "10", "20", "2"],
+            ["pm-sbx-pointer", "click", "10", "20", "3"],
+            ["pm-sbx-pointer", "click", "10", "20", "1", "2"],
+            ["pm-sbx-pointer", "drag", "1", "2", "30", "40"],
+            ["pm-sbx-pointer", "scroll", "10", "20", "up", "3"],
+            ["pm-sbx-pointer", "scroll", "10", "20", "right", "20"],
+            ["wtype", "--", "hello world"],
+            ["wtype", "--", "-rf"],
+            ["wtype", "-k", "Return"],
+            ["wtype", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"],
+            ["wtype", "-M", "logo", "-k", "a", "-m", "logo"],
+            ["pm-sbx-focus-or-launch", "terminal"],
+            ["pm-sbx-focus-or-launch", "browser", "https://example.com"],
+        ]:
+            self.assertTrue(self.allowed(WLF + tail), tail)
+
+    def test_everything_else_is_refused(self):
+        for tail in [
+            ["xdotool", "key", "--clearmodifiers", "a"],
+            ["swaymsg", "exec", "foot"],
+            ["pm-sbx-toplevel", "close"],
+            ["sh", "-c", "id"],
+            ["/usr/bin/foot"],
+            ["pm-sbx-pointer", "move", "10"],
+            ["pm-sbx-pointer", "move", "-1", "20"],
+            ["pm-sbx-pointer", "move", "10", "99999"],
+            ["pm-sbx-pointer", "click", "10", "20", "4"],
+            ["pm-sbx-pointer", "click", "10", "20", "1", "3"],
+            ["pm-sbx-pointer", "scroll", "10", "20", "up", "21"],
+            ["pm-sbx-pointer", "scroll", "10", "20", "sideways", "1"],
+            ["pm-sbx-pointer", "press", "10", "20"],
+            ["wtype", "--"],
+            ["wtype", "--", ""],
+            ["wtype", "-s", "100"],
+            ["wtype", "-M", "hyper", "-k", "a", "-m", "hyper"],
+            ["wtype", "-M", "ctrl", "-k", "a"],
+            ["wtype", "-M", "ctrl", "-k", "a", "-m", "alt"],
+            ["wtype", "-M", "ctrl", "-M", "ctrl", "-k", "a", "-m", "ctrl", "-m", "ctrl"],
+            ["wtype", "-M", "ctrl", "-M", "alt", "-k", "a", "-m", "ctrl", "-m", "alt"],  # released in the wrong order
+            ["wtype", "-k", "a;b"],
+            ["wtype", "-k", "Return", "-k", "Tab"],
+            ["pm-sbx-focus-or-launch", "chrome"],
+            ["pm-sbx-focus-or-launch", "/usr/bin/foot"],
+            ["pm-sbx-focus-or-launch", "terminal", "-e"],
+            ["pm-sbx-focus-or-launch", "terminal", ""],
+            ["pm-sbx-focus-or-launch", "terminal", "a", "b"],
+        ]:
+            self.assertFalse(self.allowed(WLF + tail), tail)
+
+    def test_the_two_kinds_of_computer_never_take_each_others_forms(self):
+        self.assertFalse(control.allowed_control_argv(xdotool("key", "--clearmodifiers", "a"), DISPLAY, WL_LAUNCHERS, wayland=True))
+        self.assertFalse(control.allowed_control_argv(WLF + ["wtype", "--", "a"], DISPLAY, control.DEFAULT_LAUNCHERS))
+        self.assertFalse(control.allowed_control_argv(["env", f"DISPLAY={DISPLAY}", "wtype", "--", "a"], DISPLAY, WL_LAUNCHERS, wayland=True))
+
+    def test_an_unlisted_binary_is_refused_with_the_apps_it_has(self):
+        settings = wayland_settings()
+        body = {"steps": [{"argv": WLF + ["pm-sbx-focus-or-launch", "paint"]}]}
+        with self.assertRaisesRegex(control.RequestError, "browser, terminal"):
+            control.plan_steps(body, settings)
+        body = {"steps": [{"argv": WLF + ["sh", "-c", "id"]}]}
+        with self.assertRaisesRegex(control.RequestError, "unsupported computer action"):
+            control.plan_steps(body, settings)
+
+    def test_screen_speed_is_a_quiet_no_op_on_panacea(self):
+        _, planned, _, _ = control.plan_steps({"steps": [{"screen_speed": "fast"}]}, wayland_settings())
+        self.assertEqual(planned, [])
+
+
+class WaylandRunTests(unittest.TestCase):
+    def test_keys_and_text_run_wtype_as_an_argv_list_in_the_wayland_env(self):
+        completed = subprocess.CompletedProcess([], 0, b"", b"")
+        with mock.patch.object(control.subprocess, "run", return_value=completed) as run:
+            control.run_control_argv(WLF + ["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"], DISPLAY, wayland_settings())
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl"])
+        self.assertNotIn("shell", kwargs)
+        self.assertNotIn("DISPLAY", kwargs["env"])
+        self.assertEqual(kwargs["env"]["XDG_RUNTIME_DIR"], "/tmp/pm-runtime")
+        self.assertEqual(kwargs["env"]["GDK_BACKEND"], "wayland")
+
+    def test_a_launch_goes_through_the_wrapper_in_wayland_mode(self):
+        completed = subprocess.CompletedProcess([], 0, b"", b"")
+        with mock.patch.object(control.subprocess, "run", return_value=completed) as run:
+            control.run_control_argv(WLF + ["pm-sbx-focus-or-launch", "browser", "https://example.com"], DISPLAY, wayland_settings())
+        command = run.call_args.args[0]
+        self.assertEqual(command[-6:], ["--wayland", "--wm-class", "firefox", "--", "/usr/bin/firefox", "https://example.com"])
+        self.assertEqual(run.call_args.kwargs["timeout"], control.FOCUS_COMPLETION_SEC)
+
+    def test_a_failing_wtype_is_an_action_error(self):
+        with mock.patch.object(control.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"")):
+            with self.assertRaisesRegex(RuntimeError, "computer action failed"):
+                control.run_control_argv(WLF + ["wtype", "--", "x"], DISPLAY, wayland_settings())
+
+    def test_pointer_events_for_each_form(self):
+        events, end = control.pointer_events(["click", "10", "20", "3"])
+        self.assertEqual([e[0] for e in events], [0, 4, 0])
+        self.assertEqual(end, (10, 20))
+        events, end = control.pointer_events(["click", "10", "20", "1", "2"])
+        self.assertEqual([e[0] for e in events], [0, 1, 0, 1, 0])
+        self.assertEqual(end, (10, 20))
+        events, end = control.pointer_events(["scroll", "5", "6", "down", "2"])
+        self.assertEqual([e[0] for e in events], [0, 16, 0, 16, 0])
+        events, end = control.pointer_events(["scroll", "5", "6", "left", "1"])
+        self.assertEqual([e[0] for e in events], [0, 32, 0])
+        events, end = control.pointer_events(["drag", "0", "0", "80", "40"])
+        masks = [e[0] for e in events]
+        self.assertEqual(masks[0], 0)
+        self.assertEqual(masks[1:-1], [1] * 9, "pressed, then moved with the button held")
+        self.assertEqual(masks[-1], 0, "released at the end")
+        self.assertEqual(events[-1][1:3], (80, 40))
+        self.assertEqual(end, (80, 40))
+        events, end = control.pointer_events(["move", "7", "8"])
+        self.assertEqual(events, [(0, 7, 8, 0.03)])
+
+
+@unittest.skipUnless(hasattr(__import__("socket"), "AF_UNIX"), "no unix sockets on this system (they run in the guest)")
+class RfbPointerTests(unittest.TestCase):
+    """The pointer goes through a real unix socket to a tiny RFB server (what wayvnc says without a password)."""
+
+    def serve(self, security=(1,), result=b"\0\0\0\0"):
+        import socket
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "ctl.vnc")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(path)
+        listener.listen(1)
+        got = []
+
+        def run():
+            conn, _ = listener.accept()
+            with conn:
+                conn.sendall(b"RFB 003.008\n")
+                conn.recv(12)
+                conn.sendall(bytes([len(security), *security]))
+                if 1 in security:
+                    conn.recv(1)
+                    conn.sendall(result)
+                    conn.recv(1)
+                    name = b"WayVNC"
+                    conn.sendall((1280).to_bytes(2, "big") + (800).to_bytes(2, "big") + bytes(16) + len(name).to_bytes(4, "big") + name)
+                data = b""
+                conn.settimeout(2)
+                try:
+                    while True:
+                        chunk = conn.recv(64)
+                        if not chunk:
+                            break
+                        data += chunk
+                except OSError:
+                    pass
+                got.append(data)
+            listener.close()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return path, thread, got
+
+    def test_events_arrive_as_rfb_pointer_messages_clamped_to_the_screen(self):
+        path, thread, got = self.serve()
+        control.rfb_pointer(path, [(0, 10, 20, 0), (1, 5000, 5000, 0), (0, 10, 20, 0)])
+        thread.join(5)
+        data = got[0]
+        self.assertEqual(len(data), 18)
+        self.assertEqual(data[:6], bytes([5, 0, 0, 10, 0, 20]))
+        self.assertEqual(data[6:12], bytes([5, 1]) + (1279).to_bytes(2, "big") + (799).to_bytes(2, "big"))
+
+    def test_a_screen_that_asks_for_a_login_or_is_missing_is_an_action_error(self):
+        path, thread, _ = self.serve(security=(2,))
+        with self.assertRaisesRegex(RuntimeError, "computer action failed"):
+            control.rfb_pointer(path, [(0, 1, 1, 0)])
+        thread.join(5)
+        with self.assertRaisesRegex(RuntimeError, "computer action failed"):
+            control.rfb_pointer(os.path.join(tempfile.mkdtemp(), "nothing.vnc"), [(0, 1, 1, 0)])
+
+    def test_a_pointer_step_remembers_where_it_put_the_pointer(self):
+        control.WL_LAST_POINTER.clear()
+        with mock.patch.object(control, "rfb_pointer") as send:
+            control.run_control_argv(WLF + ["pm-sbx-pointer", "click", "30", "40", "1"], DISPLAY, wayland_settings("/x/ctl.vnc"))
+        self.assertEqual(send.call_args.args[0], "/x/ctl.vnc")
+        self.assertEqual(control.WL_LAST_POINTER, {"x": 30, "y": 40})
+        control.WL_LAST_POINTER.clear()
+
+
+class WaylandCaptureTests(unittest.TestCase):
+    ACTIVE = json.dumps({"app_id": "foot", "title": "foot", "active": True, "minimized": False, "maximized": False})
+
+    def png(self):
+        return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (160).to_bytes(4, "big") + (100).to_bytes(4, "big") + b"\x08\x02\x00\x00\x00"
+
+    def run_capture(self, active=None, code=0):
+        def fake(argv, **kwargs):
+            if argv[0] == "grim":
+                return subprocess.CompletedProcess(argv, 0, self.png(), b"")
+            return subprocess.CompletedProcess(argv, code, (self.ACTIVE if active is None else active).encode(), b"")
+
+        with mock.patch.object(control.subprocess, "run", side_effect=fake) as run, mock.patch.object(control, "jpeg_from_png", return_value=None):
+            observation = control.capture_wayland()
+        return observation, run
+
+    def test_the_picture_comes_from_grim_and_the_window_from_the_toplevel_tool(self):
+        control.WL_LAST_POINTER.clear()
+        control.WL_LAST_POINTER.update(x=12, y=34)
+        observation, run = self.run_capture()
+        self.assertEqual(run.call_args_list[0].args[0][:3], ["grim", "-l", "3"])
+        self.assertEqual((observation["width"], observation["height"]), (160, 100))
+        self.assertEqual(observation["cursor"], {"x": 12, "y": 34})
+        self.assertEqual(observation["activeWindow"], {"id": "foot", "title": "foot"})
+        self.assertEqual(run.call_args_list[1].args[0][-2:], [control.TOPLEVEL, "active"])
+        control.WL_LAST_POINTER.clear()
+
+    def test_no_focused_window_and_no_pointer_are_just_left_out(self):
+        control.WL_LAST_POINTER.clear()
+        observation, _ = self.run_capture(active="", code=1)
+        self.assertNotIn("activeWindow", observation)
+        self.assertNotIn("cursor", observation)
+
+    def test_a_failing_grim_is_a_capture_error(self):
+        with mock.patch.object(control.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, b"", b"")):
+            with self.assertRaisesRegex(RuntimeError, "screen capture failed"):
+                control.capture_wayland()
+
+    def test_the_settings_read_the_panacea_switch_from_the_environment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            token = os.path.join(folder, "t")
+            with open(token, "w", encoding="utf-8") as handle:
+                handle.write("x" * 32)
+            os.chmod(token, 0o600)
+            base = {"PM_SBX_CONTROL_TOKEN_FILE": token}
+            self.assertFalse(control.load_settings(base).wayland)
+            on = control.load_settings({**base, "PM_SBX_WAYLAND": "1", "PM_SBX_WL_CTL_SOCK": "/s/ctl.vnc"})
+            self.assertTrue(on.wayland)
+            self.assertEqual(on.wl_ctl_sock, "/s/ctl.vnc")
+
+
+class WaylandFocusWrapperTests(unittest.TestCase):
+    def reply(self, ok):
+        return subprocess.CompletedProcess([], 0 if ok else 1, b"", b"")
+
+    def test_a_window_with_the_app_id_is_focused_and_nothing_is_started(self):
+        with mock.patch.object(focus.subprocess, "run", return_value=self.reply(True)) as run, mock.patch.object(focus, "run_launcher") as launch:
+            with self.assertRaises(SystemExit) as stop:
+                focus.main(["--wayland", "--wm-class", "foot", "--", "/usr/bin/foot"])
+        self.assertEqual(stop.exception.code, 0)
+        self.assertEqual(run.call_args.args[0][-2:], ["focus", "foot"])
+        self.assertTrue(run.call_args.args[0][2].endswith("pm-sbx-toplevel"))
+        launch.assert_not_called()
+
+    def test_no_window_starts_the_launcher_with_its_arguments(self):
+        with mock.patch.object(focus.subprocess, "run", return_value=self.reply(False)), mock.patch.object(focus, "run_launcher", return_value=None) as launch:
+            with self.assertRaises(SystemExit) as stop:
+                focus.main(["--wayland", "--wm-class", "firefox", "--", "/usr/bin/firefox", "https://x/"])
+        self.assertEqual(stop.exception.code, 0)
+        launch.assert_called_once_with("/usr/bin/firefox", ["https://x/"], 0.2)
+
+    def test_a_window_plus_an_argument_forwards_the_argument_first(self):
+        with mock.patch.object(focus.subprocess, "run", return_value=self.reply(True)), mock.patch.object(focus, "run_launcher", return_value=0) as launch:
+            with self.assertRaises(SystemExit):
+                focus.main(["--wayland", "--wm-class", "firefox", "--", "/usr/bin/firefox", "https://x/"])
+        launch.assert_called_once_with("/usr/bin/firefox", ["https://x/"], 0.2)
+
+    def test_a_missing_launcher_exits_127(self):
+        with mock.patch.object(focus.subprocess, "run", return_value=self.reply(False)), mock.patch.object(focus, "run_launcher", side_effect=FileNotFoundError(2, "no")):
+            with self.assertRaises(SystemExit) as stop:
+                focus.main(["--wayland", "--", "/usr/bin/nothing"])
+        self.assertEqual(stop.exception.code, 127)
+
+    def test_a_dead_compositor_counts_as_no_window(self):
+        with mock.patch.object(focus.subprocess, "run", side_effect=FileNotFoundError()):
+            self.assertFalse(focus.wayland_focus("foot"))
 
 
 if __name__ == "__main__":

@@ -98,6 +98,7 @@ impl Service {
             connector,
             login: None,
             mcp_add: None,
+            vault: None,
             speaker: self.name_of(&ctx.bot),
             home: self.home_of(&ctx.bot),
         };
@@ -120,10 +121,32 @@ impl Service {
     // ---- answering -------------------------------------------------------------------------------------------------
 
     /// The person's answer to a card (`potato_answer_card`). One answer only; the card must be this bot's and open.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn answer_card(&self, bot: &str, card_id: &str, answer: &str) -> Result<AnswerOutcome> {
+        self.answer_card_from(bot, card_id, answer, "app")
+    }
+
+    /// `answer_card`, naming who pressed ("desktop", "phone", "job"): the source goes to the app log and the bot's log, so a
+    /// card that was answered without the owner's hand can be traced.
+    pub fn answer_card_from(&self, bot: &str, card_id: &str, answer: &str, source: &str) -> Result<AnswerOutcome> {
         self.require_bot(bot)?;
+        // Never the answer itself: it can be a code or a password the owner typed into an "Other" box.
+        tracing::info!(%bot, card = %card_id, source, "card answered");
+        self.log_note(bot, &format!("card answered: {card_id} source={source}"));
         let now = self.host.now_ms();
+        if self.raise_is_pointless(bot, card_id, answer, now) {
+            return Err(StoreError::new(cards::BAD_ANSWER, "Already at the highest limit. Stop the job, or wait until tomorrow."));
+        }
         let mut done = cards::answer(&self.root, bot, card_id, answer, self.home_of(bot).as_deref(), now)?;
+        // A card a workflow run raised: its answer goes to the runner and to no brain turn.
+        if self.workflow_gate_answered(bot, &done) {
+            return Ok(AnswerOutcome { card_id: done.card.id.clone(), answer: done.answer.wire(), job_resumed: false, turn_started: false });
+        }
+        // wake-core: a question about a phone notification has answers of its own.
+        if let Some(ask) = done.card.wake.clone() {
+            return Ok(self.wake_answered(bot, &ask, &done, now));
+        }
+        self.watch_answered(bot, &mut done, now); // wake-core: a proposed wake-up, saved only on yes
         // An add-a-tool-server card: only this button, pressed by the owner, adds the server, with no token and not Local.
         if let (Some(add), cards::Answer::Choice(0)) = (done.card.mcp_add.clone(), done.answer) {
             done.decision = match mcp::add_remote(&self.root, bot, &add.name, &add.url, false, None) {
@@ -134,7 +157,63 @@ impl Service {
                 Err(e) => format!("Your owner chose \"Add it\", but the tool server {} could not be added: {} Tell your owner.", add.name, e.message),
             };
         }
+        // An identity card: only this button, pressed by the owner, lets this bot use that identity from now on.
+        if let (Some(ask), cards::Answer::Choice(0)) = (done.card.vault.clone().filter(|v| v.kind == "identity"), done.answer) {
+            done.decision = self.approve_identity(bot, &ask, now);
+        }
+        // A "Save this workflow?" card: only this button, pressed by the owner, writes the workflow (off).
+        if let (Some(save), cards::Answer::Choice(0)) = (done.card.wf_save.clone(), done.answer) {
+            done.decision = self.save_confirmed_workflow(bot, &save);
+        }
+        self.life_answered(bot, &mut done, now);
+        if done.answer == cards::Answer::Choice(0) {
+            self.raise_limit_for(bot, done.card.keep_going.as_deref(), now);
+        }
         Ok(self.settle_answer(bot, done, now))
+    }
+
+    /// What "Raise limit" would save: the settings with the limit that stopped the job lifted above what is used. None when
+    /// the limit is not reached (the automatic answer after a new day) or the card is not a limit card.
+    fn raise_plan(&self, bot: &str, why: Option<&str>, now: i64) -> Option<store::Settings> {
+        let why @ (jobs::reason::DAILY_LIMIT | jobs::reason::ACTION_LIMIT) = why? else { return None };
+        let day = self.host.local_day(now);
+        let mut settings = store::load_settings(&self.root).ok()?;
+        let used = cost::load_month(&self.root, &day).ok().and_then(|m| m.days.get(&day)?.get(bot).cloned()).unwrap_or_default();
+        if why == jobs::reason::ACTION_LIMIT {
+            if used.sandbox_actions < u64::from(settings.sandbox_actions_per_day) {
+                return None;
+            }
+            let more = used.sandbox_actions.saturating_add(u64::from(cost::DEFAULT_SANDBOX_ACTIONS));
+            settings.sandbox_actions_per_day = cost::clamp_sandbox_actions(u32::try_from(more).unwrap_or(u32::MAX));
+        } else {
+            if cost::budget_with(used.cost_nano(), settings.daily_limit()) != cost::Budget::Over {
+                return None;
+            }
+            let cents = u32::try_from(used.cost_nano() / cost::NANO_PER_CENT).unwrap_or(u32::MAX);
+            settings.daily_limit_cents = cost::clamp_limit_cents(cents.saturating_add(cost::DEFAULT_LIMIT_CENTS));
+        }
+        Some(settings)
+    }
+
+    /// "Raise limit" on a limit card: saves `raise_plan`, so the job goes on. shortcut: this writes the setting, so the new
+    /// limit stays after today; the owner can lower it in Settings.
+    fn raise_limit_for(&self, bot: &str, why: Option<&str>, now: i64) {
+        let Some(settings) = self.raise_plan(bot, why, now) else { return };
+        if let Err(e) = store::save_settings(&self.root, &settings) {
+            tracing::warn!(%bot, error = %e.message, "could not raise today's limit");
+            return;
+        }
+        // The pause lifts now, like a raise made in Settings.
+        self.recheck_limits();
+    }
+
+    /// True when "Raise limit" is pressed on a limit card that is already at the highest limit: nothing would change.
+    fn raise_is_pointless(&self, bot: &str, card_id: &str, answer: &str, now: i64) -> bool {
+        let card = cards::load(&self.root, bot).cards.into_iter().find(|c| c.id == card_id && c.state == cards::State::Open);
+        let Some(card) = card.filter(|_| answer.trim() == "0") else { return false };
+        let Ok(now_settings) = store::load_settings(&self.root) else { return false };
+        self.raise_plan(bot, card.keep_going.as_deref(), now)
+            .is_some_and(|p| p.daily_limit_cents == now_settings.daily_limit_cents && p.sandbox_actions_per_day == now_settings.sandbox_actions_per_day)
     }
 
     /// `add_mcp_server` with a link: a card the owner confirms. Nothing is added here. The link was checked (public https, no key in
@@ -166,6 +245,7 @@ impl Service {
             connector: None,
             login: None,
             mcp_add: Some(cards::McpAdd { name, url }),
+            vault: None,
             speaker: bot_name,
             home: self.home_of(&ctx.bot),
         };
@@ -210,6 +290,7 @@ impl Service {
     /// What an answer does after it is recorded: the job goes on (or stops), or a normal turn carries the decision.
     pub(super) fn settle_answer(&self, bot: &str, done: cards::Answered, now: i64) -> AnswerOutcome {
         self.host.changed(bot);
+        self.mark_wake_answer(bot, &done); // wake-core
         let mut out = AnswerOutcome { card_id: done.card.id.clone(), answer: done.answer.wire(), job_resumed: false, turn_started: false };
         match done.job {
             JobEffect::Resumed => {
@@ -226,7 +307,7 @@ impl Service {
                     }
                 }
                 let why = job.stop_reason.clone().unwrap_or_else(|| jobs::reason::STOPPED_BY_YOU.to_string());
-                self.job_stopped_note(bot, &why, job.steps_total);
+                self.job_stopped_note(bot, &why, &job);
             }
             JobEffect::None => {
                 // Stop for a Keep going card with no job is not a turn; every other answer tells the bot.
@@ -260,7 +341,10 @@ impl Service {
             kind: Kind::Question,
             action,
             why: why_text,
-            choices: vec![cards::KEEP_GOING.to_string(), cards::STOP.to_string()],
+            choices: vec![
+                if matches!(why, jobs::reason::DAILY_LIMIT | jobs::reason::ACTION_LIMIT) { cards::RAISE_TODAY } else { cards::KEEP_GOING }.to_string(),
+                cards::STOP.to_string(),
+            ],
             conversation: store::app_conversation(bot),
             command_hash: None,
             classes: Vec::new(),
@@ -268,6 +352,7 @@ impl Service {
             connector: None,
             login: None,
             mcp_add: None,
+            vault: None,
             speaker: name,
             home: self.home_of(bot),
         };

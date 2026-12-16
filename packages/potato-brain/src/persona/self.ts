@@ -122,8 +122,24 @@ export function planDue(s: SelfState, now: Date): boolean {
 }
 
 /** One compact line for the prompt tail. */
-export function renderSelf(s: SelfState, now: Date): string {
+export function renderSelf(s: SelfState, now: Date, en = false): string {
   const parts: string[] = [];
+  if (en) {
+    if (s.slacking) parts.push("you are slacking off");
+    if (s.boredom >= 60) parts.push("a bit bored");
+    else if (s.boredom <= 10) parts.push("full of energy");
+    if (s.task) parts.push(`on your plate: ${s.task.what}`);
+    if (s.plan) {
+      const at = Date.parse(s.plan.at);
+      if (Number.isFinite(at)) {
+        const minutes = Math.round((at - now.getTime()) / 60_000);
+        const held = s.plan.deferred > 0 ? " (already held back once)" : "";
+        parts.push(minutes > 0 ? `you plan to talk about "${s.plan.topic}" in ${minutes} minutes${held}` : `you wanted to talk about "${s.plan.topic}"${held}`);
+      }
+    }
+    if (s.pending) parts.push(`something you have not told them yet: ${s.pending}`);
+    return parts.length === 0 ? "" : `(Yourself: ${parts.join("; ")})`;
+  }
 
   if (s.slacking) parts.push("你正在摸魚");
   if (s.boredom >= 60) parts.push("有點無聊");

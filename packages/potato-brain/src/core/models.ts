@@ -1,3 +1,4 @@
+import { USER_AGENT } from "../version.ts";
 import { readAuthKey } from "./opencode-auth.ts";
 
 export interface ModelSource {
@@ -47,7 +48,7 @@ export async function listModels(source: ModelSource, signal?: AbortSignal): Pro
   const res = await fetch(source.modelsUrl, {
     headers: {
       Authorization: `Bearer ${source.apiKey}`,
-      "User-Agent": "fishd/0.1",
+      "User-Agent": USER_AGENT,
     },
     signal,
   });

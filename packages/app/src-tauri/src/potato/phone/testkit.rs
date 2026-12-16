@@ -24,7 +24,10 @@ pub struct TestEnv {
     pub hub: Arc<crate::potato::sandbox::screen::ScreenHub>,
     pub viewer: Mutex<Option<PathBuf>>,
     pub spaces_on: AtomicBool,
+    pub theme: Mutex<String>,
     pub spaces: Mutex<Option<Arc<crate::spaces::service::SpacesService>>>,
+    pub discord: Mutex<Option<Arc<super::discord::DiscordGate>>>,
+    pub push: Mutex<Option<Arc<crate::push::hub::PushHub>>>,
 }
 
 impl Env for TestEnv {
@@ -42,6 +45,9 @@ impl Env for TestEnv {
     }
     fn pc_name(&self) -> String {
         "TEST-PC".into()
+    }
+    fn theme(&self) -> String {
+        self.theme.lock().clone()
     }
     fn candidates(&self) -> Vec<String> {
         self.candidates.lock().clone()
@@ -68,6 +74,12 @@ impl Env for TestEnv {
     }
     fn viewer_dir(&self) -> Option<PathBuf> {
         self.viewer.lock().clone()
+    }
+    fn discord(&self) -> Option<Arc<super::discord::DiscordGate>> {
+        self.discord.lock().clone()
+    }
+    fn push(&self) -> Option<Arc<crate::push::hub::PushHub>> {
+        self.push.lock().clone()
     }
 }
 
@@ -106,9 +118,12 @@ pub fn kit_with_hub(name: &str, service: Option<Arc<Service>>, hub: Arc<crate::p
         hub,
         viewer: Mutex::new(None),
         spaces_on: AtomicBool::new(false),
+        theme: Mutex::new("dark".into()),
         spaces: Mutex::new(None),
+        discord: Mutex::new(None),
+        push: Mutex::new(None),
     });
-    let ctx = Arc::new(Ctx { pairing: pairing.clone(), env: env.clone(), limiter: Limiter::default(), changes: Arc::new(Changes::new()), assets: Some(assets) });
+    let ctx = Arc::new(Ctx { pairing: pairing.clone(), env: env.clone(), limiter: Limiter::default(), changes: Arc::new(Changes::new()), assets: Some(assets), sign_in: Default::default() });
     Kit { ctx, env, pairing, dir }
 }
 

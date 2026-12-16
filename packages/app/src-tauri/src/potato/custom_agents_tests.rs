@@ -100,7 +100,7 @@ fn spec() -> Spec {
 #[test]
 fn the_launch_script_quotes_the_task_drops_to_its_own_user_and_names_no_secret() {
     let evil = "hi'; rm -rf / #\n$(cat /run/pm-sbx/control.token) `x`";
-    let script = launch_script(&spec(), evil, 300, "nimbus", &[]);
+    let script = launch_script(&spec(), evil, 300, "nimbus", &[], &[]);
     assert!(script.contains("'hi'\"'\"'; rm -rf / #\n$(cat /run/pm-sbx/control.token) `x`'"), "{script}");
     assert!(script.contains("timeout -k 5 300 unshare -m --propagation private env -i "));
     assert!(script.contains("exec setpriv --reuid=59999 --regid=59999 --clear-groups --no-new-privs \"$@\" </dev/null"));
@@ -153,7 +153,7 @@ fn the_connector_hub_is_not_in_reach_of_the_agent_code() {
             assert!(!code.contains(word), "{file} names {word}");
         }
     }
-    let script = launch_script(&spec(), "x", 10, "nimbus", &[]);
+    let script = launch_script(&spec(), "x", 10, "nimbus", &[], &[]);
     assert!(!script.contains("secret-hub") && !script.contains("mcp-hub"));
 }
 
@@ -204,7 +204,7 @@ fn the_agents_user_is_outside_the_hubs_range_and_the_hub_refuses_it() {
 
 #[test]
 fn the_script_holds_every_guard_and_starts_the_agent_only_after_them() {
-    let script = launch_script(&spec(), "x", 10, "nimbus", &[]);
+    let script = launch_script(&spec(), "x", 10, "nimbus", &[], &[]);
     let guards_at = script.find("\nguards </dev/null\n").expect("guards are called");
     let start_at = script.find("timeout -k 5 10 ").expect("the agent is started");
     assert!(guards_at < start_at, "guards first");
@@ -274,7 +274,7 @@ fn the_script_holds_every_guard_and_starts_the_agent_only_after_them() {
 
 #[test]
 fn a_task_that_looks_like_a_placeholder_is_not_filled_in() {
-    let script = launch_script(&spec(), "@UID@ @HOME@ @WORDS@ @DROP@", 10, "nimbus", &[]);
+    let script = launch_script(&spec(), "@UID@ @HOME@ @WORDS@ @DROP@", 10, "nimbus", &[], &[]);
     assert!(script.contains("'@UID@ @HOME@ @WORDS@ @DROP@'"), "{script}");
 }
 
@@ -311,7 +311,7 @@ fn run_fw_ipt(tag: &str, listing: &str, rule_ok: bool) -> Option<bool> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).ok()?;
     }
-    let script = launch_script(&spec(), "x", 10, "nimbus", &[]);
+    let script = launch_script(&spec(), "x", 10, "nimbus", &[], &[]);
     let func = function_of(&script, "fw_ipt");
     let stub_path = stub.to_string_lossy().replace('\\', "/");
     let resolvers = function_of(&script, "resolvers");
@@ -338,7 +338,7 @@ fn the_firewall_step_passes_only_when_the_rule_is_first_and_in_place() {
 fn the_scripts_are_valid_shell() {
     use std::io::Write;
     let Some(shell) = bash() else { return };
-    for script in [launch_script(&spec(), "it's \"quoted\" $(x)", 10, "nimbus", &[]), kill_script()] {
+    for script in [launch_script(&spec(), "it's \"quoted\" $(x)", 10, "nimbus", &[], &[]), kill_script()] {
         let mut child = std::process::Command::new(&shell).arg("-n").stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
@@ -348,7 +348,7 @@ fn the_scripts_are_valid_shell() {
 
 #[test]
 fn the_private_view_hides_the_interop_socket_the_bot_sockets_and_temp_files_and_the_resolver_stays_open() {
-    let script = launch_script(&spec(), "x", 10, "nimbus", &[]);
+    let script = launch_script(&spec(), "x", 10, "nimbus", &[], &[]);
     // the namespace script is a quoted heredoc, so nothing in it is expanded by the outer shell
     assert!(script.contains("<<'PMNS'"));
     let inner = script.split("<<'PMNS'").nth(1).unwrap().split("\nPMNS\n").next().unwrap();
@@ -430,7 +430,7 @@ fn a_secret_name_in_the_credential_store_has_one_shape_and_the_page_can_set_it_b
 
 #[test]
 fn a_secret_reaches_the_agent_only_through_the_here_document_never_an_argument() {
-    let script = launch_script(&secret_spec(), "do the thing", 60, "nimbus", &[("SCRIBE_TOKEN".into(), SECRET_VALUE.into()), ("OTHER_LOGIN".into(), "pw-two-1234".into())]);
+    let script = launch_script(&secret_spec(), "do the thing", 60, "nimbus", &[("SCRIBE_TOKEN".into(), SECRET_VALUE.into()), ("OTHER_LOGIN".into(), "pw-two-1234".into())], &[]);
     assert_eq!(script.matches(SECRET_VALUE).count(), 1, "once, in the here-document");
     let (before, rest) = script.split_once("<<'PMSEC'\n").expect("a quoted here-document");
     let (body, after) = rest.split_once("\nPMSEC\n").expect("its end");
@@ -444,12 +444,12 @@ fn a_secret_reaches_the_agent_only_through_the_here_document_never_an_argument()
     assert!(command.starts_with("timeout -k 5 60 unshare -m --propagation private env -i ") && !command.contains("SCRIBE_TOKEN") && !command.contains("OTHER_LOGIN"), "{command}");
     assert!(script.contains("while IFS= read -r line; do [ -n \"$line\" ] && export \"$line\"; done"));
     // a value with a line break, an empty one and a name the definition does not list are never passed
-    let odd = launch_script(&secret_spec(), "x", 60, "nimbus", &[("SCRIBE_TOKEN".into(), "a\nPATH=/evil".into()), ("OTHER_LOGIN".into(), "".into()), ("UNLISTED".into(), "u-secret-value".into())]);
+    let odd = launch_script(&secret_spec(), "x", 60, "nimbus", &[("SCRIBE_TOKEN".into(), "a\nPATH=/evil".into()), ("OTHER_LOGIN".into(), "".into()), ("UNLISTED".into(), "u-secret-value".into())], &[]);
     assert!(!odd.contains("PATH=/evil") && !odd.contains("u-secret-value") && odd.contains("</dev/null") && !odd.contains("<<'PMSEC'"), "{odd}");
     // a value that is the end marker does not end the here-document early
-    let tricky = launch_script(&secret_spec(), "x", 60, "nimbus", &[("SCRIBE_TOKEN".into(), "PMSEC".into())]);
+    let tricky = launch_script(&secret_spec(), "x", 60, "nimbus", &[("SCRIBE_TOKEN".into(), "PMSEC".into())], &[]);
     assert!(tricky.contains("<<'PMSEC'\nSCRIBE_TOKEN=PMSEC\nPMSEC\n"), "a line is NAME=value, never the bare marker");
-    let marker_value = launch_script(&secret_spec(), "x", 60, "nimbus", &[("SCRIBE_TOKEN".into(), "v".into())]);
+    let marker_value = launch_script(&secret_spec(), "x", 60, "nimbus", &[("SCRIBE_TOKEN".into(), "v".into())], &[]);
     assert!(marker_value.contains("<<'PMSEC'"));
 }
 
@@ -466,7 +466,47 @@ fn each_bot_and_agent_has_its_own_home_image_and_only_that_one_is_mounted() {
     assert_ne!(home_image("nimbus", "scribe"), home_image("mochi", "scribe"));
     assert_ne!(home_image("nimbus", "scribe"), home_image("nimbus", "other"));
     assert_eq!(home_image("../x", "a b"), "/var/lib/pm-agents/___x--a_b.img", "no path climb and no space in a file name");
-    let script = launch_script(&spec(), "x", 10, "mochi", &[]);
+    let script = launch_script(&spec(), "x", 10, "mochi", &[], &[]);
     assert!(script.contains("/var/lib/pm-agents/mochi--scribe.img") && !script.contains("nimbus--scribe.img"));
     assert_eq!(script.matches("mount -o loop").count(), 1);
+}
+
+// ---- AI providers: the six names the relay sets -----------------------------------------------------------------------
+
+#[test]
+fn the_six_relay_names_are_reserved_in_set_but_an_old_definition_with_one_under_secret_still_parses() {
+    for name in ["OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL", "ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"] {
+        let text = GOOD.replace("SCRIBE_MODE = \"plain\"", &format!("{name} = \"x\""));
+        let e = err_of(&text);
+        assert!(e.message.contains(name) && e.message.contains("provider"), "{name}: {e}");
+    }
+    let old = GOOD.replace("[env]\n", "[env]\nsecret = [\"OPENAI_API_KEY\", \"GITHUB_TOKEN\"]\n");
+    let spec = parse(&old).expect("an approved definition keeps parsing");
+    assert_eq!(spec.secret_names, ["OPENAI_API_KEY", "GITHUB_TOKEN"]);
+    assert!(approved_spec(&[CustomAgent { id: "scribe".into(), label: "Scribe".into(), toml: old.clone(), fingerprint: fingerprint(&old), approved_at: 1, provider: None }], "scribe").is_ok());
+}
+
+#[test]
+fn the_launch_script_holds_the_token_and_the_loopback_hole_only_when_a_provider_is_picked_and_never_an_owner_provider_key() {
+    let relay: Vec<(String, String)> = vec![
+        ("OPENAI_BASE_URL".into(), "http://127.0.0.2:47811".into()),
+        ("OPENAI_API_KEY".into(), "tok-0123456789".into()),
+        ("OPENAI_MODEL".into(), "fake-1".into()),
+    ];
+    let with = launch_script(&spec(), "x", 10, "nimbus", &[], &relay);
+    assert!(with.contains("<<'PMSEC'\nOPENAI_BASE_URL=http://127.0.0.2:47811\nOPENAI_API_KEY=tok-0123456789\nOPENAI_MODEL=fake-1\nPMSEC"), "{with}");
+    let uid_rule = "\"$c\" -A PM_SBX_AGENT -d 127.0.0.2 -p tcp --dport 47811 -m owner --uid-owner 59999 -j RETURN";
+    assert!(with.contains(uid_rule) && with.contains("meta skuid 59999 ip daddr 127.0.0.2 tcp dport 47811 accept"));
+    // the token is not an argument: it is only in the here-document
+    assert_eq!(with.matches("tok-0123456789").count(), 1);
+    // the reject is still the last rule of the chain, after the hole (the guards check this at run time)
+    assert!(with.find(uid_rule).unwrap() < with.find("-A PM_SBX_AGENT -o lo -m owner --uid-owner 59999 -j REJECT").unwrap());
+    let without = launch_script(&spec(), "x", 10, "nimbus", &[], &[]);
+    assert!(!without.contains("127.0.0.2") && !without.contains("47811") && !without.contains("PM_SBX_AGENT -d 127"), "no provider, no hole");
+    // an owner secret with a provider name is dropped even when the spec lists it
+    let def = secret_spec();
+    let mut named = def.clone();
+    named.secret_names.push("OPENAI_API_KEY".into());
+    let script = launch_script(&named, "x", 10, "nimbus", &[("OPENAI_API_KEY".into(), "sk-owner-typed-0000".into())], &relay);
+    assert!(!script.contains("sk-owner-typed-0000"));
 }

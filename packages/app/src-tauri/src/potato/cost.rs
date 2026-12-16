@@ -7,6 +7,7 @@
 //! The usage file is `usage/YYYY-MM.json`: per day, per bot, per surface.
 //! The clock is passed in as a local date string (`YYYY-MM-DD`); nothing here reads the time.
 
+use super::anthropic_cli;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,15 +18,15 @@ use crate::secure_file;
 
 pub const USAGE_VERSION: u32 = 1;
 pub const NANO_PER_CENT: u64 = 10_000_000;
-pub const DEFAULT_LIMIT_CENTS: u32 = 50;
+pub const DEFAULT_LIMIT_CENTS: u32 = 200;
 pub const MIN_LIMIT_CENTS: u32 = 5;
 pub const MAX_LIMIT_CENTS: u32 = 2_000;
 /// The warning note appears at this share of the daily limit.
 pub const WARN_PERCENT: u64 = 80;
 /// How many sandbox actions one bot may take in a day (a setting; the page for it comes with the sandbox settings).
-pub const DEFAULT_SANDBOX_ACTIONS: u32 = 500;
+pub const DEFAULT_SANDBOX_ACTIONS: u32 = 3_000;
 pub const MIN_SANDBOX_ACTIONS: u32 = 10;
-pub const MAX_SANDBOX_ACTIONS: u32 = 5_000;
+pub const MAX_SANDBOX_ACTIONS: u32 = 20_000;
 /// How many brain-started turns (routines, not the person's messages) one bot may take in a day (spec 6.2).
 pub const DEFAULT_BRAIN_TURNS: u32 = 20;
 /// The estimate held for a send before any turn has finished: half a cent.
@@ -61,6 +62,13 @@ pub fn highest_price() -> Price {
 
 pub fn price_of(model: &str) -> Price {
     let model = model.trim().to_ascii_lowercase();
+    // Anthropic's models are priced apart from `TABLE`: an unknown model there is charged at the highest price of `TABLE`, which these rows must not raise.
+    // A cache write counts as a plain input token. An unlisted model of theirs is charged as the last row.
+    if model.starts_with(anthropic_cli::MODEL_PREFIX) {
+        let row = |(_, hit, miss, output): &(&str, u64, u64, u64)| Price { input_hit: *hit, input_miss: *miss, output: *output };
+        let rows = anthropic_cli::PRICES;
+        return rows.iter().filter(|r| model.starts_with(r.0)).max_by_key(|r| r.0.len()).map_or_else(|| row(&rows[rows.len() - 1]), row);
+    }
     TABLE
         .iter()
         .filter(|(name, _)| model.starts_with(name))
@@ -252,6 +260,22 @@ pub fn charge_with(root: &Path, day: &str, bot: &str, surface: &str, model: &str
     }
     save_month(root, day, &file)?;
     Ok(Charged { cost_nano: cost, used_nano: used, budget: verdict, warn_now, limit_now })
+}
+
+/// After a raised limit: the day's "80%" and "limit reached" notes are given again when the new limit is reached.
+pub fn rearm_limit_notes(root: &Path, day: &str, bot: &str, limit_cents: Option<u32>) -> Result<(), String> {
+    let _files = super::store::files_lock();
+    let mut file = load_month(root, day)?;
+    let Some(entry) = file.days.get_mut(day).and_then(|d| d.get_mut(bot)) else { return Ok(()) };
+    let verdict = budget_with(entry.cost_nano(), limit_cents);
+    let (limit_hit, warned) = (entry.limit_hit && verdict == Budget::Over, entry.warned && verdict != Budget::Under);
+    if (limit_hit, warned) == (entry.limit_hit, entry.warned) {
+        return Ok(());
+    }
+    entry.limit_hit = limit_hit;
+    entry.warned = warned;
+    file.v = USAGE_VERSION;
+    save_month(root, day, &file)
 }
 
 pub fn clamp_sandbox_actions(cap: u32) -> u32 {

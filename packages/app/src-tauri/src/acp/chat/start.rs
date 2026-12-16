@@ -184,6 +184,10 @@ pub fn restore_panes(deps: &StartDeps) -> Vec<String> {
         }
         let (Some(session), Some(record)) = (conversations.session(&id), conversations.record(&id)) else { continue };
         let Ok(cfg) = conversations.config_for(&record.agent) else { continue };
+        // A bot's chat gets its saved model back when the agent starts (nothing is started here).
+        if let Some(model) = record.bot_id.as_deref().and_then(|bot| crate::potato::live::service().and_then(|s| crate::potato::bot_settings::saved_acp_model(s.root(), bot))).filter(|m| m.agent == record.agent) {
+            session.seed_desired_config("model", serde_json::Value::String(model.model));
+        }
         let chat = AcpChat::build(&id, &cfg.label, session, deps.host.clone(), Some(conversations.clone()));
         chat.attach();
         CHATS.lock().insert(id.clone(), chat.clone());

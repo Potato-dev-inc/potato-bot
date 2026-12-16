@@ -22,14 +22,14 @@ afterEach(async () => {
 
 const DETECTED = { languages: ['rust', 'python'], packageManager: 'pnpm', projects: 3 };
 
-async function mount(seed: FakeSandboxSeed = {}) {
+async function mount(seed: FakeSandboxSeed = {}, panacea = false) {
   const fake = fakeSandboxTransport({ detected: DETECTED, ...seed });
   const onClose = vi.fn();
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<SandboxWizard transport={fake} onClose={onClose} />);
+    root!.render(<SandboxWizard transport={fake} onClose={onClose} panacea={panacea} />);
   });
   await settle(6);
   // The wizard is in a portal at the document root, so its parts are found from the body.
@@ -44,6 +44,24 @@ const next = async (h: HTMLElement) => {
   await click(buttonByText(h, 'Next'));
   await settle();
 };
+
+describe('Panacea alone', () => {
+  it('is not offered with the Labs switch off', async () => {
+    const { host: h } = await mount();
+    expect(hasText(h, 'Panacea')).toBe(false);
+  });
+
+  it('is offered with Labs on, skips the use steps and installs only Panacea', async () => {
+    const { host: h, fake } = await mount({}, true);
+    expect(hasText(h, 'Arch with the Panacea desktop')).toBe(true);
+    await click(h.querySelectorAll<HTMLInputElement>('input[name="sbx-look"]')[4]);
+    await next(h);
+    expect(step(h)).toBe('summary');
+    await click(buttonByText(h, 'Install'));
+    await settle();
+    expect(calls(fake, 'install')[0].args[0]).toMatchObject({ look: 'panacea', uses: [], options: {} });
+  });
+});
 
 describe('the steps', () => {
   it('opens on the look, with Ubuntu picked and the always-included list', async () => {

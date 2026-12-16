@@ -142,7 +142,8 @@ test("a failed turn does not use up the one ask_helper of the next turn", async 
   const provider: Provider = {
     name: "flaky",
     chat: async (req) => {
-      const last = req.messages.at(-1);
+      // after a tool round the language rule follows as a user line
+      const last = req.messages.filter((m) => m.role !== "user" || !m.content.includes("Reply in the language")).at(-1);
       if (last?.role === "tool") {
         if (boom > 0) {
           boom--;

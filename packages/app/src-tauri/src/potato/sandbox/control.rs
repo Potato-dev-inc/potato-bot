@@ -6,8 +6,8 @@
 //! only: it has no `Clone`, no `Serialize`, no `Display`, and `Debug` does not print it.
 //!
 //! An `Action` is turned into the exact argv shapes the service allows (`xdotool` forms and
-//! `pm-sbx-focus-or-launch`); the service re-checks every one, so this is the polite side of a rule
-//! that the guest enforces. Nothing here uses a shell.
+//! `pm-sbx-focus-or-launch`; on Panacea the Wayland forms: `wtype`, `pm-sbx-pointer`, `pm-sbx-focus-or-launch`); the service
+//! re-checks every one, so this is the polite side of a rule that the guest enforces. Nothing here uses a shell.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -30,6 +30,8 @@ const MAX_WAIT_MS: u32 = 5000;
 const MAX_REPLY_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_TITLE_CHARS: usize = 200;
 const FOCUS_OR_LAUNCH: &str = "pm-sbx-focus-or-launch";
+const WAYLAND_FLAG: &str = "PM_SBX_WAYLAND=1";
+const POINTER: &str = "pm-sbx-pointer";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long a call waits for the guest's server to start listening. A refused connection sent nothing, so only that is retried.
@@ -40,9 +42,19 @@ pub const TASK_OPS: [&str; 4] = ["start", "status", "tail", "stop"];
 /// The transport text of a refused connection (the one ControlError::Unreachable that is safe to retry).
 const REFUSED: &str = "connection refused";
 
+/// Which kind of desktop the guest runs: Mint and the other Ubuntu desktops are X11, Panacea is labwc (Wayland).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    #[default]
+    X11,
+    Wayland,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Left,
+    /// Panacea only: the X11 forms have no middle click.
+    Middle,
     Right,
 }
 
@@ -136,6 +148,92 @@ fn coord(v: i32) -> Result<String, ControlError> {
     }
 }
 
+/// The Panacea forms: `env PM_SBX_WAYLAND=1 <command> ...`. The guest accepts these only on a Panacea service, and the X11 forms only on Mint.
+fn wayland(command: &str, parts: &[String]) -> Step {
+    let mut v = vec!["env".to_string(), WAYLAND_FLAG.to_string(), command.to_string()];
+    v.extend(parts.iter().cloned());
+    Step::Argv(v)
+}
+
+fn pointer(op: &str, numbers: &[i32], tail: &[&str]) -> Result<Step, ControlError> {
+    let mut parts = vec![op.to_string()];
+    for n in numbers {
+        parts.push(coord(*n)?);
+    }
+    parts.extend(tail.iter().map(|t| t.to_string()));
+    Ok(wayland(POINTER, &parts))
+}
+
+/// xdotool key names (and a few spellings people use) in the names wtype wants (xkbcommon keysyms). A name that is not here
+/// goes through as it is: xdotool and xkb share most keysym names (`F5`, `Tab`, `a`, `comma`).
+const KEY_NAMES: &[(&str, &str)] = &[
+    ("enter", "Return"),
+    ("return", "Return"),
+    ("esc", "Escape"),
+    ("escape", "Escape"),
+    ("backspace", "BackSpace"),
+    ("delete", "Delete"),
+    ("del", "Delete"),
+    ("tab", "Tab"),
+    ("space", "space"),
+    ("insert", "Insert"),
+    ("home", "Home"),
+    ("end", "End"),
+    ("up", "Up"),
+    ("down", "Down"),
+    ("left", "Left"),
+    ("right", "Right"),
+    ("page_up", "Prior"),
+    ("pageup", "Prior"),
+    ("prior", "Prior"),
+    ("page_down", "Next"),
+    ("pagedown", "Next"),
+    ("next", "Next"),
+    ("menu", "Menu"),
+    ("print", "Print"),
+    ("caps_lock", "Caps_Lock"),
+];
+
+/// The modifier words of a combo, in wtype's names.
+fn wtype_modifier(word: &str) -> Option<&'static str> {
+    Some(match word.to_ascii_lowercase().as_str() {
+        "ctrl" | "control" => "ctrl",
+        "alt" => "alt",
+        "shift" => "shift",
+        "super" | "meta" | "win" | "logo" => "logo",
+        _ => return None,
+    })
+}
+
+fn wtype_key(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    KEY_NAMES.iter().find(|(from, _)| *from == lower).map_or_else(|| name.to_string(), |(_, to)| (*to).to_string())
+}
+
+/// `ctrl+shift+t` -> `wtype -M ctrl -M shift -k t -m shift -m ctrl`.
+pub fn wtype_combo(combo: &str) -> Result<Vec<String>, ControlError> {
+    let bad = ControlError::Invalid("a key combo is modifiers (ctrl, alt, shift, super) and one key, joined by +");
+    let mut words: Vec<&str> = combo.split('+').collect();
+    let key = words.pop().filter(|k| !k.is_empty()).ok_or(bad.clone())?;
+    let mut mods: Vec<&str> = Vec::new();
+    for word in words {
+        let m = wtype_modifier(word).ok_or(bad.clone())?;
+        if mods.contains(&m) {
+            return Err(bad);
+        }
+        mods.push(m);
+    }
+    let mut out = Vec::new();
+    for m in &mods {
+        out.extend(["-M".to_string(), (*m).to_string()]);
+    }
+    out.extend(["-k".to_string(), wtype_key(key)]);
+    for m in mods.iter().rev() {
+        out.extend(["-m".to_string(), (*m).to_string()]);
+    }
+    Ok(out)
+}
+
 fn argv(parts: &[&str]) -> Step {
     let mut v = vec!["env".to_string(), format!("DISPLAY={DISPLAY}"), "xdotool".to_string()];
     v.extend(parts.iter().map(|p| p.to_string()));
@@ -164,10 +262,66 @@ fn launcher_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// The service steps for one action on a Panacea (labwc) computer.
+fn wayland_steps(action: &Action) -> Result<Vec<Step>, ControlError> {
+    Ok(match action {
+        Action::Move { x, y } => vec![pointer("move", &[*x, *y], &[])?],
+        Action::Click { x, y, button } => {
+            let b = match button {
+                Button::Left => "1",
+                Button::Middle => "2",
+                Button::Right => "3",
+            };
+            vec![pointer("click", &[*x, *y], &[b])?]
+        }
+        Action::DoubleClick { x, y } => vec![pointer("click", &[*x, *y], &["1", "2"])?],
+        Action::Drag { from, to } => vec![pointer("drag", &[from.0, from.1, to.0, to.1], &[])?],
+        Action::Scroll { x, y, direction, amount } => {
+            let dir = match direction {
+                Direction::Up => "up",
+                Direction::Down => "down",
+                Direction::Left => "left",
+                Direction::Right => "right",
+            };
+            vec![pointer("scroll", &[*x, *y], &[dir, &(*amount).clamp(1, 20).to_string()])?]
+        }
+        Action::Type { text } => {
+            if !plain_text(text) {
+                return Err(ControlError::Invalid("the text is empty, too long or has a NUL"));
+            }
+            vec![wayland("wtype", &["--".to_string(), text.clone()])]
+        }
+        Action::Key { combo } => {
+            if !key_combo(combo) {
+                return Err(ControlError::Invalid("a key is letters, digits, _ and + only"));
+            }
+            vec![wayland("wtype", &wtype_combo(combo)?)]
+        }
+        Action::Wait { ms } => vec![Step::Wait((*ms).min(MAX_WAIT_MS))],
+        Action::Launch { app, arg } => {
+            if !launcher_name(app) {
+                return Err(ControlError::Invalid("an app name is a lowercase word"));
+            }
+            let mut parts = vec![app.clone()];
+            if let Some(arg) = arg {
+                if arg.is_empty() || arg.starts_with('-') || arg.contains('\0') || arg.chars().count() > MAX_TEXT_CHARS {
+                    return Err(ControlError::Invalid("an app argument is empty, starts with - or is too long"));
+                }
+                parts.push(arg.clone());
+            }
+            vec![wayland(FOCUS_OR_LAUNCH, &parts)]
+        }
+    })
+}
+
 /// The service steps for one action.
-pub fn steps_for(action: &Action) -> Result<Vec<Step>, ControlError> {
+pub fn steps_for(backend: Backend, action: &Action) -> Result<Vec<Step>, ControlError> {
+    if backend == Backend::Wayland {
+        return wayland_steps(action);
+    }
     let button = |b: &Button| if *b == Button::Left { "1" } else { "3" };
     Ok(match action {
+        Action::Click { button: Button::Middle, .. } => return Err(ControlError::Invalid("a middle click is only possible on the Panacea computer")),
         Action::Move { x, y } => vec![move_to(*x, *y, &[])?],
         Action::Click { x, y, button: b } => vec![move_to(*x, *y, &["click", button(b)])?],
         Action::DoubleClick { x, y } => {
@@ -218,15 +372,25 @@ pub fn steps_for(action: &Action) -> Result<Vec<Step>, ControlError> {
 }
 
 /// The steps of a list of actions, in order. At most `MAX_STEPS` in one request.
-pub fn plan(actions: &[Action]) -> Result<Vec<Step>, ControlError> {
+pub fn plan(backend: Backend, actions: &[Action]) -> Result<Vec<Step>, ControlError> {
     let mut steps = Vec::new();
     for action in actions {
-        steps.extend(steps_for(action)?);
+        steps.extend(steps_for(backend, action)?);
     }
     if steps.len() > MAX_STEPS {
         return Err(ControlError::Invalid("too many steps in one request"));
     }
     Ok(steps)
+}
+
+/// Checks a list of actions before anything is sent, when the computer that will run them is not known yet (the call is parsed first).
+/// The X11 rules apply, except that a middle click passes: only the Panacea computer has one, and it is refused for Mint when sent.
+pub fn check(actions: &[Action]) -> Result<(), ControlError> {
+    let as_left = |a: &Action| match a {
+        Action::Click { x, y, button: Button::Middle } => Action::Click { x: *x, y: *y, button: Button::Left },
+        other => other.clone(),
+    };
+    plan(Backend::X11, &actions.iter().map(as_left).collect::<Vec<_>>()).map(|_| ())
 }
 
 fn step_json(step: &Step) -> Value {
@@ -255,6 +419,7 @@ pub struct ControlClient {
     base: String,
     token: Arc<ControlToken>,
     agent: ureq::Agent,
+    backend: Backend,
 }
 
 impl std::fmt::Debug for ControlClient {
@@ -271,7 +436,13 @@ impl ControlClient {
             // A redirect could carry the token somewhere else. The service never redirects.
             .redirects(0)
             .build();
-        Self { base: format!("http://127.0.0.1:{port}"), token, agent }
+        Self { base: format!("http://127.0.0.1:{port}"), token, agent, backend: Backend::X11 }
+    }
+
+    /// The kind of desktop behind this service (Panacea is labwc). Mint and the other Ubuntu desktops are the default.
+    pub fn with_backend(mut self, backend: Backend) -> Self {
+        self.backend = backend;
+        self
     }
 
     /// One call. Only a refused connection is retried (for up to CONNECT_WAIT, while the guest's server comes up): the
@@ -365,7 +536,7 @@ impl ControlClient {
 
     /// Runs the actions and (when `observe`) returns the screen after them.
     pub fn act(&self, actions: &[Action], settle_ms: u32, observe: bool) -> Result<ActResult, ControlError> {
-        let steps: Vec<Value> = plan(actions)?.iter().map(step_json).collect();
+        let steps: Vec<Value> = plan(self.backend, actions)?.iter().map(step_json).collect();
         let body = json!({ "display": DISPLAY, "steps": steps, "settleMs": settle_ms.min(MAX_WAIT_MS), "observe": observe });
         let reply = self.call("/v1/desktop", body)?;
         let completed = reply.get("completed").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -374,6 +545,13 @@ impl ControlClient {
             _ => None,
         };
         Ok(ActResult { completed, observation })
+    }
+
+    /// Computer mode: the guest's screen runs `fast` (low latency, more load) or `normal` (the default pauses). No picture is sent.
+    pub fn screen_speed(&self, fast: bool) -> Result<(), ControlError> {
+        let mode = if fast { "fast" } else { "normal" };
+        let body = json!({ "display": DISPLAY, "steps": [{ "screen_speed": mode }], "settleMs": 0, "observe": false });
+        self.call("/v1/desktop", body).map(|_| ())
     }
 
     /// One POST to any `/v1` route (Lend an App's `/v1/lend/*` calls). Same retry rule as the others.

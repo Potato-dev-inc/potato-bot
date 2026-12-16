@@ -20,7 +20,7 @@ export function RowShell({ row, env, chrome, where }: { row: RowDef; env: Settin
   const error = chrome?.errors?.[row.id];
   return (
     <div className="st-rowwrap" data-row={row.id} data-target={chrome?.target === row.id ? 'true' : undefined}>
-      {where && <p className="st-where">{`${row.label} · ${where}`}</p>}
+      {where && <p className="st-where">{`${t(row.label)} · ${where}`}</p>}
       {row.render(env)}
       <span className={`st-saved${on ? ' is-on' : ''}`} role="status" aria-live="polite">
         {on ? t('Saved') : ''}

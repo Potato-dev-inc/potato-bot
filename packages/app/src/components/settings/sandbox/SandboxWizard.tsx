@@ -4,10 +4,12 @@
 // installed until the person presses Install on the summary. Monochrome, simple English.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { t } from '../../../lib/i18n';
 import {
   ALWAYS_INCLUDED,
   LOOK_LABEL,
   OS_CHOICES,
+  PANACEA_CHOICE,
   SIGN_IN_NOTE,
   USE_LABEL,
   answersOf,
@@ -38,6 +40,8 @@ const optionOf = (menu: Recipe[], recipe: string, option: string): RecipeOption 
 
 /** The steps to walk through for this draft, in order. */
 export function stepsFor(draft: Draft): Step[] {
+  // Panacea alone has no uses or options to pick (it comes whole in its image).
+  if (draft.look === 'panacea') return ['look', 'summary'];
   return ['look', 'use', ...(draft.coding ? (['coding'] as const) : []), ...(draft.daily ? (['daily'] as const) : []), 'summary'];
 }
 
@@ -84,8 +88,8 @@ function Choice({
     <label className={`sbx-choice${checked ? ' is-on' : ''}`}>
       <input type={kind} name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span className="sbx-choice-text">
-        <span className="sbx-choice-title">{title}</span>
-        {description && <small>{description}</small>}
+        <span className="sbx-choice-title">{t(title)}</span>
+        {description && <small>{t(description)}</small>}
       </span>
     </label>
   );
@@ -94,8 +98,8 @@ function Choice({
 function Fieldset({ legend, hint, children }: { legend: string; hint?: ReactNode; children: ReactNode }) {
   return (
     <fieldset className="sbx-fieldset">
-      <legend>{legend}</legend>
-      {hint && <p className="sbx-hint">{hint}</p>}
+      <legend>{t(legend)}</legend>
+      {hint && <p className="sbx-hint">{typeof hint === 'string' ? t(hint) : hint}</p>}
       <div className="sbx-choices">{children}</div>
     </fieldset>
   );
@@ -103,10 +107,10 @@ function Fieldset({ legend, hint, children }: { legend: string; hint?: ReactNode
 
 /** The bar and the step text. Also used by the Settings row while a set up runs. */
 export function InstallProgress({ install }: { install: InstallView }) {
-  const text = install.cancelling ? 'Stopping…' : install.detail || install.title || 'Starting…';
+  const text = install.cancelling ? t('Stopping…') : install.detail || (install.title ? t(install.title) : t('Starting…'));
   return (
     <div className="sbx-progress">
-      <div className="sbx-bar" role="progressbar" aria-label="Set up progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={install.percent}>
+      <div className="sbx-bar" role="progressbar" aria-label={t('Set up progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={install.percent}>
         <span style={{ width: `${install.percent}%` }} />
       </div>
       <div className="sbx-progress-line">
@@ -117,8 +121,9 @@ export function InstallProgress({ install }: { install: InstallView }) {
       </div>
       {install.of > 0 && !install.cancelling && (
         <small className="sbx-step-count">
-          Step {install.index} of {install.of}
-          {install.title && install.detail ? `: ${install.title}` : ''}
+          {install.title && install.detail
+            ? t('Step {index} of {of}: {title}', { index: install.index, of: install.of, title: t(install.title) })
+            : t('Step {index} of {of}', { index: install.index, of: install.of })}
         </small>
       )}
     </div>
@@ -127,7 +132,7 @@ export function InstallProgress({ install }: { install: InstallView }) {
 
 // ---- the wizard -------------------------------------------------------------------------------------
 
-export function SandboxWizard({ transport, onClose }: { transport: SandboxTransport; onClose: () => void }) {
+export function SandboxWizard({ transport, onClose, panacea = false }: { transport: SandboxTransport; onClose: () => void; /** The Labs switch for Panacea is on: it is offered as the OS. */ panacea?: boolean }) {
   const [menu, setMenu] = useState<Recipe[] | null>(null);
   const [detected, setDetected] = useState<Detected | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -232,7 +237,7 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
     try {
       setAsk(await transport.linuxAsk());
     } catch (e) {
-      setError(plainSandboxError(e, "Could not ask Windows about its Linux feature."));
+      setError(plainSandboxError(e, 'Could not ask Windows about its Linux feature.'));
     } finally {
       setBusy(false);
     }
@@ -277,17 +282,15 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
 
   const body = (): ReactNode => {
     if (loadError) return <Note role="alert">{loadError}</Note>;
-    if (!menu || !draft || !status) return <p className="sbx-hint" aria-busy="true">Loading…</p>;
+    if (!menu || !draft || !status) return <p className="sbx-hint" aria-busy="true">{t('Loading…')}</p>;
     switch (step) {
       case 'linux':
         return (
           <>
             {!(restart || status.restartPending) && (
               <>
-            <p>
-              The sandbox is a small Linux computer that runs inside Windows. Windows needs its Linux feature (WSL) for that, and it is not turned on yet.
-            </p>
-            <p>Turning it on needs an administrator's OK and, most likely, a restart of the computer. It only happens when you press the button below.</p>
+            <p>{t('The sandbox is a small Linux computer that runs inside Windows. Windows needs its Linux feature (WSL) for that, and it is not turned on yet.')}</p>
+            <p>{t("Turning it on needs an administrator's OK and, most likely, a restart of the computer. It only happens when you press the button below.")}</p>
               </>
             )}
             {restart || status.restartPending ? (
@@ -303,11 +306,11 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
         );
       case 'look':
         return (
-          <Fieldset legend="OS" hint={<>Always included: {ALWAYS_INCLUDED}</>}>
-            {OS_CHOICES.map((look) => (
-              <Choice key={look.id} kind="radio" name="sbx-look" checked={draft.look === look.id} onChange={() => patch({ look: look.id })} title={LOOK_LABEL[look.id]} description={look.description} />
+          <Fieldset legend="OS" hint={t('Always included: {list}', { list: t(ALWAYS_INCLUDED) })}>
+            {[...OS_CHOICES, ...(panacea ? [PANACEA_CHOICE] : [])].map((look) => (
+              <Choice key={look.id} kind="radio" name="sbx-look" checked={draft.look === look.id} onChange={() => patch({ look: look.id })} title={LOOK_LABEL[look.id]} description={look.id === 'panacea' ? t(look.description) : look.description} />
             ))}
-            <p className="sbx-hint">You can add another OS later in Settings and switch between them in one click.</p>
+            <p className="sbx-hint">{t('You can add another OS later in Settings and switch between them in one click.')}</p>
           </Fieldset>
         );
       case 'use':
@@ -324,13 +327,13 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
         const found = detected && detected.languages.length > 0;
         return (
           <>
-            <p className="sbx-hint">Git, Node.js (current LTS), the GitHub tool and a C compiler are always included.</p>
+            <p className="sbx-hint">{t('Git, Node.js (current LTS), the GitHub tool and a C compiler are always included.')}</p>
             {languages && (
               <Fieldset
                 legend="Languages"
                 hint={
                   found
-                    ? `Checked from your projects: ${joinWords(detected.languages.map((id) => languages.choices.find((c) => c.id === id)?.title ?? id))}. Change it if it is not right.`
+                    ? t('Checked from your projects: {list}. Change it if it is not right.', { list: joinWords(detected.languages.map((id) => languages.choices.find((c) => c.id === id)?.title ?? id)) })
                     : 'Nothing was found in your projects. Pick what you need.'
                 }
               >
@@ -361,7 +364,7 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
         const images = optionOf(menu, 'daily', 'images');
         return (
           <>
-            <p className="sbx-hint">LibreOffice Writer, Calc and Impress are always included.</p>
+            <p className="sbx-hint">{t('LibreOffice Writer, Calc and Impress are always included.')}</p>
             {media && (
               <Fieldset legend="Media player">
                 {media.choices.map((c) => (
@@ -376,22 +379,22 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
                 ))}
               </Fieldset>
             )}
-            <Note>{SIGN_IN_NOTE}</Note>
+            <Note>{t(SIGN_IN_NOTE)}</Note>
           </>
         );
       }
       case 'summary': {
         const lines: [string, string][] = [
           ['OS', LOOK_LABEL[draft.look]],
-          ['Use', [draft.coding && USE_LABEL.coding, draft.daily && USE_LABEL.daily].filter(Boolean).join(' and ')],
+          ...(draft.look === 'panacea' ? [] : ([['Use', joinWords([draft.coding && USE_LABEL.coding, draft.daily && USE_LABEL.daily].filter((x): x is string => !!x))]] as [string, string][])),
         ];
-        if (draft.coding) {
+        if (draft.coding && draft.look !== 'panacea') {
           const titleOf = (option: string, id: string) => optionOf(menu, 'coding', option)?.choices.find((c) => c.id === id)?.title ?? id;
-          lines.push(['Languages', draft.languages.length ? joinWords(draft.languages.map((id) => titleOf('languages', id))) : 'None extra']);
+          lines.push(['Languages', draft.languages.length ? joinWords(draft.languages.map((id) => titleOf('languages', id))) : t('None extra')]);
           lines.push(['Package manager', titleOf('pkg', draft.packageManager)]);
           if (draft.extras.length) lines.push(['Extras', joinWords(draft.extras.map((id) => titleOf('extras', id)))]);
         }
-        if (draft.daily) {
+        if (draft.daily && draft.look !== 'panacea') {
           const titleOf = (option: string, id: string) => optionOf(menu, 'daily', option)?.choices.find((c) => c.id === id)?.title ?? id;
           lines.push(['Media player', titleOf('media', draft.media)], ['Image viewer', titleOf('images', draft.images)]);
         }
@@ -400,37 +403,36 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
             <dl className="sbx-summary">
               {lines.map(([k, v]) => (
                 <div key={k}>
-                  <dt>{k}</dt>
+                  <dt>{t(k)}</dt>
                   <dd>{v}</dd>
                 </div>
               ))}
             </dl>
             {estimate && (
-              <dl className="sbx-summary sbx-estimate" aria-label="Estimate">
+              <dl className="sbx-summary sbx-estimate" aria-label={t('Estimate')}>
                 <div>
-                  <dt>Download</dt>
-                  <dd>About {formatGb(estimate.downloadGb)}</dd>
+                  <dt>{t('Download')}</dt>
+                  <dd>{t('About {size}', { size: formatGb(estimate.downloadGb) })}</dd>
                 </div>
                 <div>
-                  <dt>Disk</dt>
+                  <dt>{t('Disk')}</dt>
                   <dd>
-                    About {formatGb(estimate.diskGb)}
-                    {draft.resetPoint ? `, and about ${formatGb(estimate.resetPointGb)} more for the reset point` : ''}
+                    {draft.resetPoint
+                      ? t('About {size}, and about {extra} more for the reset point', { size: formatGb(estimate.diskGb), extra: formatGb(estimate.resetPointGb) })
+                      : t('About {size}', { size: formatGb(estimate.diskGb) })}
                   </dd>
                 </div>
                 <div>
-                  <dt>Time</dt>
-                  <dd>
-                    About {estimate.minutes[0]} to {estimate.minutes[1]} minutes, depending on your internet
-                  </dd>
+                  <dt>{t('Time')}</dt>
+                  <dd>{t('About {from} to {to} minutes, depending on your internet', { from: estimate.minutes[0], to: estimate.minutes[1] })}</dd>
                 </div>
               </dl>
             )}
             <label className="sbx-check">
               <input type="checkbox" checked={draft.resetPoint} onChange={(e) => patch({ resetPoint: e.target.checked })} />
-              <span>Save a reset point, so Reset can bring the sandbox back to how it is after set up</span>
+              <span>{t('Save a reset point, so Reset can bring the sandbox back to how it is after set up')}</span>
             </label>
-            <p className="sbx-hint">This makes a private mini computer inside Windows. It cannot see your files, programs or accounts.</p>
+            <p className="sbx-hint">{t('This makes a private mini computer inside Windows. It cannot see your files, programs or accounts.')}</p>
           </>
         );
       }
@@ -443,17 +445,17 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
     if (install.state === 'done') {
       return (
         <>
-          <p>The sandbox is ready.</p>
-          <p className="sbx-hint">It starts by itself the first time a bot needs it, and stops again when it has been idle for a while. You can change that in Settings.</p>
-          {draft?.daily && <Note>{SIGN_IN_NOTE}</Note>}
+          <p>{t('The sandbox is ready.')}</p>
+          <p className="sbx-hint">{t('It starts by itself the first time a bot needs it, and stops again when it has been idle for a while. You can change that in Settings.')}</p>
+          {draft?.daily && <Note>{t(SIGN_IN_NOTE)}</Note>}
         </>
       );
     }
     if (install.state === 'failed') {
       return (
         <>
-          <Note role="alert">{install.error?.message ?? 'Set up did not finish.'}</Note>
-          <p className="sbx-hint">Nothing is left half-made. You can try again.</p>
+          <Note role="alert">{install.error?.message ?? t('Set up did not finish.')}</Note>
+          <p className="sbx-hint">{t('Nothing is left half-made. You can try again.')}</p>
           {install.needsLinuxFeature && (
             <div className="sbx-actions-inline">
               <Btn onClick={() => setStep('linux')}>Windows' Linux feature…</Btn>
@@ -463,12 +465,12 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
       );
     }
     if (install.state === 'cancelled') {
-      return <p>Set up was stopped. Nothing is left behind.</p>;
+      return <p>{t('Set up was stopped. Nothing is left behind.')}</p>;
     }
     return (
       <>
         <InstallProgress install={install} />
-        <p className="sbx-hint">This can take a while. You can close this window; set up keeps going.</p>
+        <p className="sbx-hint">{t('This can take a while. You can close this window; set up keeps going.')}</p>
       </>
     );
   };
@@ -499,7 +501,7 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
         <>
           <Btn onClick={close}>Hide</Btn>
           <Btn disabled={install.cancelling} onClick={() => void stop()}>
-            {install.cancelling ? 'Stopping…' : 'Stop set up'}
+            {install.cancelling ? t('Stopping…') : t('Stop set up')}
           </Btn>
         </>
       );
@@ -536,27 +538,27 @@ export function SandboxWizard({ transport, onClose }: { transport: SandboxTransp
       >
         <div ref={sheetRef} tabIndex={-1} className="st-sheet sbx-sheet" role="dialog" aria-modal="true" aria-labelledby="sbx-title" data-step={step}>
           <header className="sbx-head">
-            <h2 id="sbx-title">Set up the sandbox</h2>
+            <h2 id="sbx-title">{t('Set up the sandbox')}</h2>
             {position >= 0 && steps.length > 0 && (
-              <small className="sbx-count" aria-label={`Step ${position + 1} of ${steps.length}`}>
+              <small className="sbx-count" aria-label={t('Step {index} of {of}', { index: position + 1, of: steps.length })}>
                 {position + 1} / {steps.length}
               </small>
             )}
           </header>
           <div className="sbx-body">
-            {menu && draft && <h3 className="sbx-sub">{step === 'progress' ? PROGRESS_TITLE[install.state] : TITLES[step]}</h3>}
+            {menu && draft && <h3 className="sbx-sub">{t(step === 'progress' ? PROGRESS_TITLE[install.state] : TITLES[step])}</h3>}
             {body()}
             {error && <Note role="alert">{error}</Note>}
           </div>
           <div className="st-sheet-actions sbx-actions">{footer()}</div>
         </div>
       </div>
-      {ask && <ConfirmSheet title={ask.title} body={ask.body} confirmLabel="Turn on" onConfirm={() => void confirmAsk()} onCancel={() => setAsk(null)} />}
+      {ask && <ConfirmSheet title={t(ask.title)} body={t(ask.body)} confirmLabel={t('Turn on')} onConfirm={() => void confirmAsk()} onCancel={() => setAsk(null)} />}
       {confirmHide && (
         <ConfirmSheet
-          title="Set up is still running"
-          body="Closing this window does not stop it. Set up keeps going, and you can open it again from the Sandbox section."
-          confirmLabel="Close window"
+          title={t('Set up is still running')}
+          body={t('Closing this window does not stop it. Set up keeps going, and you can open it again from the Sandbox section.')}
+          confirmLabel={t('Close window')}
           onConfirm={() => {
             setConfirmHide(false);
             close();

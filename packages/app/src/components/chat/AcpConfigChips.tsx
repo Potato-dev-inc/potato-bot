@@ -2,10 +2,11 @@
 // select per setting the agent offers; the row is not drawn when it offers none. Settings change between turns, so the
 // selects are switched off while the agent works (and when the conversation is open in a terminal).
 import { useEffect, useState } from 'react';
+import { ModelChip } from './ModelChip';
 import { chipsDisabled, configChips, errorSentence, tauriAcpChatApi, type AcpChatApi, type AcpChatState } from '../../lib/acpChat';
 import '../../styles/cockpit-acp.css';
 
-export function AcpConfigChips({ paneId, state, api = tauriAcpChatApi }: { paneId: string; state: AcpChatState | null; api?: Pick<AcpChatApi, 'setConfig'> }) {
+export function AcpConfigChips({ paneId, state, botId, api = tauriAcpChatApi }: { paneId: string; state: AcpChatState | null; botId?: string | null; api?: Pick<AcpChatApi, 'setConfig' | 'models' | 'saveBotModel'> }) {
   // A pick shows at once; the backend's state replaces it when it arrives, and a refusal takes it back.
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +32,10 @@ export function AcpConfigChips({ paneId, state, api = tauriAcpChatApi }: { paneI
   return (
     <div className="ck-acp-chips" data-testid="acp-chips">
       <div className="ck-acp-chips-row" role="group" aria-label="Chat settings">
-        {chips.map((chip) => (
+        {chips.map((chip) =>
+          chip.category === 'model' && state?.agent && api.models ? (
+            <ModelChip key={chip.id} paneId={paneId} agent={state.agent} optionId={chip.id} current={picked[chip.id] ?? chip.value} botId={botId} disabled={off} api={api} />
+          ) : (
           <select
             key={chip.id}
             className="ck-acp-chip"
@@ -47,11 +51,12 @@ export function AcpConfigChips({ paneId, state, api = tauriAcpChatApi }: { paneI
               </option>
             ))}
           </select>
-        ))}
+          ),
+        )}
       </div>
-      {error && (
+      {(error || (state?.choiceWarnings ?? []).length > 0) && (
         <p className="ck-acp-chips-note" role="alert">
-          {error}
+          {error ?? state?.choiceWarnings?.join(' ')}
         </p>
       )}
     </div>

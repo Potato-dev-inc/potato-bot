@@ -1,0 +1,10 @@
+# NOT DEPLOYED: founder decision (who runs the key server). No account, no routes, no KV id on purpose.
+# Do not run `wrangler deploy` from here. Secrets KEYS_SIGN_SEED and KEYS_AT_REST are set at deploy time, never committed.
+name = "potato-keys"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# [[kv_namespaces]]
+# binding = "KEYS"
+# id = "<set at deploy>"

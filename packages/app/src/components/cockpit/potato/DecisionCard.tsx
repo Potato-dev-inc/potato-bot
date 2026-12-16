@@ -3,18 +3,20 @@
 // choices as given. Once there is an answer (from the thread, or from this click) the buttons go and a quiet line says
 // what was chosen. A failed answer shows its sentence and leaves the buttons on.
 import { useState } from 'react';
+import { localized, t } from '../../../lib/i18n';
 import { openSettingsAt } from '../../../lib/openSettingsAt';
-import { plainError, type PotatoDecisionCard } from '../../../lib/potato';
+import { noteText } from '../../../lib/potato-notes';
+import { formatWhen, plainError, type PotatoDecisionCard } from '../../../lib/potato';
 import '../../../styles/cockpit-potato-cards.css';
 
-export const DECISION_COPY = {
+export const DECISION_COPY = localized({
   allowOnce: 'Allow once',
   allowJob: 'Allow for this job',
   alwaysAllow: 'Always allow',
   deny: 'Deny',
   cancelled: 'Cancelled',
   problem: 'That did not work. Try again.',
-};
+});
 
 /** A choice number from a result row: `choice:2` or `2`. Null for any other answer. */
 export function choiceIndex(answer: string): number | null {
@@ -28,17 +30,17 @@ export function answeredLine(answer: string, choices: readonly string[]): string
     case 'cancelled':
       return DECISION_COPY.cancelled;
     case 'allow_once':
-      return 'Allowed once.';
+      return t('Allowed once.');
     case 'allow_job':
-      return 'Allowed for this job.';
+      return t('Allowed for this job.');
     case 'always_allow':
-      return 'Always allowed for this kind of command.';
+      return t('Always allowed for this kind of command.');
     case 'deny':
-      return 'Denied.';
+      return t('Denied.');
   }
   const index = choiceIndex(answer);
   const label = index === null ? undefined : choices[index];
-  return label ? `You chose: ${label}.` : 'Answered.';
+  return label ? t('You chose: {label}.', { label }) : t('Answered.');
 }
 
 /** The row of Settings > Potato Bot that opens Connectors. */
@@ -52,19 +54,24 @@ export interface DecisionCardProps {
   text: string;
   /** The answer from the thread (`decision_result`), once there is one. */
   answer?: string | null;
+  /** When it was answered (the `decision_result` row's time), shown after the quiet line. */
+  answeredAt?: number | null;
   /** Sends the answer: `allow_once`, `allow_job`, `deny`, or a choice number from 0 as text. Rejects with a sentence on failure. */
   onAnswer: (answer: string) => Promise<void>;
   /** Sends Always allow through the app's own call. Without it the button is not shown. */
   onAlwaysAllow?: () => Promise<void>;
 }
 
-export function DecisionCard({ botName, card, text, answer, onAnswer, onAlwaysAllow }: DecisionCardProps) {
+export function DecisionCard({ botName, card, text, answer, answeredAt, onAnswer, onAlwaysAllow }: DecisionCardProps) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [sent, setSent] = useState<string | null>(null);
-  const settled = answer ?? sent;
+  const [sent, setSent] = useState<{ wire: string; at: number } | null>(null);
+  const settled = answer ?? sent?.wire ?? null;
+  const settledAt = answer ? answeredAt : sent?.at;
   const approval = card.kind === 'approval' && !card.keepGoing;
-  const choices = approval ? [] : card.choices;
+  // A phone wake-up question (card.wake, from wake-core) has the fixed English choices Yes / No / Other / Dismiss.
+  const wake = (card as { wake?: unknown }).wake;
+  const choices = approval ? [] : card.choices.map((c) => (wake ? t(c) : noteText(c)));
 
   /** Runs one answer call; the buttons wait for it, and a failure shows its sentence and leaves them on. */
   const run = async (call: () => Promise<void>, wire: string) => {
@@ -73,7 +80,7 @@ export function DecisionCard({ botName, card, text, answer, onAnswer, onAlwaysAl
     setProblem(null);
     try {
       await call();
-      setSent(wire);
+      setSent({ wire, at: Date.now() });
     } catch (error) {
       setProblem(plainError(error, DECISION_COPY.problem));
     } finally {
@@ -89,7 +96,7 @@ export function DecisionCard({ botName, card, text, answer, onAnswer, onAlwaysAl
     setProblem(null);
     try {
       await onAnswer(wire);
-      setSent(wire);
+      setSent({ wire, at: Date.now() });
     } catch (error) {
       setProblem(plainError(error, DECISION_COPY.problem));
     } finally {
@@ -135,25 +142,40 @@ export function DecisionCard({ botName, card, text, answer, onAnswer, onAlwaysAl
   return (
     <section
       className={`ck-potato-card ck-potato-decision${settled === null ? '' : ' is-closed'}`}
-      aria-label={approval ? `Approval from ${botName}` : `Question from ${botName}`}
+      data-kind={approval ? t('Approval') : t('Question')}
+      data-status={approval && settled === null ? t('Needs your OK') : undefined}
+      aria-label={approval ? t('Approval from {name}', { name: botName }) : t('Question from {name}', { name: botName })}
     >
+      <span className="ck-potato-card-ic" data-icon={approval ? 'approval' : 'question'} aria-hidden="true" />
       {approval ? (
         <>
-          <p className="ck-potato-card-title">{botName} needs your OK to run:</p>
+          <p className="ck-potato-card-title">{t('{name} needs your OK to run:', { name: botName })}</p>
           <p className="ck-potato-decision-action">
             <code>{text}</code>
           </p>
         </>
       ) : (
-        <p className="ck-potato-card-title">{text}</p>
+        <p className="ck-potato-card-title">{noteText(text)}</p>
       )}
-      {card.why && <p className="ck-sub ck-potato-card-fact">{card.why}</p>}
+      {(card.why || card.detail) && (
+        <div className="ck-potato-card-facts">
+          {card.why && <p className="ck-sub ck-potato-card-fact">{noteText(card.why)}</p>}
+          {card.detail && (
+            <pre className="ck-sub ck-potato-card-detail" style={{ whiteSpace: 'pre-wrap', maxHeight: '60vh', overflow: 'auto', margin: 0 }}>
+              {card.detail}
+            </pre>
+          )}
+        </div>
+      )}
       {settled !== null ? (
-        <p className="ck-sub ck-potato-decision-result">{answeredLine(settled, card.choices)}</p>
+        <p className="ck-sub ck-potato-decision-result">
+          {answeredLine(settled, choices)}
+          {settledAt ? <time dateTime={new Date(settledAt).toISOString()}> {formatWhen(settledAt, Date.now())}</time> : null}
+        </p>
       ) : (
         buttons
       )}
-      {problem && (
+      {problem && settled === null && (
         <p className="ck-sub ck-potato-card-problem" role="status">
           {problem}
         </p>

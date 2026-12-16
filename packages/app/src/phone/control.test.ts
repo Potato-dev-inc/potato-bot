@@ -45,6 +45,25 @@ describe('Control: permission fallback', () => {
     m.app.destroy();
     expect(posts(s, 'release').length).toBe(0);
   });
+  it('the PC says yes later: the page takes control by itself, no reload', async () => {
+    const s = oneBot();
+    const ok = s.screen;
+    let yes = false;
+    s.screen = (id, body) => (body.mode === 'control' && !yes ? { status: 403, body: { error: 'phone_needs_desktop_yes', message: '' } } : ok(id, body));
+    const m = await mountList({ server: s });
+    await openChat(m, 'b1');
+    q(m, '[data-act="computer"]').click();
+    await waitFor(() => !!m.root.querySelector('iframe'));
+    q(m, '[data-mode="control"]').click();
+    await waitFor(() => !(q(m, '.screen-note') as HTMLElement).hidden);
+    expect(q(m, '[data-mode="view"]').getAttribute('aria-checked')).toBe('true');
+    // The PC turns the switch on: the server's /api/me says so and the change counter moves.
+    yes = true;
+    s.me = { ...s.me, canControl: true };
+    s.bump();
+    await waitFor(() => (q(m, 'iframe') as HTMLElement | null)?.getAttribute('src')?.includes('control=1') === true);
+    expect(q(m, '[data-mode="control"]').getAttribute('aria-checked')).toBe('true');
+  });
   it('403 not_allowed falls back to View with the short text', async () => {
     const s = oneBot();
     const ok = s.screen;

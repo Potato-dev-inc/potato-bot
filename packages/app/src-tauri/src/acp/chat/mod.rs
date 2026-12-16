@@ -26,6 +26,8 @@
 
 pub mod api;
 pub mod cards;
+pub mod choice;
+pub mod default_model;
 pub mod ending;
 pub mod mapper;
 mod start;
@@ -60,7 +62,7 @@ use crate::session_chat::{Feed, PushedChanges, PushedPos, PushedSource};
 use cards::Card;
 use mapper::Mapper;
 
-pub use start::{restore_panes, start_gated, StartDeps, StartError, StartRequest};
+pub use start::{restore_panes, start_failure_sentence, start_gated, StartDeps, StartError, StartRequest};
 
 /// `PaneInfo.lane` of a chat session.
 pub const LANE: &str = "acp";
@@ -167,6 +169,8 @@ pub struct AcpChat {
     journal: Option<Journal>,
     /// The app closed during a turn (found in the journal at start); cleared when a new turn starts. The view offers "Continue".
     interrupted: AtomicBool,
+    /// Plain notices about the starting model (the saved model is gone, the agent refused it). Shown beside the model chip.
+    choice_warnings: Mutex<Vec<String>>,
 }
 
 static CHATS: Lazy<Mutex<HashMap<String, Arc<AcpChat>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -279,6 +283,7 @@ impl AcpChat {
             started_by: Mutex::new(None),
             journal,
             interrupted: AtomicBool::new(false),
+            choice_warnings: Mutex::new(Vec::new()),
         });
         chat.restore_from_journal();
         chat
@@ -829,6 +834,12 @@ impl AcpChat {
         Ok(())
     }
 
+    /// Sets the notices about the model (an empty list clears them) and tells the viewers.
+    pub fn set_choice_warnings(&self, warnings: Vec<String>) {
+        *self.choice_warnings.lock() = warnings;
+        self.host.state_changed(&self.pane_id, &self.state());
+    }
+
     /// Whether agents may answer this chat's permission questions.
     pub fn agent_answering(&self) -> bool {
         self.agent_answering.load(Ordering::SeqCst)
@@ -937,6 +948,7 @@ impl AcpChat {
             "inTerminal": in_terminal,
             "agentAnswering": self.agent_answering(),
             "interruptedTurn": self.interrupted.load(Ordering::SeqCst),
+            "choiceWarnings": self.choice_warnings.lock().clone(),
             "signIn": { "needed": self.sign_in_needed(), "hint": self.session.config().addon.signin_hint },
         })
     }

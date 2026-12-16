@@ -67,6 +67,8 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, St
             }
         })
         .unwrap_or(0);
+    // handoff: never read past this route's limit (one byte more tells the route it is too big)
+    let content_length = if crate::potato::handoff::serve::is_target(&target) { content_length.min(crate::potato::handoff::serve::MAX_BODY + 1) } else { content_length };
 
     let body_start = header_end + 4;
     while buf.len().saturating_sub(body_start) < content_length {
@@ -187,7 +189,7 @@ pub(super) fn handle_connection(
     let cors = cors_lines(&req.headers_raw);
     let mut stream = CorsStream { stream: &mut stream, cors: &cors };
     // Brain routes send no CORS headers, whatever the answer (a preflight for them is just a 404).
-    if req.method == "OPTIONS" && is_brain_target(&req.target) {
+    if req.method == "OPTIONS" && (is_brain_target(&req.target) || crate::potato::handoff::serve::is_target(&req.target)) { // handoff:
         return write_json(stream.stream, 404, &json!({ "error": "not found" }));
     }
     if req.method == "OPTIONS" {
@@ -196,7 +198,7 @@ pub(super) fn handle_connection(
     // Fail closed before any route, SSE or WebSocket handler runs. Each handler below checks again.
     let caller = match gate(&req) {
         Ok(caller) => caller,
-        Err((status, value)) if is_brain_target(&req.target) => return write_json(stream.stream, status, &value),
+        Err((status, value)) if is_brain_target(&req.target) || crate::potato::handoff::serve::is_target(&req.target) => return write_json(stream.stream, status, &value), // handoff:
         Err((status, value)) => return write_json_cors(&mut stream, status, &value),
     };
     // A Potato Bot brain: its own routes, answered here and never handed to the router. No CORS headers.
@@ -220,6 +222,24 @@ pub(super) fn handle_connection(
             let viewer = crate::potato::sandbox::screen_live::viewer_dir();
             return super::routes::potato_screen::serve(stream.stream, hub, viewer.as_deref(), &req.method, &req.headers_raw, &segments, &caller);
         }
+    }
+    // An outside agent using the bot's computer (Computer mode only; its own token; local callers only). No CORS headers.
+    {
+        let (path, _) = split_target(&req.target);
+        let raw: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        if raw.starts_with(&["potato", "computer-agent"]) {
+            let given = mobile_pairing::header_value(&req.headers_raw, crate::potato::computer_agent::HEADER);
+            let local = caller == mobile_pairing::Caller::Local;
+            let (status, value) = crate::potato::computer_agent::serve(local, given, &req.method, &raw, &req.body);
+            return write_json(stream.stream, status, &value);
+        }
+    }
+    // handoff: another AI handing a job over (Labs switch; its own key; loopback only). No CORS headers, whatever the answer.
+    if crate::potato::handoff::serve::is_target(&req.target) {
+        let (path, _) = split_target(&req.target);
+        let raw: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let (status, value) = crate::potato::handoff::serve::serve(caller == mobile_pairing::Caller::Local, &req.headers_raw, &req.method, &raw, &req.body);
+        return write_json(stream.stream, status, &value);
     }
     if caller == mobile_pairing::Caller::Local {
         let (path, _) = split_target(&req.target);
@@ -496,7 +516,7 @@ fn spawn_test_listener(real_poll: bool, potato: TestPotato) -> std::net::SocketA
                 let cors = cors_lines(&req.headers_raw);
                 let mut stream = CorsStream { stream: &mut stream, cors: &cors };
                 let (path, query) = split_target(&req.target);
-                if req.method == "OPTIONS" && is_brain_target(&req.target) {
+                if req.method == "OPTIONS" && (is_brain_target(&req.target) || crate::potato::handoff::serve::is_target(&req.target)) { // handoff:
                     let _ = write_json(stream.stream, 404, &json!({ "error": "not found" }));
                     return;
                 }
@@ -507,8 +527,15 @@ fn spawn_test_listener(real_poll: bool, potato: TestPotato) -> std::net::SocketA
                 if gated == Ok(mobile_pairing::Caller::Local) {
                     mobile_pairing::local_secret::observe_local_request(&req.headers_raw, &req.method, path);
                 }
+                // handoff: the same route and the same no-CORS rule as `handle_connection`.
+                if let (true, Ok(caller)) = (crate::potato::handoff::serve::is_target(&req.target), &gated) {
+                    let raw: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+                    let (status, value) = crate::potato::handoff::serve::serve(*caller == mobile_pairing::Caller::Local, &req.headers_raw, &req.method, &raw, &req.body);
+                    let _ = write_json(stream.stream, status, &value);
+                    return;
+                }
                 let _ = match gated {
-                    Err((status, value)) if is_brain_target(&req.target) => write_json(stream.stream, status, &value),
+                    Err((status, value)) if is_brain_target(&req.target) || crate::potato::handoff::serve::is_target(&req.target) => write_json(stream.stream, status, &value),
                     Err((status, value)) => write_json_cors(&mut stream, status, &value),
                     Ok(mobile_pairing::Caller::Brain { bot_id }) => {
                         let raw: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();

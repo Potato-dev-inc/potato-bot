@@ -37,11 +37,13 @@ export class FakeServer {
   me: any = { deviceId: 'dev-1', name: 'iPhone', pcName: 'Home PC', caps: ['watch', 'answer', 'type', 'control'], groups: false, spaces: false, paused: false, candidates: [LAN] };
   bots: any[] = [bot()];
   rooms: any[] = [];
+  today: any = { day: '2026-12-12', topics: [], done: [], close: null };
   chats: Record<string, any> = { b1: chat() };
   roomData: Record<string, any> = {};
   errors: Record<string, { status: number; error: string; message: string }> = {};
   waiters: Array<() => void> = [];
   pairError: any = null;
+  swapUsed = false;
   /** Reply for POST /api/bots/:id/screen. Tests replace it to script errors. */
   screen: (id: string, body: any) => { status: number; body: any } = (_id, body) => ({
     status: 200,
@@ -54,7 +56,25 @@ export class FakeServer {
   /** Reply for POST .../send. Tests replace it to script errors. */
   spaceSend: (key: string, body: any) => { status: number; body: any } | null = () => null;
   pairCandidates: string[] = [LAN];
-  pushKey = Buffer.from('push-public-key-bytes-1234567890').toString('base64url');
+  /** The PC's view of this phone's push: subscribed, and the "hide message text" switch. `pushPrefs404` plays an older PC. */
+  missingPics: string[] = [];
+  pushSubscribed = false;
+  pushHide = false;
+  pushPrefs404 = false;
+  /** The model chip's data (`GET /api/bots/:id/model`). `modelAgent: null` plays "no models read yet"; `model404` an older PC. */
+  modelAgent: string | null = 'claude';
+  model404 = false;
+  modelSaved: string | null = 'sonnet';
+  personaCur = "fish";
+  personaDown = false;
+  personaMood: { mood: string; intensity: number } | null = { mood: "hungry", intensity: 3 };
+  /** Life notebooks and wake-ups (the PC's Labs switches; `me.life` / `me.watch` say whether the page shows them). */
+  notebooks: Record<string, any[]> = {};
+  lifeHistory: Record<string, any[]> = {};
+  watches: any[] = [];
+  watchPackages: string[] = [];
+  nextId = 1;
+    pushKey = Buffer.from('push-public-key-bytes-1234567890').toString('base64url');
 
   constructor(origins: string[] = [LAN]) { for (const o of origins) this.behaviors[o] = 'ok'; }
 
@@ -71,8 +91,13 @@ export class FakeServer {
     return createHmac('sha256', key).update('potato-phone-hello|' + nonce).digest('hex');
   }
 
+  /** When set, every 429 carries this Retry-After (seconds), like the real server; `phoneWide` marks it X-Potato-Rate: phone. */
+  retryAfter: string | null = null;
+  phoneWide = true;
+
   reply(status: number, body: any) {
-    return { ok: status >= 200 && status < 300, status, json: async () => body };
+    const headers = status === 429 && this.retryAfter ? { get: (n: string) => (n.toLowerCase() === 'retry-after' ? this.retryAfter : n.toLowerCase() === 'x-potato-rate' && this.phoneWide ? 'phone' : null) } : undefined;
+    return { ok: status >= 200 && status < 300, status, headers, json: async () => body };
   }
 
   fetch = (url: string, init: any = {}): Promise<any> => {
@@ -112,6 +137,11 @@ export class FakeServer {
   handle(u: URL, method: string, headers: Record<string, string>, body: any) {
     const p = u.pathname;
     if (p === '/api/health') return this.reply(200, { ok: true });
+    if (p === '/api/discord/exchange') {
+      if (body.code !== 'swapcode0123456789abcdef' || this.swapUsed) return this.reply(403, { error: 'bad_code', message: 'That sign-in link ran out or was already used. Sign in again.' });
+      this.swapUsed = true;
+      return this.reply(200, { deviceId: this.deviceId, token: TOKEN, candidates: this.pairCandidates });
+    }
     if (p === '/api/pair') {
       if (this.pairError) return this.reply(this.pairError.status, this.pairError);
       if (body.code !== CODE) return this.reply(400, { error: 'bad_code', message: 'That code is not right.' });
@@ -126,6 +156,7 @@ export class FakeServer {
       if (method === 'DELETE') { this.revoked = true; return this.reply(200, { ok: true }); }
       return this.reply(200, { ...this.me, paused: this.paused });
     }
+    if (p === '/api/today' && method === 'GET') return this.reply(200, { ...this.today, rev: this.rev });
     if (p === '/api/bots' && method === 'GET') {
       return this.reply(200, { rev: this.rev, paused: this.paused, bots: this.bots, rooms: this.rooms });
     }
@@ -140,6 +171,18 @@ export class FakeServer {
       const id = 'm' + (c.messages.length + 100);
       c.messages.push({ id, at: 1_700_000_000_000, from: { kind: 'you' }, kind: 'text', text: body.text });
       return this.reply(200, { id, delivered: true, state: 'working' });
+    }
+    // A picture of a chat (sent or made by the bot): `missingPics` names the ones that are gone.
+    m = /^\/api\/bots\/([^/]+)\/(attachment|artifact)\/([^/]+)$/.exec(p);
+    if (m) {
+      if (this.missingPics.includes(decodeURIComponent(m[3]))) return this.reply(404, { error: 'not_found', message: 'That picture is gone.' });
+      return { ok: true, status: 200, json: async () => ({}), blob: async () => ({ type: 'image/png', size: 68 }) };
+    }
+    // A file of any kind a bot sent: `missingPics` also lists the ids that are gone.
+    m = /^\/api\/bots\/([^/]+)\/file\/([^/]+)$/.exec(p);
+    if (m) {
+      if (this.missingPics.includes(decodeURIComponent(m[2]))) return this.reply(404, { error: 'not_found', message: 'This file is no longer on your PC.' });
+      return { ok: true, status: 200, json: async () => ({}), blob: async () => new Blob(['x'], { type: 'video/mp4' }) };
     }
     m = /^\/api\/bots\/([^/]+)\/cards\/([^/]+)\/answer$/.exec(p);
     if (m) {
@@ -159,8 +202,89 @@ export class FakeServer {
     if (m) return this.reply(200, { rev: this.rev, ...this.roomData[decodeURIComponent(m[1])] });
     if (/^\/api\/rooms\/[^/]+\/send$/.test(p)) return this.reply(200, { ok: true });
     if (p === '/api/push/key') return this.reply(200, { publicKey: this.pushKey });
-    if (p === '/api/push/subscribe' || p === '/api/push/presence') return this.reply(200, { ok: true });
+    if (p === '/api/push/prefs') {
+      if (this.pushPrefs404) return this.reply(404, { error: 'not_found', message: 'Unknown.' });
+      if (method === 'POST') { if (!this.pushSubscribed) return this.reply(409, { error: 'not_subscribed', message: 'Turn notifications on for this phone first.' }); this.pushHide = !!body.hideDetails; return this.reply(200, { ok: true, hideDetails: this.pushHide }); }
+      return this.reply(200, { subscribed: this.pushSubscribed, hideDetails: this.pushHide });
+    }
+    if (p === '/api/push/subscribe' && method === 'POST') { this.pushSubscribed = true; return this.reply(200, { ok: true }); }
+    if (p === '/api/push/subscribe') { this.pushSubscribed = false; this.pushHide = false; return this.reply(200, { ok: true }); }
+    if (p === '/api/push/native' && method === 'POST') { this.pushSubscribed = !!body.enabled; if (!body.enabled) this.pushHide = false; return this.reply(200, { ok: true, enabled: !!body.enabled }); }
+    if (p === '/api/push/presence') return this.reply(200, { ok: true });
+    if (/^\/api\/bots\/[^/]+\/model$/.test(p)) {
+      if (this.model404) return this.reply(404, { error: 'not_found', message: 'There is no such route.' });
+      const models = [{ value: 'haiku', name: 'Haiku', size: 'small' }, { value: 'sonnet', name: 'Sonnet', size: 'medium' }, { value: 'opus', name: 'Opus', size: 'large' }, { value: 'odd-1', name: 'Odd One', size: 'other' }];
+      if (method === 'POST') {
+        if (!models.some((x) => x.value === body.model)) return this.reply(400, { error: 'unknown_model', message: 'No.' });
+        this.modelSaved = body.model;
+      }
+      if (!this.modelAgent) return this.reply(200, { agent: null });
+      const size = models.find((x) => x.value === this.modelSaved)?.size ?? null;
+      const pick = (s: string) => { const x = models.find((y) => y.size === s); return x ? { value: x.value, name: x.name } : null; };
+      return this.reply(200, { agent: this.modelAgent, label: 'Claude', models, current: 'haiku', saved: this.modelSaved, size, sizes: { small: pick('small'), medium: pick('medium'), large: pick('large') }, notice: this.modelSaved === 'gone' ? 'The saved model gone is not offered any more.' : null });
+    }
+    m = /^\/api\/bots\/([^/]+)\/(persona|mood\/reset)$/.exec(p);
+    if (m) {
+      const packs = [{ id: 'fish', name: 'Fish', line: 'A playful whale.', moods: ['hungry'], plain: false }, { id: 'pro', name: 'Plain', line: 'No persona.', moods: [], plain: true }];
+      if (m[2] === 'mood/reset') { this.personaMood = { mood: 'genki', intensity: 2 }; return this.reply(200, { ok: true, mood: this.personaMood }); }
+      if (method === 'POST') { if (!packs.some((x) => x.id === body.pack)) return this.reply(400, { error: 'unknown_persona', message: 'No.' }); this.personaCur = body.pack; return this.reply(200, { current: body.pack, mood: this.personaMood }); }
+      if (this.personaDown) return this.reply(429, { error: 'rate_limited', message: 'Too many tries. Wait a minute.' });
+      return this.reply(200, { current: this.personaCur, packs, mood: this.personaMood });
+    }
+    const life = this.handleLife(u, method, body);
+    if (life) return life;
     return this.reply(404, { error: 'not_found', message: 'Unknown.' });
+  }
+
+  /** Fake Life and watch routes. Returns null for paths that are not theirs. */
+  handleLife(u: URL, method: string, body: any) {
+    const p = u.pathname;
+    const clone = (x: any) => JSON.parse(JSON.stringify(x));
+    const summary = (n: any) => ({ id: n.id, title: n.title, summary: n.summary, status: n.status, updatedAt: n.updatedAt, openTodos: n.todos.filter((x: any) => !x.done).length, nextDue: n.todos.filter((x: any) => !x.done && x.due).map((x: any) => x.due).sort()[0] });
+    let m = /^\/api\/bots\/([^/]+)\/life$/.exec(p);
+    if (m) return this.reply(200, { notebooks: (this.notebooks[decodeURIComponent(m[1])] || []).map(summary) });
+    m = /^\/api\/bots\/([^/]+)\/life\/([^/]+)(\/ops|\/undo)?$/.exec(p);
+    if (m) {
+      const bot = decodeURIComponent(m[1]);
+      const nb = (this.notebooks[bot] || []).find((x) => x.id === decodeURIComponent(m![2]));
+      if (!nb) return this.reply(404, { error: 'not_found', message: 'No such notebook.' });
+      const hist = (this.lifeHistory[nb.id] = this.lifeHistory[nb.id] || []);
+      if (!m[3]) return this.reply(200, { notebook: clone(nb) });
+      if (m[3] === '/undo') {
+        const prev = hist.pop();
+        if (!prev) return this.reply(409, { error: 'nothing_to_undo', message: 'Nothing to undo.' });
+        Object.assign(nb, prev);
+        return this.reply(200, { notebook: clone(nb) });
+      }
+      hist.push(clone(nb));
+      const sec = nb[body.section];
+      const f = body.fields || {};
+      if (body.op === 'add') sec.push({ id: 'n' + this.nextId++, done: false, source: 'you', guess: false, ...f });
+      else if (body.op === 'edit') Object.assign(sec.find((x: any) => x.id === body.id), f);
+      else if (body.op === 'remove') sec.splice(sec.findIndex((x: any) => x.id === body.id), 1);
+      else if (body.op === 'set_done') sec.find((x: any) => x.id === body.id).done = !!f.done;
+      else if (body.op === 'set_summary') nb.summary = f.text;
+      else if (body.op === 'set_title') nb.title = f.text;
+      else if (body.op === 'archive') nb.status = 'archived';
+      else if (body.op === 'restore') nb.status = 'active';
+      return this.reply(200, { notebook: clone(nb) });
+    }
+    if (p === '/api/watches' && method === 'GET') return this.reply(200, { watches: this.watches, packages: this.watchPackages });
+    if (p === '/api/watches' && method === 'POST') {
+      const w = { id: 'w' + this.nextId++, keywords: [], maxPerDay: 5, wokeToday: 0, ...body };
+      this.watches.push(w);
+      this.watchPackages = [...new Set(this.watches.filter((x) => x.enabled).map((x) => x.package))];
+      return this.reply(200, w);
+    }
+    m = /^\/api\/watches\/([^/]+)$/.exec(p);
+    if (m) {
+      const i = this.watches.findIndex((x) => x.id === decodeURIComponent(m![1]));
+      if (i < 0) return this.reply(404, { error: 'not_found', message: 'No such wake-up.' });
+      if (method === 'DELETE') this.watches.splice(i, 1); else Object.assign(this.watches[i], body);
+      this.watchPackages = [...new Set(this.watches.filter((x) => x.enabled).map((x) => x.package))];
+      return this.reply(200, method === 'DELETE' ? { ok: true } : this.watches[i]);
+    }
+    return null;
   }
 
   handleSpaces(u: URL, method: string, body: any) {
@@ -225,17 +349,24 @@ export interface MountOpts {
   origin?: string;
   nav?: any;
   visualViewport?: any;
+  /** The Android app's bridge object (window.PotatoAndroid). */
+  android?: any;
 }
 
 /** Long timers (the Control keep-alive, the away timer) are recorded, not run, so a test fires them on purpose. */
 export interface LongTimer { id: number; ms: number; fn: () => void }
 
+let lastApp: { destroy: () => void } | null = null;
 export function mount(opts: MountOpts = {}) {
+  // the earlier test's app must not answer this test's history changes
+  try { lastApp?.destroy(); } catch { /* ignore */ }
   const server = opts.server || new FakeServer();
   const longTimers: LongTimer[] = [];
   let timerId = 1_000_000;
   const storage = memoryStorage(opts.stored === undefined ? pairedStore() : opts.stored || {});
   document.body.innerHTML = '';
+  // a fresh history entry to come back to: the page's in-app Back uses the browser's Back
+  try { window.history.pushState(null, '', '#/'); } catch { /* ignore */ }
   const root = document.createElement('div');
   document.body.append(root);
   const navigator: any = { language: opts.lang || 'en-US', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)', ...(opts.nav || {}) };
@@ -255,8 +386,10 @@ export function mount(opts: MountOpts = {}) {
       if (i >= 0) longTimers.splice(i, 1); else globalThis.clearTimeout(id);
     },
     crypto: webcrypto,
-    visualViewport: opts.visualViewport
+    visualViewport: opts.visualViewport,
+    android: opts.android
   });
+  lastApp = app;
   /** Run (and drop) the pending long timers of this length. */
   const fire = (ms: number) => {
     const due = longTimers.filter((x) => x.ms === ms);

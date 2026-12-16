@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { Sheet } from '../cockpit/Sheet';
+import { t } from '../../lib/i18n';
 
 export interface NewChannelSheetProps {
   /** Returns an error text to show, or null when the channel was made. */
@@ -25,13 +26,13 @@ export function NewChannelSheet({ onCreate, onClose }: NewChannelSheetProps) {
   return (
     <Sheet labelledBy={titleId} role="dialog" onClose={onClose} className="ck-spaces-sheet">
       <h2 id={titleId} className="ck-spaces-sheet-title">
-        New channel
+        {t('New channel')}
       </h2>
       <div className="ck-spaces-sheet-scroll">
         <label className="ck-spaces-field">
-          <span>Name</span>
+          <span>{t('Name')}</span>
           <input value={name} placeholder="books" onChange={(e) => setName(e.target.value)} />
-          <small className="ck-spaces-hint">Lowercase letters, numbers and dashes.</small>
+          <small className="ck-spaces-hint">{t('Lowercase letters, numbers and dashes.')}</small>
         </label>
         {preview !== '' && <p className="ck-spaces-note"># {preview}</p>}
       </div>
@@ -42,7 +43,7 @@ export function NewChannelSheet({ onCreate, onClose }: NewChannelSheetProps) {
       )}
       <div className="ck-sheet-actions">
         <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose}>
-          Cancel
+          {t('Cancel')}
         </button>
         <button
           type="button"
@@ -54,7 +55,7 @@ export function NewChannelSheet({ onCreate, onClose }: NewChannelSheetProps) {
             else onClose();
           }}
         >
-          Create
+          {t('Create')}
         </button>
       </div>
     </Sheet>

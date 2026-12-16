@@ -10,6 +10,12 @@ describe('the Go plan models and key shape', () => {
     expect(goModelLabel('brand-new-model')).toBe('brand-new-model');
   });
 
+  it('offers no Contributor model (they train on your data) and still shows a saved id the list dropped', () => {
+    expect(GO_MODELS.some((m) => /contributor/i.test(m.id))).toBe(false);
+    expect(goModelLabel('glm-5.2')).toBe('glm-5.2');
+    expect(goModelLabel('deepseek-v4.1-flash')).toBe('DeepSeek V4.1 Flash 1017');
+  });
+
   it('refuses only a shape that cannot be a key, never a prefix', () => {
     expect(goKeyShapeProblem('')).toMatch(/Paste/);
     expect(goKeyShapeProblem('a b')).toMatch(/space/);

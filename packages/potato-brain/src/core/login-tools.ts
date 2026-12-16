@@ -1,3 +1,4 @@
+import { CARD_WAIT_TEXT } from "./question-tools.ts";
 import type { ExtraTool } from "./loop.ts";
 import type { SandboxReply } from "./sandbox-tools.ts";
 import { escapePromptData } from "../lifted/prompt-data.ts";
@@ -66,7 +67,7 @@ export function requestLoginTool(opts: {
       }
       if (!reply.ok) return { text: `${REQUEST_LOGIN_NAME} did not run [${reply.error.code}]: ${reply.error.message}`, isError: true };
       const made = (reply.result as { card?: unknown } | undefined)?.card === true;
-      if (made) return { text: "Waiting for your answer on the card above.", endTurn: true };
+      if (made) return { text: CARD_WAIT_TEXT, endTurn: true };
       return { text: `${escapePromptData(JSON.stringify(reply.result))}` };
     },
   };

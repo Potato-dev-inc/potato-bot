@@ -111,6 +111,11 @@ impl Secret {
         self.0.contains(&0)
     }
 
+    /// The text, for the two places that hand it on deliberately: the Vault's Show click and the page tool's stdin.
+    pub fn to_string_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.0).into_owned()
+    }
+
     fn as_text(&self) -> std::borrow::Cow<'_, str> {
         String::from_utf8_lossy(&self.0)
     }
@@ -189,15 +194,45 @@ pub fn parse_origin_reply(raw: &str) -> Option<String> {
     (!origin.is_empty() && origin.len() <= 300 && !origin.chars().any(|c| c.is_control() || c.is_whitespace())).then(|| origin.to_string())
 }
 
+/// True when two normalized https origins are the same site: equal, or equal once ONE leading `www.` label is dropped from
+/// either host. Scheme and port must match; no other subdomain and no suffix match counts.
+pub fn same_site(a: &str, b: &str) -> bool {
+    fn key(origin: &str) -> Option<String> {
+        let lower = origin.to_ascii_lowercase();
+        let rest = lower.strip_prefix("https://")?;
+        Some(rest.strip_prefix("www.").filter(|h| !h.is_empty()).unwrap_or(rest).to_string())
+    }
+    matches!((key(a), key(b)), (Some(x), Some(y)) if x == y)
+}
+
 /// The check the host makes before the password leaves it: the front tab's real origin is the card's site, over https.
 pub fn check_front(expected: &str, actual: Option<&str>) -> Result<(), LoginError> {
+    check_front_with(expected, actual, same_site)
+}
+
+/// The same check with the EXACT origin: no www twin. Money (Pay) stays on this one.
+pub fn check_front_exact(expected: &str, actual: Option<&str>) -> Result<(), LoginError> {
+    check_front_with(expected, actual, |a, b| a.eq_ignore_ascii_case(b))
+}
+
+/// The exact `www.` twin of an https origin: `www.` added, or the one leading `www.` removed.
+pub fn www_twin(origin: &str) -> Option<String> {
+    let rest = origin.strip_prefix("https://")?;
+    Some(match rest.strip_prefix("www.") {
+        Some(bare) if !bare.is_empty() => format!("https://{bare}"),
+        Some(_) => return None,
+        None => format!("https://www.{rest}"),
+    })
+}
+
+fn check_front_with(expected: &str, actual: Option<&str>, same: fn(&str, &str) -> bool) -> Result<(), LoginError> {
     let Some(actual) = actual else {
         return Err(LoginError::new("LOGIN_NO_PAGE", format!("The bot's browser has no page open to sign in on.{USE_TAKE_OVER}")));
     };
     if actual.eq_ignore_ascii_case("null") || actual.starts_with("http:") {
         return Err(LoginError::new("LOGIN_NOT_HTTPS", format!("The page in front is not a secure (https) page, so nothing was filled.{USE_TAKE_OVER}")));
     }
-    if !actual.eq_ignore_ascii_case(expected) {
+    if !same(expected, actual) {
         return Err(LoginError::new(
             "LOGIN_WRONG_SITE",
             format!("The page in front is {}, not {}, so nothing was filled.", display_site(actual), display_site(expected)),
@@ -258,6 +293,6 @@ pub fn parse_forget_reply(raw: &str) -> Result<u64, LoginError> {
     }
 }
 
-fn last_object(raw: &str) -> Option<Value> {
+pub(crate) fn last_object(raw: &str) -> Option<Value> {
     raw.trim().lines().rev().map(str::trim).filter(|l| l.starts_with('{')).find_map(|l| serde_json::from_str::<Value>(l).ok()).filter(Value::is_object)
 }

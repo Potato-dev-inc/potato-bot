@@ -32,6 +32,9 @@ struct StoreFile {
     /// Off for everyone by default, which is how notifications always read.
     #[serde(default)]
     hide_details: BTreeSet<String>,
+    /// Devices that read their alerts from the inbox (`GET /push/inbox`) instead of Web Push: the Android app.
+    #[serde(default)]
+    native: BTreeSet<String>,
 }
 
 pub struct SubscriptionStore {
@@ -150,7 +153,8 @@ impl SubscriptionStore {
     pub fn remove(&mut self, device_id: &str) -> Result<bool, String> {
         let existed = self.file.subscriptions.remove(device_id).is_some();
         let had_preference = self.file.hide_details.remove(device_id);
-        if existed || had_preference {
+        let was_native = self.file.native.remove(device_id);
+        if existed || had_preference || was_native {
             self.persist()?;
         }
         Ok(existed)
@@ -163,6 +167,44 @@ impl SubscriptionStore {
             .iter()
             .map(|(id, sub)| (id.clone(), sub.clone(), self.file.hide_details.contains(id)))
             .collect()
+    }
+
+    /// A phone's own "hide message text" switch. Only a device that has a subscription can have one (`false` otherwise).
+    pub fn set_hide_details(&mut self, device_id: &str, hide: bool) -> Result<bool, String> {
+        if !self.subscribed(device_id) {
+            return Ok(false);
+        }
+        let changed = if hide { self.file.hide_details.insert(device_id.to_string()) } else { self.file.hide_details.remove(device_id) };
+        if changed {
+            self.persist()?;
+        }
+        Ok(true)
+    }
+
+    /// On for a Web Push subscription or for the Android app's inbox.
+    pub fn subscribed(&self, device_id: &str) -> bool {
+        self.file.subscriptions.contains_key(device_id) || self.file.native.contains(device_id)
+    }
+
+    /// The Android app turns its notifications on or off (it reads the inbox; nothing is pushed to it).
+    pub fn set_native(&mut self, device_id: &str, on: bool) -> Result<(), String> {
+        let mut changed = if on { self.file.native.insert(device_id.to_string()) } else { self.file.native.remove(device_id) };
+        // Off and no Web Push either: the hide switch goes too, as `remove` does.
+        if !on && !self.file.subscriptions.contains_key(device_id) {
+            changed |= self.file.hide_details.remove(device_id);
+        }
+        if changed {
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    pub fn is_native(&self, device_id: &str) -> bool {
+        self.file.native.contains(device_id)
+    }
+
+    pub fn hides_details(&self, device_id: &str) -> bool {
+        self.file.hide_details.contains(device_id)
     }
 
     /// A phone's subscription, replacing its old one. Refused unless the endpoint is a known push service.

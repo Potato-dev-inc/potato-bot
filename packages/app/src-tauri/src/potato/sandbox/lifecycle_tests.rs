@@ -599,3 +599,21 @@ fn a_quiet_sandbox_gives_its_cached_memory_back_once_per_quiet_spell_and_never_w
     lifecycle.idle_check(1_000_000 + RECLAIM_AFTER_MS).unwrap();
     assert_eq!(guest.st.lock().reclaims, 2);
 }
+
+#[test]
+fn the_no_sleep_renewal_every_idle_tick_keeps_the_sandbox_up_for_hours_and_stops_when_it_ends() {
+    let (guest, lifecycle) = rig();
+    let m = 60_000;
+    lifecycle.ensure_ready(0).unwrap();
+    // while awake the 30 s idle timer renews a hold of `SANDBOX_HOLD_MS`: no bot call at all for 3 hours
+    for tick in 0..360 {
+        let now = tick * 30_000;
+        lifecycle.hold_for_job(now + crate::potato::no_sleep::SANDBOX_HOLD_MS);
+        assert!(!lifecycle.idle_check(now).unwrap(), "tick {tick}");
+    }
+    assert_eq!(lifecycle.phase(), Phase::Ready);
+    assert!(guest.holder_alive());
+    // awake ends: nothing renews, the normal idle minutes run from the last hold
+    assert!(lifecycle.idle_check(180 * m + 20 * m).unwrap());
+    assert!(!guest.holder_alive());
+}

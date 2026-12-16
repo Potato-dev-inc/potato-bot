@@ -75,9 +75,10 @@ pub fn inbox_item(
     line: &RoomLine,
     tools: Tools,
     sandbox_only: bool,
+    awake: &[String],
 ) -> Value {
     let recent = &recent[recent.len().saturating_sub(RECENT_FOR_BRAIN)..];
-    room_item(json!({
+    let mut item = json!({
             "id": item_id,
             "roomId": room.id,
             "roomName": room.name,
@@ -91,5 +92,10 @@ pub fn inbox_item(
             "mode": room.mode.as_str(),
             "instructions": room.instructions,
             "folder": room.folder_path(),
-    }))
+    });
+    // Which bots got the line: the brain picks the one that answers a line to nobody among them. Left out when empty.
+    if !awake.is_empty() {
+        item["awake"] = json!(awake);
+    }
+    room_item(item)
 }

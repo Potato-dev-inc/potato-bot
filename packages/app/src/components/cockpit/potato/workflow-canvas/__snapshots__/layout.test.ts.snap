@@ -1,0 +1,15 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`workflow canvas layout > puts steps in lanes and columns, You first 1`] = `
+{
+  "Ask to take over": "You/6",
+  "Done": "Mochi/8",
+  "Draft a reply": "Mochi/2",
+  "Is the buyer happy": "Mochi/5",
+  "Open the order": "Its computer/2",
+  "Send reply": "You/3",
+  "Update the card": "Mochi/7",
+  "Wait for the buyer": "Mochi/4",
+  "What is it": "Mochi/1",
+}
+`;

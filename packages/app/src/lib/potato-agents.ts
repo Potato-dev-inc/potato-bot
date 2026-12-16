@@ -3,6 +3,7 @@
 // computer, reaches these; the bot has no tool for them.
 import { invoke } from '@tauri-apps/api/core';
 import type { AgentSecretName } from './secrets';
+import { localized } from './i18n';
 
 /** What the owner reads before approving a pasted definition. */
 export interface AgentSummary {
@@ -32,6 +33,8 @@ export interface AgentRow {
   command: string;
   fingerprint: string;
   approvedAt: number;
+  /** The provider (Settings > Models) this agent calls its model through; `null`/missing: none. */
+  provider?: string | null;
   secrets: AgentSecret[];
 }
 
@@ -53,6 +56,8 @@ export interface AgentsTransport {
   remove(botId: string, agentId: string): Promise<AgentsView>;
   /** `null`: no agent. */
   pick(botId: string, agentId: string | null): Promise<AgentsView>;
+  /** The provider this agent uses (`null`: none). Its key stays on this PC: the agent gets a one-turn code. */
+  setProvider(botId: string, agentId: string, provider: string | null): Promise<AgentsView>;
 }
 
 export const tauriAgentsTransport: AgentsTransport = {
@@ -61,9 +66,10 @@ export const tauriAgentsTransport: AgentsTransport = {
   add: (botId, definition, fingerprint) => invoke<AgentsView>('potato_agent_add', { botId, definition, fingerprint }),
   remove: (botId, agentId) => invoke<AgentsView>('potato_agent_remove', { botId, agentId }),
   pick: (botId, agentId) => invoke<AgentsView>('potato_agent_pick', { botId, agentId }),
+  setProvider: (botId, agentId, provider) => invoke<AgentsView>('potato_bot_agent_provider_set', { botId, agentId, provider }),
 };
 
-export const AGENTS_COPY = {
+export const AGENTS_COPY = localized({
   title: 'Agents in the sandbox',
   line: 'Your own agent can be this bot’s brain. It runs only in the sandbox, never on this PC, and only for your own messages in your private chat.',
   none: 'No agents added yet.',
@@ -74,10 +80,13 @@ export const AGENTS_COPY = {
   use: 'Use as brain',
   inUse: 'In use',
   remove: 'Remove',
+  provider: 'Provider',
+  noProvider: 'None',
+  providerLine: 'A provider’s key stays on this PC. The agent only gets a code that works for one turn.',
   secretsLine: 'Values this agent asks for. Each is kept in your keychain and given only to this agent.',
   asks: 'Asks you for',
   noSandbox: 'Agents run only in the sandbox, and it is not switched on or not set up. Set it up in Settings > Potato Bot first.',
-};
+});
 
 /** The text a failed command shows: the part after `CODE: `. */
 export function agentErrorText(cause: unknown, fallback: string): string {

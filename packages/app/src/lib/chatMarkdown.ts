@@ -356,6 +356,10 @@ function codeText(s: string): string {
 }
 
 /** Inline text: code spans, **strong**, *em*, _em_, [text](url) and backslash escapes. Unclosed markers stay text. */
+const BARE_URL = /^https?:\/\/[^\s<>"']+/;
+/** The longest bare address looked at. */
+const URL_SPAN = 2000;
+
 export function parseInline(src: string, depth = 0): Inline[] {
   const out: Inline[] = [];
   let buf = '';
@@ -391,6 +395,26 @@ export function parseInline(src: string, depth = 0): Inline[] {
         i += run;
       }
       continue;
+    }
+    // A picture `![alt](url)` is never loaded from the web: it shows as a link named by its alt text (no stray "!").
+    if (c === '!' && src[i + 1] === '[' && depth < MAX_INLINE_DEPTH) {
+      const hit = parseLink(src, i + 1, depth);
+      if (hit) {
+        flush();
+        out.push(hit.node);
+        i = hit.end;
+        continue;
+      }
+    }
+    // A bare web address (not inside a link's text) is a link too. Trailing punctuation belongs to the sentence.
+    if (c === 'h' && depth === 0 && !isWord(src[i - 1])) {
+      const url = BARE_URL.exec(src.slice(i, i + URL_SPAN))?.[0].replace(/[.,;:!?'")\]]+$/, '');
+      if (url && url.length > 8) {
+        flush();
+        out.push({ kind: 'link', url, children: [{ kind: 'text', text: url }] });
+        i += url.length;
+        continue;
+      }
     }
     if (depth < MAX_INLINE_DEPTH) {
       const hit = c === '[' ? parseLink(src, i, depth) : c === '*' || c === '_' ? parseEmphasis(src, i, depth) : null;

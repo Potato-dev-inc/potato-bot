@@ -4,9 +4,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { t } from '../../lib/i18n';
 import { makePhoneApi, PHONE_CHANGED_EVENT, phoneErrorText, type PairVia, type PhoneApi, type PhoneDevice, type PhoneStatus } from '../../lib/phone-api';
 import { ConfirmSheet, Switch } from './controls';
 import { availableWays, countdownText, defaultWay, groupCode, lastUsedText, pairedText, qrDataUrl } from './phone-model';
+import { DiscordLoginCard } from './DiscordLoginCard';
 import { Btn, FieldInput, FieldLabel, FieldSelect, Note, SettingBlock } from './settings-ui';
 
 export const TUNNEL_SENTENCE =
@@ -24,6 +26,13 @@ interface Pairing {
   via: PairVia;
   /** The tunnel address this QR was made for (only when it is a tunnel QR). */
   tunnelUrl: string | null;
+  relink: boolean;
+}
+
+/** A re-link in progress: the phone's last-seen time when the QR was made. A later time means it came back. */
+interface RelinkWatch {
+  id: string;
+  lastSeen: number | null;
 }
 
 interface Ask {
@@ -51,12 +60,19 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
   const [wayPick, setWayPick] = useState<PairVia | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [paired, setPaired] = useState<string | null>(null);
+  const [pairedAgain, setPairedAgain] = useState(false);
+  const relinkWatch = useRef<RelinkWatch | null>(null);
+  const baseIds = useRef<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [portText, setPortText] = useState('');
   const [portMsg, setPortMsg] = useState<string | null>(null);
   const [addrText, setAddrText] = useState('');
   const [addrMsg, setAddrMsg] = useState<string | null>(null);
+  // Which Advanced field is being saved now, and which one just was ("Saved" under it for a moment).
+  const [saving, setSaving] = useState<'port' | 'addr' | null>(null);
+  const [justSaved, setJustSaved] = useState<'port' | 'addr' | null>(null);
   const alive = useRef(true);
   const pairingRef = useRef<Pairing | null>(null);
   const statusRef = useRef<PhoneStatus | null>(null);
@@ -73,7 +89,7 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
     try {
       apply(await api.status());
     } catch (e) {
-      if (alive.current) setError(phoneErrorText(e, 'Could not read the phone settings.'));
+      if (alive.current) setError(phoneErrorText(e, t('Could not read the phone settings.')));
     }
   }, [api, apply]);
 
@@ -121,15 +137,19 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
         if (!alive.current) return;
         const via = asVia(started.via);
         setNow(Date.now());
+        setPaired(null);
+        relinkWatch.current = opts.relinkDeviceId ? { id: opts.relinkDeviceId, lastSeen: statusRef.current?.devices.find((d) => d.id === opts.relinkDeviceId)?.lastSeenSecs ?? null } : null;
+        baseIds.current = (opts.relinkDeviceId ? [] : statusRef.current?.devices.map((d) => d.id)) ?? [];
         setPairing({
           code: started.code,
           expiresAtMs: started.expiresAtSecs * 1000,
           qr: qrDataUrl(started.qrUrl),
           via,
           tunnelUrl: via === 'tunnel' ? statusRef.current?.tunnel.url ?? null : null,
+          relink: Boolean(opts.relinkDeviceId),
         });
       } catch (e) {
-        if (alive.current) setError(phoneErrorText(e, 'Could not make a pairing code.'));
+        if (alive.current) setError(phoneErrorText(e, t('Could not make a pairing code.')));
       }
     },
     [api],
@@ -140,19 +160,60 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
   useEffect(() => {
     const p = pairingRef.current;
     if (!p || p.via !== 'tunnel' || !tunnelUrl || p.tunnelUrl === tunnelUrl) return;
-    setNotice('The address changed. Scan the new QR');
+    setNotice(t('The address changed. Scan the new QR'));
     void startPairing({ via: 'tunnel' });
   }, [tunnelUrl, startPairing]);
 
-  const run = async (action: () => Promise<PhoneStatus>, onError?: (message: string) => void) => {
+  // A new phone showed up while the QR was up: say so and put the QR away (it was one-time anyway).
+  const newDevice = pairing && !pairing.relink ? status?.devices.find((d) => !baseIds.current.includes(d.id)) : undefined;
+  useEffect(() => {
+    if (!newDevice) return;
+    setPaired(newDevice.name);
+    setPairedAgain(false);
+    setPairing(null);
+  }, [newDevice]);
+  // A re-linked phone keeps its id; the PC stamps it as seen when it takes the new link.
+  const watch = relinkWatch.current;
+  const relinked = pairing?.relink && watch ? status?.devices.find((d) => d.id === watch.id && d.lastSeenSecs !== null && d.lastSeenSecs > (watch.lastSeen ?? 0)) : undefined;
+  useEffect(() => {
+    if (!relinked) return;
+    relinkWatch.current = null;
+    setPaired(relinked.name);
+    setPairedAgain(true);
+    setPairing(null);
+  }, [relinked]);
+  // Keep the list fresh while a QR is up, in case the "phone changed" event is missed.
+  useEffect(() => {
+    if (!pairing) return;
+    const id = setInterval(() => void refresh(), 3000);
+    return () => clearInterval(id);
+  }, [pairing, refresh]);
+
+  const run = async (action: () => Promise<PhoneStatus>, onError?: (message: string) => void): Promise<boolean> => {
     setError(null);
     try {
       apply(await action());
+      return true;
     } catch (e) {
-      const message = phoneErrorText(e, 'That did not work.');
-      if (!alive.current) return;
-      if (onError) onError(message);
-      else setError(message);
+      const message = phoneErrorText(e, t('That did not work.'));
+      if (alive.current) {
+        if (onError) onError(message);
+        else setError(message);
+      }
+      return false;
+    }
+  };
+
+  /** An Advanced save: the button says Saving… and stays off while it runs, then "Saved" shows for a moment. */
+  const saveField = async (field: 'port' | 'addr', action: () => Promise<PhoneStatus>, onError: (message: string) => void) => {
+    setSaving(field);
+    setJustSaved(null);
+    const ok = await run(action, onError);
+    if (!alive.current) return;
+    setSaving(null);
+    if (ok) {
+      setJustSaved(field);
+      setTimeout(() => alive.current && setJustSaved((cur) => (cur === field ? null : cur)), 2500);
     }
   };
 
@@ -173,16 +234,24 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
     return false;
   };
 
+  /** Turns the phone server on when it is off (the same start the app does), then carries on. */
+  const turnOn = async (): Promise<boolean> => (status?.enabled ? true : (await run(() => api.enable())) && !statusRef.current?.portError);
+
   const connectAnywhere = async () => {
     setBusy(true);
     setError(null);
     try {
+      // The phone server must be on before the tunnel can reach it; a failed enable shows its reason and stops here.
+      if (!(await turnOn())) return;
       const first = await api.tunnelSet(true);
       apply(first);
-      if (await waitForTunnel(first)) await startPairing({ via: 'tunnel' });
-      else if (alive.current) setError('The tunnel did not start in time. Try again in a moment.');
+      if (await waitForTunnel(first)) {
+        setWayPick('tunnel');
+        await startPairing({ via: 'tunnel' });
+      }
+      else if (alive.current) setError(t('The tunnel did not start in time. Try again in a moment.'));
     } catch (e) {
-      if (alive.current) setError(phoneErrorText(e, 'Could not turn on the tunnel.'));
+      if (alive.current) setError(phoneErrorText(e, t('Could not turn on the tunnel.')));
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -190,7 +259,7 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
 
   if (!status) {
     // Inside a block: settings.css hides a group with no `.st-rowwrap > .st-row`, so a bare line here drew nothing.
-    return <SettingBlock label="Phone">{error ? <Note role="alert">{error}</Note> : <p className="st-note">Loading…</p>}</SettingBlock>;
+    return <SettingBlock label="Phone">{error ? <Note role="alert">{error}</Note> : <p className="st-note">{t('Loading…')}</p>}</SettingBlock>;
   }
 
   const ways = availableWays(status);
@@ -199,22 +268,31 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
   const secsLeft = pairing ? (pairing.expiresAtMs - now) / 1000 : 0;
 
   const statusLine = !status.enabled
-    ? 'The phone server is off.'
+    ? t('The phone server is off.')
     : status.portError
       ? status.portError
       : status.devices.length === 0
-        ? 'Ready. No phone is paired yet.'
-        : `Ready. ${status.devices.length} ${status.devices.length === 1 ? 'phone is' : 'phones are'} paired.`;
+        ? t('Ready. No phone is paired yet.')
+        : t(status.devices.length === 1 ? 'Ready. {n} phone is paired.' : 'Ready. {n} phones are paired.', { n: status.devices.length });
+
+  const ready = status.enabled && !status.portError && status.firewall.state !== 'missing';
+  // Not ready but a phone is listed: the line above says "1 phone is paired", so step 3 must not say todo.
+  const stepStates: Array<'done' | 'current' | 'todo'> = !ready ? ['current', 'todo', paired || status.devices.length > 0 ? 'done' : 'todo'] : paired ? ['done', 'done', 'done'] : pairing ? ['done', 'current', 'todo'] : ['done', 'todo', 'todo'];
+  const steps = [
+    { text: ready ? t('Your PC is ready') : !status.enabled ? t('Phone access is off') : t('Your PC needs a fix first'), state: stepStates[0] },
+    { text: t('Scan the QR with your phone camera'), state: stepStates[1] },
+    { text: t('Your phone is paired'), state: stepStates[2] },
+  ];
 
   const askRevoke = (d: PhoneDevice) =>
     setAsk({
-      title: `Sign out ${d.name}?`,
-      body: 'This phone will be signed out at once.',
-      confirmLabel: 'Revoke',
+      title: t('Sign out {name}?', { name: d.name }),
+      body: t('This phone will be signed out at once.'),
+      confirmLabel: t('Revoke'),
       run: () => void run(() => api.deviceRevoke(d.id)),
     });
 
-  const askTunnel = (then: () => void) => setAsk({ title: 'Reach your PC from outside your Wi-Fi?', body: TUNNEL_SENTENCE, confirmLabel: 'Turn on', run: then });
+  const askTunnel = (then: () => void) => setAsk({ title: t('Use your bot away from home?'), body: t(TUNNEL_SENTENCE), confirmLabel: t('Turn on'), run: then });
 
   return (
     // No wrapper element: the blocks must be direct children of the row (`.st-rowwrap > .st-row`) or settings.css hides the page.
@@ -233,25 +311,25 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
         />
       )}
 
-      <SettingBlock label="Use your bots from your phone" description={statusLine}>
-        {addresses.length > 0 ? (
-          <ul aria-label="Phone addresses" style={{ margin: 0, paddingLeft: 16 }}>
-            {addresses.map((a) => (
-              <li key={a} className="st-value">
-                {a}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="st-note">No phone address yet. Join a Wi-Fi network, or use "Reach from outside your Wi-Fi" below.</p>
+      <SettingBlock label="Connect your phone" description={statusLine}>
+        <ol className="st-steps" aria-label={t('Steps')} style={{ margin: '0 0 8px', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4, listStyle: 'decimal' }}>
+          {steps.map((s) => (
+            <li key={s.text} data-state={s.state} style={{ opacity: s.state === 'todo' ? 0.6 : 1 }}>
+              {s.state === 'done' ? '✓ ' : ''}
+              {s.text}
+            </li>
+          ))}
+        </ol>
+        {status.firewall.state === 'missing' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
+            <p className="st-note">{t('Windows Firewall may be blocking your phone. Press Allow to add a rule for private networks and port {port} only. Windows will ask you to confirm.', { port: status.port })}</p>
+            <Btn onClick={() => void run(() => api.firewallAllow())}>Allow in Windows Firewall</Btn>
+          </div>
         )}
-      </SettingBlock>
-
-      <SettingBlock label="Pair a phone" description="Scan the QR with your phone camera.">
         {ways.length > 1 && (
           <div>
-            <FieldLabel>How the phone will reach this PC</FieldLabel>
-            <FieldSelect aria-label="How the phone will reach this PC" value={way} onChange={(e) => setWayPick(e.target.value as PairVia)}>
+            <FieldLabel>Where will your phone be?</FieldLabel>
+            <FieldSelect aria-label={t('How the phone will reach this PC')} value={way} onChange={(e) => setWayPick(e.target.value as PairVia)}>
               {ways.map((w) => (
                 <option key={w.via} value={w.via}>
                   {w.label}
@@ -260,143 +338,168 @@ export function PhoneSettings({ api = tauriApi, subscribe = tauriListen }: { api
             </FieldSelect>
           </div>
         )}
-        <div>
-          <Btn primary onClick={() => void startPairing({ via: way })}>
-            {pairing ? 'Make a new code' : 'Show pairing QR'}
+        {paired && <Note role="status">{t(pairedAgain ? '{name} is connected again.' : '{name} is paired. You can use your bots on it now.', { name: paired })}</Note>}
+        <div style={{ marginTop: 8 }}>
+          <Btn
+            primary
+            onClick={() =>
+              void (async () => {
+                if (await turnOn()) await startPairing({ via: way });
+              })()
+            }
+          >
+            {pairing ? 'Get a new code' : status.enabled ? 'Show my QR' : 'Turn on phone access and show my QR'}
           </Btn>
         </div>
         {pairing && (
-          <div aria-label="Pairing">
-            <img src={pairing.qr} alt="QR code to pair your phone" width={240} height={240} style={{ display: 'block', background: 'white', borderRadius: 8 }} />
-            <p className="st-value" aria-label="Pairing code" style={{ fontSize: 20, letterSpacing: 2 }}>
+          <div aria-label={t('Pairing')}>
+            <img src={pairing.qr} alt={t('QR code to pair your phone')} width={280} height={280} style={{ display: 'block', background: 'white', borderRadius: 8, maxWidth: '100%', height: 'auto', margin: '12px 0 4px' }} />
+            <p className="st-value" aria-label={t('Pairing code')} style={{ fontSize: 20, letterSpacing: 2, textAlign: 'left' }}>
               {groupCode(pairing.code)}
             </p>
             <p className="st-note" role="status">
-              {secsLeft > 0 ? `Works once, for 10 minutes. Time left ${countdownText(secsLeft)}.` : 'This code ran out. Make a new code.'}
+              {secsLeft > 0 ? t('Works once, for 10 minutes. Time left {time}.', { time: countdownText(secsLeft) }) : t('This code ran out. Press "Get a new code".')}
             </p>
             {notice && <Note role="status">{notice}</Note>}
-            <ol className="st-note" style={{ margin: 0, paddingLeft: 18 }}>
-              <li>Scan this with your phone camera.</li>
-              <li>Add it to your home screen.</li>
+            <ol className="st-note" style={{ margin: 0, paddingLeft: 18, listStyleType: 'decimal' }}>
+              <li>{t('Scan this with your phone camera.')}</li>
+              <li>{t('Add it to your home screen.')}</li>
             </ol>
           </div>
         )}
+        <p className="st-note">{t('At home, your phone and this PC must be on the same Wi-Fi. Away from home, turn on "Use my bot away from home" below.')}</p>
+      </SettingBlock>
+
+      <SettingBlock label="Use my bot away from home" description="Lets your paired phone reach this PC when it is not on your home Wi-Fi. Your PC must stay on.">
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <Switch
+            label={t('Use my bot away from home')}
+            checked={status.tunnel.on}
+            onChange={(next) => {
+              if (next) askTunnel(() => void connectAnywhere());
+              else void run(() => api.tunnelSet(false));
+            }}
+          />
+          <span className="st-value">{busy ? t('Turning on…') : t(TUNNEL_PHASE_TEXT[status.tunnel.phase] ?? '')}</span>
+        </div>
+        {status.tunnel.on && status.tunnel.url && <p className="st-value">{status.tunnel.url}</p>}
+        {status.tunnel.on && <p className="st-note">{t('This address can change. If your phone stops connecting, press "Re-link" on it below and scan the new QR.')}</p>}
+        {status.tunnel.phase === 'error' && status.tunnel.error && <Note role="alert">{phoneErrorText(status.tunnel.error, t('The tunnel stopped.'))}</Note>}
       </SettingBlock>
 
       <SettingBlock label="Phones" description="The phones that can use your bots.">
         {status.devices.length === 0 ? (
-          <p className="st-note">No phones yet.</p>
+          <p className="st-note">{t('No phones yet.')}</p>
         ) : (
-          <ul aria-label="Paired phones" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+          <ul aria-label={t('Paired phones')} style={{ margin: 0, padding: 0, listStyle: 'none' }}>
             {status.devices.map((d) => (
               <li key={d.id} data-device={d.id} style={{ padding: '6px 0' }}>
                 <div style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
                   <span>
-                    <span className="st-value">{d.name}</span>
-                    <small style={{ display: 'block' }}>
+                    <span>{d.name}</span>
+                    <small className="st-note" style={{ display: 'block', margin: 0 }}>
                       {pairedText(d.pairedAtSecs)} · {lastUsedText(d.lastSeenSecs, now)}
-                      {d.expired ? ' · Needs a new link' : ''}
+                      {d.expired ? ` · ${t('Needs a new link')}` : ''}
                     </small>
                   </span>
                   <span style={{ display: 'flex', gap: 6 }}>
-                    <Btn small title="Use when your address changed. The phone keeps its name and settings." aria-label={`Re-link ${d.name}`} onClick={() => void startPairing({ via: way, relinkDeviceId: d.id })}>
+                    <Btn small title={t('Use when your address changed. The phone keeps its name and settings.')} aria-label={t('Re-link {name}', { name: d.name })} onClick={() => void (async () => { if (await turnOn()) await startPairing({ via: way, relinkDeviceId: d.id }); })()}>
                       Re-link
                     </Btn>
-                    <Btn small aria-label={`Revoke ${d.name}`} onClick={() => askRevoke(d)}>
+                    <Btn small aria-label={t('Revoke {name}', { name: d.name })} onClick={() => askRevoke(d)}>
                       Revoke
                     </Btn>
                   </span>
                 </div>
                 <div data-control-row style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
                   <span>
-                    <span className="st-value">Can control the bot's computer</span>
-                    <small style={{ display: 'block' }}>Lets this phone use the mouse and keyboard on your bots' computer.</small>
+                    <span>{t("Can control the bot's computer")}</span>
+                    <small className="st-note" style={{ display: 'block', margin: 0 }}>{t("Lets this phone use the mouse and keyboard on your bots' computer.")}</small>
                   </span>
-                  <Switch label="Can control the bot's computer" checked={d.controlComputer === true} onChange={(next) => void run(() => api.deviceControlSet(d.id, next))} />
+                  <Switch label={t("Can control the bot's computer")} checked={d.controlComputer === true} onChange={(next) => void run(() => api.deviceControlSet(d.id, next))} />
                 </div>
               </li>
             ))}
           </ul>
         )}
-        {status.devices.length > 0 && <p className="st-note">Re-link: use when your address changed. The phone keeps its name and settings.</p>}
-      </SettingBlock>
-
-      <SettingBlock label="Can't connect?" description="Some Wi-Fi networks (guest, mesh, hotspot) stop phones from reaching your PC. Windows Firewall can block it too.">
-        {status.firewall.state === 'missing' && (
-          <div>
-            <p className="st-note">{status.firewall.message}</p>
-            <p className="st-note">This only opens private networks, and only this port. Windows will ask you to confirm.</p>
-            <Btn onClick={() => void run(() => api.firewallAllow())}>Allow in Windows Firewall</Btn>
+        {status.devices.length > 0 && <p className="st-note">{t('Re-link: use when your address changed. The phone keeps its name and settings.')}</p>}
+        {status.devices.length > 0 && status.signInCode && (
+          <div style={{ marginTop: 8 }}>
+            <FieldLabel>Sign-in code</FieldLabel>
+            <p className="st-value" aria-label={t('Sign-in code')} style={{ textAlign: 'left' }}>{status.signInCode}</p>
+            <p className="st-note">{t('When you type a password for a bot in the Android app, the app may ask you to compare this code once. Continue there only if both are the same.')}</p>
           </div>
         )}
-        <div>
-          <Btn disabled={busy} onClick={() => askTunnel(() => void connectAnywhere())}>
-            {busy ? 'Starting the tunnel…' : "Can't connect? Turn on and show a new QR"}
-          </Btn>
-        </div>
-      </SettingBlock>
-
-      <SettingBlock label="Reach from outside your Wi-Fi" description="Lets a paired phone connect from anywhere.">
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <Switch
-            label="Reach from outside your Wi-Fi"
-            checked={status.tunnel.on}
-            onChange={(next) => {
-              if (next) askTunnel(() => void run(() => api.tunnelSet(true)));
-              else void run(() => api.tunnelSet(false));
-            }}
-          />
-          <span className="st-value">{TUNNEL_PHASE_TEXT[status.tunnel.phase] ?? ''}</span>
-        </div>
-        {status.tunnel.on && status.tunnel.url && <p className="st-value">{status.tunnel.url}</p>}
-        {status.tunnel.phase === 'error' && status.tunnel.error && <Note role="alert">{phoneErrorText(status.tunnel.error, 'The tunnel stopped.')}</Note>}
       </SettingBlock>
 
       <details>
-        <summary>Advanced</summary>
+        <summary>{t('Sign in with Discord instead of scanning (optional)')}</summary>
+        <DiscordLoginCard />
+      </details>
+
+      <details>
+        <summary>{t('Advanced')}</summary>
+        <SettingBlock label="Can't connect?" description="Some Wi-Fi networks (guest, mesh, hotspot) stop phones from reaching your PC. Windows Firewall can block it too.">
+          {addresses.length > 0 ? (
+            <ul aria-label={t('Phone addresses')} style={{ margin: 0, paddingLeft: 16 }}>
+              {addresses.map((a) => (
+                <li key={a} className="st-value">
+                  {a}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="st-note">{t('No phone address yet. Join a Wi-Fi network, or turn on "Use my bot away from home".')}</p>
+          )}
+        </SettingBlock>
         <SettingBlock label="Port" description="Only the phone server restarts; the tunnel follows.">
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <FieldInput aria-label="Port" type="number" min={1024} max={65535} value={portText} onChange={(e) => setPortText(e.target.value)} />
+            <FieldInput aria-label={t('Port')} type="number" min={1024} max={65535} value={portText} onChange={(e) => setPortText(e.target.value)} />
             <Btn
+              disabled={saving !== null}
               onClick={() => {
                 setPortMsg(null);
                 const n = Number(portText);
                 if (!Number.isInteger(n) || n < 1024 || n > 65535) {
-                  setPortMsg('Pick a number from 1024 to 65535.');
+                  setPortMsg(t('Pick a number from 1024 to 65535.'));
                   return;
                 }
-                void run(() => api.setPort(n), setPortMsg);
+                void saveField('port', () => api.setPort(n), setPortMsg);
               }}
             >
-              Save port
+              {saving === 'port' ? t('Saving…') : 'Save port'}
             </Btn>
           </div>
+          {justSaved === 'port' && !portMsg && <Note role="status">Saved</Note>}
           {(portMsg || status.portError) && <Note role="alert">{portMsg ?? status.portError}</Note>}
         </SettingBlock>
         <SettingBlock
           label="My own address"
-          description={`For a reverse proxy or a named Cloudflare tunnel in front of port ${status.port}. Example: https://bot.example.com. It is tried before the tunnel.`}
+          description={t('For a reverse proxy or a named Cloudflare tunnel in front of port {port}. Example: https://bot.example.com. It is tried before the tunnel.', { port: status.port })}
         >
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <FieldInput aria-label="My own address" type="text" placeholder="https://bot.example.com" value={addrText} onChange={(e) => setAddrText(e.target.value)} />
+            <FieldInput aria-label={t('My own address')} type="text" placeholder="https://bot.example.com" value={addrText} onChange={(e) => setAddrText(e.target.value)} />
             <Btn
+              disabled={saving !== null}
               onClick={() => {
                 setAddrMsg(null);
-                void run(() => api.setCustomAddress(addrText.trim() || null), setAddrMsg);
+                void saveField('addr', () => api.setCustomAddress(addrText.trim() || null), setAddrMsg);
               }}
             >
-              Save address
+              {saving === 'addr' ? t('Saving…') : 'Save address'}
             </Btn>
             <Btn
+              disabled={saving !== null}
               onClick={() => {
                 setAddrMsg(null);
                 setAddrText('');
-                void run(() => api.setCustomAddress(null), setAddrMsg);
+                void saveField('addr', () => api.setCustomAddress(null), setAddrMsg);
               }}
             >
               Clear
             </Btn>
           </div>
+          {justSaved === 'addr' && !addrMsg && <Note role="status">Saved</Note>}
           {addrMsg && <Note role="alert">{addrMsg}</Note>}
           {status.customWarning && (
             <Note role="alert">

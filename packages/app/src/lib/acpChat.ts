@@ -60,6 +60,8 @@ export interface AcpChatState {
   interruptedTurn?: boolean;
   /** The agent's own settings (model, mode, effort), as ACP reports them. */
   configOptions?: AcpConfigOption[];
+  /** Plain notices about the starting model (the saved one is gone, the agent refused it). */
+  choiceWarnings?: string[];
   /** The slash commands the agent offers. */
   commands?: AcpCommand[];
 }
@@ -302,6 +304,25 @@ export interface TerminalConversation {
   agent: string;
 }
 
+/** Small, Medium, Large; `other` is a model the size table does not know (listed only under Advanced). */
+export type ModelSize = 'small' | 'medium' | 'large';
+
+/** `acp_models_list` (and the phone's `GET /api/bots/:id/model`): what the model chip shows. */
+export interface ModelChipData {
+  /** `null` on the phone when the PC has read no agent's models yet. */
+  agent: string | null;
+  label?: string;
+  models?: { value: string; name: string; size: ModelSize | 'other' }[];
+  current?: string | null;
+  /** The bot's saved model for this agent. */
+  saved?: string | null;
+  /** The size of the saved (else current) model; `other` or null when it is in no size. */
+  size?: ModelSize | 'other' | null;
+  sizes?: Record<ModelSize, { value: string; name: string } | null>;
+  /** The saved model is not offered any more. */
+  notice?: string | null;
+}
+
 export interface AcpChatApi {
   state: (paneId: string) => Promise<AcpChatState | null>;
   cancel: (paneId: string) => Promise<boolean>;
@@ -325,7 +346,11 @@ export interface AcpChatApi {
   laneGet: () => Promise<AcpLaneView>;
   laneSet: (agentId: string, lane: RunLaneWord) => Promise<AcpLaneView>;
   /** Start a chat session. `explicit`: the person picked Chat for this session, so the saved choice is not needed. */
-  start: (agentId: string, folder: string, explicit?: boolean) => Promise<AcpStarted>;
+  start: (agentId: string, folder: string, explicit?: boolean, botId?: string) => Promise<AcpStarted>;
+  /** The chip's data: models by size and every exact one. Reads the live chat, else the cache, else one short probe. */
+  models?: (agent: string, paneId: string | null, botId: string | null) => Promise<ModelChipData>;
+  /** Save (or with null clear) the model this bot's chat sessions start on. */
+  saveBotModel?: (botId: string, agent: string, model: string | null) => Promise<void>;
   /** Read the agent's help text for how it starts as a chat. Runs nothing but help. */
   overlayDetect?: (agent: string) => Promise<OverlayDetect>;
   /** Every way to give the agent a chat (its own program, the official ACP registry, the built-in bridge), best first. */
@@ -383,7 +408,11 @@ export const tauriAcpChatApi: AcpChatApi = {
   },
   laneGet: async () => normalizeLaneView(await call<AcpLaneView>('agent_lane_get')),
   laneSet: async (agentId, lane) => normalizeLaneView(await call<AcpLaneView>('agent_lane_set', { id: agentId, lane })),
-  start: (agentId, folder, explicit) => call<AcpStarted>('acp_chat_start', { agentId, folder, explicit: explicit ?? false }),
+  start: (agentId, folder, explicit, botId) => call<AcpStarted>('acp_chat_start', { agentId, folder, explicit: explicit ?? false, botId: botId ?? null }),
+  models: (agent, paneId, botId) => call<ModelChipData>('acp_models_list', { agent, paneId, botId }),
+  saveBotModel: async (botId, agent, model) => {
+    await call('potato_bot_acp_model_set', { botId, agent: model ? agent : null, model });
+  },
   overlayDetect: (agent) => call<OverlayDetect>('acp_overlay_detect', { agent }),
   overlayResolve: async (agent) => ({ ok: true, options: normalizeOptions(await call<OverlayResolve>('acp_overlay_resolve', { agent })) }),
   overlayInstall: (agent, option, confirmed) => call<unknown>('acp_overlay_install', { agent, option, confirmed }),

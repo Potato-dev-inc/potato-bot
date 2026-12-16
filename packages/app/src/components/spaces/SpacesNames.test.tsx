@@ -114,7 +114,7 @@ describe('the display name prompt', () => {
     state.invoke.mockImplementation(async (cmd: string, args?: unknown) =>
       cmd === 'spaces_set_display_name' ? { displayName: (args as { name: string }).name, view: view({ displayName: 'Sam' }) } : null);
     await act(async () => root.render(<SpacesPage />));
-    await act(async () => { button('New space')!.click(); });
+    await act(async () => { button('Make your first space')!.click(); });
     expect(host.textContent).toContain('Your name in Spaces');
     expect(host.querySelector('input[placeholder="Book club"]')).toBeNull();
     await act(async () => { typeInto(host.querySelector('input') as HTMLInputElement, ' Sam '); });
@@ -127,7 +127,7 @@ describe('the display name prompt', () => {
   it('asks before the Join sheet too', async () => {
     state.view = view({ displayName: null });
     await act(async () => root.render(<SpacesPage />));
-    await act(async () => { button('Join a space')!.click(); });
+    await act(async () => { button('I have an invite')!.click(); });
     expect(host.textContent).toContain('Your name in Spaces');
     expect(host.textContent).not.toContain('Invite link');
   });
@@ -143,7 +143,7 @@ describe('the display name prompt', () => {
   it('goes straight to New space once a name is set', async () => {
     state.view = view({ displayName: 'Sam' });
     await act(async () => root.render(<SpacesPage />));
-    await act(async () => { button('New space')!.click(); });
+    await act(async () => { button('Make your first space')!.click(); });
     expect(host.textContent).not.toContain('Your name in Spaces');
     expect(host.querySelector('input[placeholder="Book club"]')).not.toBeNull();
   });

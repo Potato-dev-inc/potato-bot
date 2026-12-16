@@ -1,6 +1,7 @@
 // Spaces (Labs `spaces_enabled`): the New space sheet. The name is the only field.
 import { useId, useState } from 'react';
 import { Sheet } from '../cockpit/Sheet';
+import { t } from '../../lib/i18n';
 
 export interface NewSpaceSheetProps {
   /** Returns the new space id, or null when it failed (the page shows `error`). */
@@ -14,16 +15,22 @@ export function NewSpaceSheet({ onCreate, error, onClose }: NewSpaceSheetProps) 
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const ready = !busy && name.trim() !== '';
+  const create = async () => {
+    setBusy(true);
+    const id = await onCreate(name.trim());
+    setBusy(false);
+    if (id) onClose();
+  };
   return (
     <Sheet labelledBy={titleId} role="dialog" onClose={busy ? undefined : onClose} className="ck-spaces-sheet">
       <h2 id={titleId} className="ck-spaces-sheet-title">
-        New space
+        {t('New space')}
       </h2>
       <div className="ck-spaces-sheet-scroll">
         <label className="ck-spaces-field">
-          <span>Name</span>
-          <input value={name} maxLength={40} placeholder="Book club" onChange={(e) => setName(e.target.value)} />
-          <small className="ck-spaces-hint">You can change it later.</small>
+          <span>{t('Name')}</span>
+          <input value={name} maxLength={40} placeholder={t('Book club')} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && ready) void create(); }} />
+          <small className="ck-spaces-hint">{t('You can change it later.')}</small>
         </label>
       </div>
       {error && (
@@ -33,20 +40,15 @@ export function NewSpaceSheet({ onCreate, error, onClose }: NewSpaceSheetProps) 
       )}
       <div className="ck-sheet-actions">
         <button type="button" className="ck-btn ck-btn--secondary" onClick={onClose} disabled={busy}>
-          Cancel
+          {t('Cancel')}
         </button>
         <button
           type="button"
           className="ck-btn ck-btn--primary"
           disabled={!ready}
-          onClick={async () => {
-            setBusy(true);
-            const id = await onCreate(name.trim());
-            setBusy(false);
-            if (id) onClose();
-          }}
+          onClick={() => void create()}
         >
-          Create
+          {t('Create')}
         </button>
       </div>
     </Sheet>

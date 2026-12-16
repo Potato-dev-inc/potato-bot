@@ -97,3 +97,10 @@ test("cooldown never blocks the person's line", () => {
   s.spend(NOW - 5000);
   assert.deepEqual(decide(facts(line(id, "what now?"), me), s), { kind: "speak", why: "question" });
 });
+
+test("an unaddressed line is answered by a bot that got it when the first responder is off", () => {
+  const first = firstResponder("l-awake", roster)!;
+  const awake = [fish, potato, bean].filter((m) => m.id !== first).map((m) => m.id);
+  const speakers = [fish, potato, bean].filter((me) => awake.includes(me.id) && decide({ ...facts(line("l-awake", "hello there"), me), awake }).kind === "speak");
+  assert.equal(speakers.length, 1);
+});

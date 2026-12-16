@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# Puppet Master: the MCP stdio server the bot's agent starts; it forwards tool calls to the host through pm-sbx-acp-tools. Written for this repo.
+"""Newline-delimited JSON-RPC 2.0 on stdin and stdout (MCP over stdio). Environment: PM_TOOLS_SOCK is the bridge's unix socket
+and PM_TOOLS_TOKEN the token it was started with. Each request opens a fresh connection, sends the token, then the request.
+A missing or refused channel is reported as a tool error, never as a crash, and the process keeps running.
+"""
+
+import json
+import os
+import socket
+import sys
+
+PROTOCOL_DEFAULT = "2024-11-05"
+SOCK_TIMEOUT = 310
+MAX_TEXT = 60000
+UNAVAILABLE = "The computer's tool channel is not available."
+
+
+class ChannelError(Exception):
+    """The bridge could not be reached, or it refused the token."""
+
+
+def _encode(obj):
+    return (json.dumps(obj) + "\n").encode("utf-8")
+
+
+def ask(sock_path, token, request):
+    """One request to the bridge on a fresh connection -> the bridge's reply object. ChannelError when there is none."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(SOCK_TIMEOUT)
+            sock.connect(sock_path)
+            sock.sendall(_encode({"token": token}) + _encode(request))
+            with sock.makefile("rb") as reader:
+                line = reader.readline()
+    except (OSError, ValueError, AttributeError):
+        raise ChannelError("no connection")
+    try:
+        reply = json.loads(line)
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict):
+        raise ChannelError("no reply")
+    return reply
+
+
+def _list_tools(ask_fn):
+    try:
+        tools = ask_fn({"op": "list"}).get("tools")
+    except ChannelError:
+        return []
+    if not isinstance(tools, list):
+        return []
+    return [
+        {
+            "name": tool.get("name"),
+            "description": tool.get("description", ""),
+            "inputSchema": tool.get("parameters") or {"type": "object"},
+        }
+        for tool in tools
+        if isinstance(tool, dict)
+    ]
+
+
+def _call_tool(params, ask_fn):
+    request = {"op": "call", "id": "1", "tool": params.get("name"), "args": params.get("arguments") or {}}
+    try:
+        reply = ask_fn(request)
+    except ChannelError:
+        return {"content": [{"type": "text", "text": UNAVAILABLE}], "isError": True}
+    if reply.get("ok") is True:
+        return {"content": [{"type": "text", "text": json.dumps(reply.get("result"))[:MAX_TEXT]}]}
+    error = reply.get("error")
+    if not isinstance(error, dict):
+        error = {}
+    text = "%s: %s" % (error.get("code", "ERROR"), error.get("message", "The tool failed."))
+    return {"content": [{"type": "text", "text": text}], "isError": True}
+
+
+def handle(msg, ask_fn):
+    """One JSON-RPC message -> the reply object, or None for a notification. ask_fn(request) talks to the bridge."""
+    if not isinstance(msg, dict) or "id" not in msg:
+        return None
+    rid, method, params = msg["id"], msg.get("method"), msg.get("params")
+    if not isinstance(params, dict):
+        params = {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": params.get("protocolVersion") or PROTOCOL_DEFAULT,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "pm-bot-tools", "version": "1"},
+        }
+    elif method == "tools/list":
+        result = {"tools": _list_tools(ask_fn)}
+    elif method == "tools/call":
+        result = _call_tool(params, ask_fn)
+    else:
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "method not found"}}
+    return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+
+def run(inp, out, sock_path, token):
+    def ask_fn(request):
+        return ask(sock_path, token, request)
+
+    while True:
+        raw = inp.readline()
+        if not raw:
+            return 0
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        reply = handle(msg, ask_fn)
+        if reply is not None:
+            out.write(_encode(reply))
+            out.flush()
+
+
+def main():
+    sys.exit(run(sys.stdin.buffer, sys.stdout.buffer, os.environ.get("PM_TOOLS_SOCK", ""), os.environ.get("PM_TOOLS_TOKEN", "")))
+
+
+if __name__ == "__main__":
+    main()

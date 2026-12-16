@@ -66,3 +66,28 @@ test("a key the plan refuses is reported as a status, with nothing from the serv
     },
   );
 });
+
+test("the client name is potato-bot/<version> and the session id follows the conversation, not the brain process", async () => {
+  const { base, seen } = await serve(200);
+  useGo(base, "glm-5.3");
+  const ask = (session: string) =>
+    makeProvider().chat({ messages: [{ role: "user", content: "hello" }], maxTokens: 50, meta: { session } });
+  await ask("aaa");
+  await ask("aaa");
+  await ask("bbb");
+  assert.match(String(seen[0]!.headers["user-agent"]), /^potato-bot\/\d+\.\d+\.\d+$/);
+  assert.equal(seen[0]!.headers["x-opencode-session"], "aaa");
+  assert.equal(seen[1]!.headers["x-opencode-session"], "aaa", "same after a new provider object (a restart)");
+  assert.equal(seen[2]!.headers["x-opencode-session"], "bbb");
+});
+
+test("the session id is keyed with the install secret and holds nothing guessable", async () => {
+  const { sessionIdFor } = await import("../src/core/loop.ts");
+  const a = sessionIdFor("secret-one", "app:dm:nimbus");
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.equal(a, sessionIdFor("secret-one", "app:dm:nimbus"), "stable for the same install and conversation");
+  assert.notEqual(a, sessionIdFor("secret-two", "app:dm:nimbus"), "another PC gets another id");
+  assert.notEqual(a, sessionIdFor("secret-one", "app:dm:mochi"));
+  const bare = sessionIdFor(undefined, "app:dm:nimbus");
+  assert.equal(bare, sessionIdFor("", "app:dm:nimbus"), "no secret: one random key for the process");
+});

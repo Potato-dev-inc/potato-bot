@@ -66,25 +66,25 @@ export function MoveBotsSheet({ companions, potato, portable = tauriPortableTran
   const [fileName, setFileName] = useState('');
   const pickFile = () =>
     guard(async () => {
-      const picked = await openDialog({ multiple: false, directory: false, filters: [{ name: 'Potato Bot file', extensions: ['json'] }] });
+      const picked = await openDialog({ multiple: false, directory: false, filters: [{ name: t('Potato Bot file'), extensions: ['json'] }] });
       if (typeof picked !== 'string') return;
       const preview = await portable.fileInspect(picked);
       setFile({ path: picked, preview });
       setFileName(preview.bot.name);
-    }, 'Could not open that file.');
+    }, t('Could not open that file.'));
   const makeFromFile = () =>
     file &&
     guard(async () => {
       const id = await makeBotFromFile(makers, file.path, file.preview, choices, fileName);
       onNotify(PORTABLE_COPY.made(fileName));
       onMade(id);
-    }, 'Could not make the bot.');
+    }, t('Could not make the bot.'));
 
   // ---- ChatGPT or Claude
   const [pasted, setPasted] = useState('');
   const [drafts, setDrafts] = useState<ChatDrafts | null>(null);
   const [keep, setKeep] = useState<boolean[]>([]);
-  const [chatName, setChatName] = useState('From my assistant');
+  const [chatName, setChatName] = useState(t('From my assistant'));
   const readDrafts = (text: string) => {
     const found = parseChatExport(text);
     setDrafts(found);
@@ -92,16 +92,16 @@ export function MoveBotsSheet({ companions, potato, portable = tauriPortableTran
   };
   const pickChatFile = () =>
     guard(async () => {
-      const picked = await openDialog({ multiple: false, directory: false, filters: [{ name: 'Export', extensions: ['json', 'md', 'txt'] }] });
+      const picked = await openDialog({ multiple: false, directory: false, filters: [{ name: t('Export'), extensions: ['json', 'md', 'txt'] }] });
       if (typeof picked !== 'string') return;
       readDrafts(await portable.readText(picked));
-    }, 'Could not read that file.');
+    }, t('Could not read that file.'));
   const copyPrompt = async () => {
     try {
       await navigator.clipboard.writeText(IMPORT_PROMPT);
       setStatus(PORTABLE_COPY.promptCopied);
     } catch {
-      setError('Could not copy. Select the text and copy it by hand.');
+      setError(t('Could not copy. Select the text and copy it by hand.'));
     }
   };
   const makeFromDrafts = () =>
@@ -111,7 +111,7 @@ export function MoveBotsSheet({ companions, potato, portable = tauriPortableTran
       const id = await makeBotFromDrafts(makers, chatName, drafts.instructions, memories);
       onNotify(PORTABLE_COPY.made(chatName));
       onMade(id);
-    }, 'Could not make the bot.');
+    }, t('Could not make the bot.'));
 
   // ---- backups
   const [withChats, setWithChats] = useState(true);
@@ -121,13 +121,13 @@ export function MoveBotsSheet({ companions, potato, portable = tauriPortableTran
       const parent = await openDialog({ multiple: false, directory: true });
       if (typeof parent !== 'string') return;
       setStatus(PORTABLE_COPY.backedUp(await portable.accountExport(parent, withChats)));
-    }, 'Could not make the backup.');
+    }, t('Could not make the backup.'));
   const pickBackup = () =>
     guard(async () => {
       const dir = await openDialog({ multiple: false, directory: true });
       if (typeof dir !== 'string') return;
       setBackup({ dir, preview: await portable.accountInspect(dir) });
-    }, 'Could not open that folder.');
+    }, t('Could not open that folder.'));
   const restore = () =>
     backup &&
     guard(async () => {
@@ -138,7 +138,7 @@ export function MoveBotsSheet({ companions, potato, portable = tauriPortableTran
         onMade(made[0]);
       }
       if (made.length === 0 && failed.length === 0) setStatus(PORTABLE_COPY.needsRoom);
-    }, 'Could not restore.');
+    }, t('Could not restore.'));
 
   const tickRow = (key: keyof PortableChoices, label: string, count: number | null) => (
     <label className="ck-potato-adv-check" key={key}>

@@ -4,6 +4,7 @@ import { MAX_TEXT_CHARS, type SpaceMessage } from '../../lib/spaces';
 import '../../styles/cockpit-chat.css';
 import '../../styles/cockpit-acp.css';
 import '../../styles/cockpit-potato-composer.css';
+import { t } from '../../lib/i18n';
 
 /** The paperclip of the Potato chat composer. */
 function PaperclipIcon() {
@@ -130,7 +131,7 @@ export function Composer({ channelName, replyTo, onCancelReply, onSend, disabled
     try {
       picked = await pickFile({ multiple: false, directory: false });
     } catch {
-      setError("Can't open the file picker.");
+      setError(t("Can't open the file picker."));
       return;
     }
     if (typeof picked !== 'string') return;
@@ -166,12 +167,12 @@ export function Composer({ channelName, replyTo, onCancelReply, onSend, disabled
     <div className="ck-spaces-composer ck-chat-composer">
       {pickOpen && (
         <div className="ck-slash-anchor">
-          <ul className="ck-slash-menu" id="ck-spaces-bot-menu" role="listbox" aria-label="Bots here">
+          <ul className="ck-slash-menu" id="ck-spaces-bot-menu" role="listbox" aria-label={t('Bots here')}>
             {options.map((b, i) => (
               <li key={b.id} id={`ck-spaces-bot-opt-${i}`} role="option" aria-selected={i === pickIx} className="ck-slash-opt"
                 onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setPickAt(i)} onClick={() => pick(b)}>
                 <span className="ck-slash-name">{b.name}</span>
-                <span className="ck-slash-desc">Bot · {b.ownerName}</span>
+                <span className="ck-slash-desc">{t('Bot · {name}', { name: b.ownerName })}</span>
               </li>
             ))}
           </ul>
@@ -179,13 +180,13 @@ export function Composer({ channelName, replyTo, onCancelReply, onSend, disabled
       )}
       {replyTo && (
         <div className="ck-spaces-composer-reply">
-          <span>Replying to {replyTo.authorName}</span>
-          <button type="button" className="ck-spaces-quiet" onClick={onCancelReply}>Cancel reply</button>
+          <span>{t('Replying to {name}', { name: replyTo.authorName })}</span>
+          <button type="button" className="ck-spaces-quiet" onClick={onCancelReply}>{t('Cancel reply')}</button>
         </div>
       )}
       <div className="ck-chat-composer-row">
-        <textarea ref={field} className="ck-chat-composer-field" aria-label={`Message #${channelName}`}
-          placeholder={`Message #${channelName}`} rows={1} value={text} disabled={disabled || !!busy}
+        <textarea ref={field} className="ck-chat-composer-field" aria-label={t('Message #{name}', { name: channelName })}
+          placeholder={t('Message #{name}', { name: channelName })} rows={1} value={text} disabled={disabled || !!busy}
           {...(bots.length > 0 ? {
             role: 'combobox' as const, 'aria-autocomplete': 'list' as const, 'aria-expanded': pickOpen,
             'aria-controls': 'ck-spaces-bot-menu', 'aria-activedescendant': pickOpen ? `ck-spaces-bot-opt-${pickIx}` : undefined,
@@ -195,7 +196,7 @@ export function Composer({ channelName, replyTo, onCancelReply, onSend, disabled
           onKeyDown={onKey} />
         <div className="ck-chat-composer-toolbar">
           {onAttach && (
-            <button type="button" className="ck-potato-round ck-spaces-attach" aria-label="Attach file" title="Attach file"
+            <button type="button" className="ck-potato-round ck-spaces-attach" aria-label={t('Attach file')} title={t('Attach file. Spaces keep files for 90 days.')}
               disabled={disabled || !!busy} onClick={() => void attach()}>
               <PaperclipIcon />
             </button>
@@ -208,19 +209,19 @@ export function Composer({ channelName, replyTo, onCancelReply, onSend, disabled
             <path d="M12 19V5" />
             <path d="m5 12 7-7 7 7" />
           </svg>
-          <span className="ck-chat-send-label">Send</span>
+          <span className="ck-chat-send-label">{t('Send')}</span>
         </button>
       </div>
-      {busy && <p className="ck-spaces-callnote" role="status">{busy === 'file' ? SENDING_FILE_TEXT : SENDING_TEXT}</p>}
+      {busy && <p className="ck-spaces-callnote" role="status">{t(busy === 'file' ? SENDING_FILE_TEXT : SENDING_TEXT)}</p>}
       {hint && <p className="ck-spaces-composer-hint">{hint}</p>}
       {typed && <p className="ck-spaces-callnote" role="status">{typed}</p>}
       {!typed && notes.map((n) => <p key={n} className="ck-spaces-callnote" role="status">{n}</p>)}
       {chars > COUNT_FROM_CHARS && (
         <span className={`ck-spaces-count${tooLong ? ' is-error' : ''}`}>{chars} / {MAX_TEXT_CHARS}</span>
       )}
-      {tooLong && <p className="ck-spaces-hint is-error">This message is too long. The limit is {MAX_TEXT_CHARS} characters.</p>}
+      {tooLong && <p className="ck-spaces-hint is-error">{t('This message is too long. The limit is {n} characters.', { n: MAX_TEXT_CHARS })}</p>}
       {error && <p className="ck-spaces-hint is-error" role="alert">{error}</p>}
-      {error && kept && <p className="ck-spaces-composer-hint">{KEPT_TEXT}</p>}
+      {error && kept && <p className="ck-spaces-composer-hint">{t(KEPT_TEXT)}</p>}
     </div>
   );
 }

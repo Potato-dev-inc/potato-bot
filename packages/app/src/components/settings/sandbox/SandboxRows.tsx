@@ -3,9 +3,11 @@
 // Reset asks first; Remove needs the word "remove" typed; the Windows' Linux feature button opens a confirm dialog and nothing
 // runs until its button is pressed.
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import {
   LOOK_LABEL,
   OS_CHOICES,
+  PANACEA_CHOICE,
   REMOVE_WORD,
   STATE_WORD,
   formatSize,
@@ -24,6 +26,7 @@ import { ConfirmSheet, NumberControl } from '../controls';
 import type { RowDef, SettingsEnv } from '../model';
 import { Btn, Note, SettingBlock, SettingRow } from '../settings-ui';
 import { LabsSwitch } from '../LabsSwitch';
+import { HandoffSection } from '../handoff/HandoffSection';
 import { LimitsRow, MemoryReturnRow } from './LimitsRow';
 import { InstallProgress, SandboxWizard } from './SandboxWizard';
 import { useSandbox } from './useSandbox';
@@ -51,12 +54,12 @@ export function RemoveSheet({ busy, onConfirm, onCancel }: { busy?: boolean; onC
       }}
     >
       <div className="st-sheet" role="dialog" aria-modal="true" aria-labelledby="sbx-remove-title">
-        <h2 id="sbx-remove-title">Remove the sandbox?</h2>
-        <p>Everything in it is deleted: its files, its sign-ins and its reset point. You can set it up again later. To go on, type the word {REMOVE_WORD}.</p>
+        <h2 id="sbx-remove-title">{t('Remove the sandbox?')}</h2>
+        <p>{t('Everything in it is deleted: its files, its sign-ins and its reset point. If you added Panacea, that computer is removed too. You can set it up again later. To go on, type the word {word}.', { word: REMOVE_WORD })}</p>
         <input
           ref={input}
           className="st-field sbx-typed"
-          aria-label={`Type ${REMOVE_WORD} to confirm`}
+          aria-label={t('Type {word} to confirm', { word: REMOVE_WORD })}
           value={typed}
           autoComplete="off"
           spellCheck={false}
@@ -77,9 +80,22 @@ export function RemoveSheet({ busy, onConfirm, onCancel }: { busy?: boolean; onC
 }
 
 /** Pick an OS to add to the sandbox. The ones already installed are left out. */
-export function AddOsSheet({ installed, busy, onAdd, onCancel }: { installed: string[]; busy?: boolean; onAdd: (id: Look) => void; onCancel: () => void }) {
+export function AddOsSheet({
+  installed,
+  busy,
+  panacea,
+  onAdd,
+  onCancel,
+}: {
+  installed: string[];
+  busy?: boolean;
+  /** The Labs switch for Panacea is on: it is offered too. */
+  panacea?: boolean;
+  onAdd: (id: Look) => void;
+  onCancel: () => void;
+}) {
   const taken = new Set(installed.map(osRecipe).filter(Boolean));
-  const choices = OS_CHOICES.filter((o) => !taken.has(o.recipe));
+  const choices = [...OS_CHOICES, ...(panacea ? [PANACEA_CHOICE] : [])].filter((o) => !taken.has(o.recipe));
   const [pick, setPick] = useState<Look | null>(choices[0]?.id ?? null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -96,10 +112,10 @@ export function AddOsSheet({ installed, busy, onAdd, onCancel }: { installed: st
       }}
     >
       <div className="st-sheet" role="dialog" aria-modal="true" aria-labelledby="sbx-add-os-title">
-        <h2 id="sbx-add-os-title">Add another OS</h2>
-        <p>It is added beside the one you have. The sandbox stops while it installs, then comes back in the new OS. You can switch back at any time.</p>
+        <h2 id="sbx-add-os-title">{t('Add another OS')}</h2>
+        <p>{t('It is added beside the one you have. The sandbox stops while it installs, then comes back in the new OS. You can switch back at any time.')}</p>
         {choices.length === 0 ? (
-          <p className="sbx-hint">Every OS this version offers is already installed.</p>
+          <p className="sbx-hint">{t('Every OS this version offers is already installed.')}</p>
         ) : (
           <div className="sbx-choices">
             {choices.map((o) => (
@@ -107,7 +123,7 @@ export function AddOsSheet({ installed, busy, onAdd, onCancel }: { installed: st
                 <input type="radio" name="sbx-add-os" checked={pick === o.id} onChange={() => setPick(o.id)} />
                 <span className="sbx-choice-text">
                   <span className="sbx-choice-title">{LOOK_LABEL[o.id]}</span>
-                  <small>{o.description}</small>
+                  <small>{t(o.description)}</small>
                 </span>
               </label>
             ))}
@@ -116,7 +132,7 @@ export function AddOsSheet({ installed, busy, onAdd, onCancel }: { installed: st
         <div className="st-sheet-actions">
           <Btn onClick={onCancel}>Cancel</Btn>
           <Btn primary disabled={!pick || busy || choices.length === 0} onClick={() => pick && onAdd(pick)}>
-            {busy ? 'Adding…' : 'Add and switch'}
+            {busy ? t('Adding…') : t('Add and switch')}
           </Btn>
         </div>
       </div>
@@ -130,9 +146,9 @@ const osRank = (id: string) => {
 };
 
 function statusLine(view: SandboxView): string {
-  const parts: string[] = [STATE_WORD[view.state]];
-  if (view.reason && view.state !== 'installing' && view.state !== 'incomplete' && !view.restartPending) parts.push(view.reason);
-  return parts.join('. ').replace(/\.\./g, '.');
+  const state = STATE_WORD[view.state];
+  if (!view.reason || view.state === 'installing' || view.state === 'incomplete' || view.restartPending) return state;
+  return t('{state}. {reason}', { state, reason: view.reason }).replace(/\.\./g, '.');
 }
 
 function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: SettingsEnv }) {
@@ -165,7 +181,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
     try {
       setAsk(await transport.linuxAsk());
     } catch (error) {
-      setMessage({ ok: false, text: plainSandboxError(error, "Could not ask Windows about its Linux feature.") });
+      setMessage({ ok: false, text: plainSandboxError(error, 'Could not ask Windows about its Linux feature.') });
     }
   };
 
@@ -178,18 +194,18 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
       async () => {
         const done = await transport.linuxEnable(current.token);
         // A restart is said by the status itself ("Restart your PC to finish, then come back."), never beside "is on".
-        setMessage(done.restartNeeded ? null : { ok: true, text: "Windows' Linux feature is on." });
+        setMessage(done.restartNeeded ? null : { ok: true, text: t("Windows' Linux feature is on.") });
       },
     );
   };
 
   const reset = async () => {
     const yes = await env.confirm({
-      title: 'Reset the sandbox?',
-      body: 'It goes back to how it was at the end of set up. Everything done in it since is lost, including sign-ins.',
-      confirmLabel: 'Reset',
+      title: t('Reset the sandbox?'),
+      body: t('It goes back to how it was at the end of set up. Everything done in it since is lost, including sign-ins.'),
+      confirmLabel: t('Reset'),
     });
-    if (yes) await run('reset', () => transport.reset(), 'The sandbox is back to its reset point.');
+    if (yes) await run('reset', () => transport.reset(), t('The sandbox is back to its reset point.'));
   };
 
   const addOs = async (desktop: Look) => {
@@ -208,7 +224,16 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
 
   const switchOs = async (desktop: string) => {
     if (desktop === view?.activeDesktop) return;
-    await run('switch-os', () => transport.switchOs(desktop as Look), `The sandbox now uses ${osLabel(desktop)}.`);
+    await run('switch-os', () => transport.switchOs(desktop as Look), t('The sandbox now uses {os}.', { os: osLabel(desktop) }));
+  };
+
+  const removePanacea = async () => {
+    const yes = await env.confirm({
+      title: t('Remove Panacea?'),
+      body: t('Only the Panacea computer is deleted, with its files and sign-ins. Your other computer stays as it is. You can add Panacea again from Add OS.'),
+      confirmLabel: t('Remove Panacea'),
+    });
+    if (yes) await run('remove-panacea', () => transport.removeOs('panacea'), t('Panacea was removed.'));
   };
 
   const remove = async () => {
@@ -219,7 +244,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
       await transport.remove(REMOVE_WORD);
       setRemoving(false);
       setStartOver(false);
-      setMessage({ ok: true, text: 'The sandbox was removed.' });
+      setMessage({ ok: true, text: t('The sandbox was removed.') });
       if (again) setWizard(true);
     } catch (error) {
       setMessage({ ok: false, text: plainSandboxError(error, 'Could not remove the sandbox.') });
@@ -232,7 +257,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
   if (!view) {
     return (
       <SettingBlock label="Sandbox" description={SANDBOX_ABOUT}>
-        {failed ? <Note role="alert">{failed}</Note> : <span className="st-value" aria-busy="true">Loading…</span>}
+        {failed ? <Note role="alert">{failed}</Note> : <span className="st-value" aria-busy="true">{t('Loading…')}</span>}
       </SettingBlock>
     );
   }
@@ -247,15 +272,15 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
           <span className="sbx-state" data-state={view.state}>
             {statusLine(view)}
           </span>
-          {installed && view.diskBytes !== null && <small>Uses {formatSize(view.diskBytes)} on this computer</small>}
-          {installed && view.resetPointBytes !== null && <small>Reset point: {formatSize(view.resetPointBytes)}</small>}
+          {installed && view.diskBytes !== null && <small>{t('Uses {size} on this computer', { size: formatSize(view.diskBytes) })}</small>}
+          {installed && view.resetPointBytes !== null && <small>{t('Reset point: {size}', { size: formatSize(view.resetPointBytes) })}</small>}
         </div>
 
         {installed && view.desktops.length > 0 && (
-          <div className="sbx-os" role="group" aria-label="Sandbox OS">
+          <div className="sbx-os" role="group" aria-label={t('Sandbox OS')}>
             <div className="sbx-os-head">
-              <span className="sbx-os-label">OS</span>
-              <small>{view.desktops.length > 1 ? 'Pick the desktop the bot sees. Switching restarts the screen.' : 'Add another OS and switch between them at any time.'}</small>
+              <span className="sbx-os-label">{t('OS')}</span>
+              <small>{view.desktops.length > 1 ? t('Pick the desktop the bot sees. Switching restarts the screen.') : t('Add another OS and switch between them at any time.')}</small>
             </div>
             <div className="sbx-os-chips">
               {[...view.desktops].sort((a, b) => osRank(a) - osRank(b)).map((id) => (
@@ -268,16 +293,21 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
                   onClick={() => void switchOs(id)}
                 >
                   {osLabel(id)}
-                  {id === view.activeDesktop && <small>Active</small>}
+                  {id === view.activeDesktop && <small>{t('Active')}</small>}
                 </button>
               ))}
               <Btn disabled={busy !== null || setting} onClick={() => setAddingOs(true)}>
                 Add OS…
               </Btn>
+              {view.desktops.includes('panacea') && (
+                <Btn disabled={busy !== null || setting} onClick={() => void removePanacea()}>
+                  {t('Remove Panacea…')}
+                </Btn>
+              )}
             </div>
             {busy === 'switch-os' && (
               <small className="sbx-hint" role="status">
-                Switching the OS…
+                {t('Switching the OS…')}
               </small>
             )}
           </div>
@@ -289,7 +319,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
             <div className="sbx-buttons">
               <Btn onClick={() => setWizard(true)}>Show</Btn>
               <Btn disabled={view.install.cancelling} onClick={() => void run('cancel', () => transport.cancelInstall())}>
-                {view.install.cancelling ? 'Stopping…' : 'Stop set up'}
+                {view.install.cancelling ? t('Stopping…') : t('Stop set up')}
               </Btn>
             </div>
           </>
@@ -298,12 +328,14 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
         {view.state === 'incomplete' && (
           <>
             <Note>
-              Set up was cut off before it ended (the app was closed, or the computer slept). {view.canContinue ? 'Continue where it stopped, or start over.' : 'Start over to set it up again.'}
+              {view.canContinue
+                ? t('Set up was cut off before it ended (the app was closed, or the computer slept). Continue where it stopped, or start over.')
+                : t('Set up was cut off before it ended (the app was closed, or the computer slept). Start over to set it up again.')}
             </Note>
             <div className="sbx-buttons">
               {view.canContinue && (
                 <Btn primary disabled={busy !== null} onClick={() => void run('continue', () => transport.continueInstall())}>
-                  {busy === 'continue' ? 'Continuing…' : 'Continue setup'}
+                  {busy === 'continue' ? t('Continuing…') : t('Continue setup')}
                 </Btn>
               )}
               <Btn
@@ -341,15 +373,15 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
           <div className="sbx-buttons">
             {view.state === 'running' ? (
               <Btn disabled={busy !== null} onClick={() => void run('stop', () => transport.stop())}>
-                {busy === 'stop' ? 'Stopping…' : 'Stop'}
+                {busy === 'stop' ? t('Stopping…') : t('Stop')}
               </Btn>
             ) : (
               <Btn primary disabled={busy !== null || view.state === 'starting'} onClick={() => void run('start', () => transport.start())}>
-                {busy === 'start' || view.state === 'starting' ? 'Starting…' : view.state === 'failed' ? 'Start again' : 'Start'}
+                {busy === 'start' || view.state === 'starting' ? t('Starting…') : view.state === 'failed' ? t('Start again') : t('Start')}
               </Btn>
             )}
-            <Btn disabled={busy !== null || !view.hasResetPoint} title={view.hasResetPoint ? undefined : 'No reset point was saved at set up.'} onClick={() => void reset()}>
-              {busy === 'reset' ? 'Resetting…' : 'Reset…'}
+            <Btn disabled={busy !== null || !view.hasResetPoint} title={view.hasResetPoint ? undefined : t('No reset point was saved at set up.')} onClick={() => void reset()}>
+              {busy === 'reset' ? t('Resetting…') : t('Reset…')}
             </Btn>
             <Btn disabled={busy !== null} onClick={() => setRemoving(true)}>
               Remove…
@@ -363,6 +395,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
       {wizard && (
         <SandboxWizard
           transport={transport}
+          panacea={env.settings.potato_panacea_enabled ?? false}
           onClose={() => {
             setWizard(false);
             void refresh();
@@ -382,12 +415,13 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
       {addingOs && (
         <AddOsSheet
           installed={view.desktops}
+          panacea={env.settings.potato_panacea_enabled ?? false}
           busy={busy === 'add-os'}
           onAdd={(id) => void addOs(id)}
           onCancel={() => setAddingOs(false)}
         />
       )}
-      {ask && <ConfirmSheet title={ask.title} body={ask.body} confirmLabel="Turn on" onConfirm={() => void confirmAsk()} onCancel={() => setAsk(null)} />}
+      {ask && <ConfirmSheet title={t(ask.title)} body={t(ask.body)} confirmLabel={t('Turn on')} onConfirm={() => void confirmAsk()} onCancel={() => setAsk(null)} />}
     </SettingBlock>
   );
 }
@@ -399,11 +433,11 @@ function IdleRow({ transport, env }: { transport: SandboxTransport; env: Setting
   return (
     <SettingRow label="Stop when idle" description="The sandbox stops by itself after this many minutes of not being used. It starts again when a bot needs it.">
       <NumberControl
-        aria-label="Stop the sandbox after minutes idle"
+        aria-label={t('Stop the sandbox after minutes idle')}
         value={shown}
         min={MIN_IDLE}
         max={MAX_IDLE}
-        suffix="minutes"
+        suffix={t('minutes')}
         disabled={!view}
         onCommit={async (next) => {
           env.setError(null);
@@ -447,7 +481,7 @@ function VercelRow({ transport, env }: { transport: SandboxTransport; env: Setti
     setBusy(true);
     try {
       setTools(await transport.vercelInstall());
-      setMessage('Installed in the sandbox. The bot can run vercel from its terminal.');
+      setMessage(t('Installed in the sandbox. The bot can run vercel from its terminal.'));
       env.markSaved();
     } catch (error) {
       env.setError(plainSandboxError(error, 'Could not install the Vercel tools.'));
@@ -465,7 +499,7 @@ function VercelRow({ transport, env }: { transport: SandboxTransport; env: Setti
       ) : (
         <>
           <Btn onClick={() => void install()} disabled={busy}>
-            {busy ? 'Installing…' : 'Install in sandbox'}
+            {busy ? t('Installing…') : t('Install in sandbox')}
           </Btn>
           {!running && <Note>Start the sandbox to check whether the tools are already installed.</Note>}
           {message && <Note>{message}</Note>}
@@ -510,6 +544,128 @@ export function makeSandboxRows(transport: SandboxTransport = tauriSandboxTransp
       ),
     },
     {
+      id: 'potato-panacea-labs',
+      label: 'Panacea computer',
+      hint: t('Add a second bot computer, Panacea, to the OS list. The bot and you can both use it.'),
+      keywords: `${KEYWORDS} panacea second computer arch labwc shell labs early`,
+      group: 'Labs',
+      labs: { name: 'Panacea computer', about: t('A second bot computer with a different look. The bot and you can both use it.') },
+      render: (env) => (
+        <LabsSwitch
+          label="Panacea computer"
+          description={t('Adds Panacea to Add OS in the sandbox settings. It is a separate computer that stops the Ubuntu one while it runs. The bot and you can both use it.')}
+          checked={env.settings.potato_panacea_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_panacea_enabled: value })}
+        />
+      ),
+    },
+    // life-base: three Labs rows. Each feature session only changes its own row's text, never the keys.
+    {
+      id: 'potato-life-labs',
+      label: t('Notes'),
+      hint: t('Notebooks for the big parts of your life, like school or work, kept by your bot. Needs Potato Bot on too.'),
+      keywords: `${KEYWORDS} life notebook notebooks school work todo dates people labs early`,
+      group: 'Labs',
+      labs: { name: t('Notes'), about: t('One notebook for each big part of your life. Needs Potato Bot.') },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Notes')}
+          description={t('On: your bot can keep a notebook for school, work and more, and you can read and edit it. Off: nothing of this is shown or runs. Needs Potato Bot on too.')}
+          checked={env.settings.potato_life_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_life_enabled: value })}
+        />
+      ),
+    },
+    {
+      id: 'potato-watch-labs',
+      label: t('Watches'),
+      hint: t('Wake a bot when an app on your phone sends you a notification. Needs Potato Bot on too.'),
+      keywords: `${KEYWORDS} phone wake notification notifications watch android labs early`,
+      group: 'Labs',
+      labs: { name: t('Watches'), about: t('Wake a bot when a phone app notifies you. Needs Potato Bot.') },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Watches')}
+          description={t('On: you can pick phone apps whose notifications wake a bot. Off: no wake-ups, and nothing is read from your phone. Needs Potato Bot on too.')}
+          checked={env.settings.potato_watch_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_watch_enabled: value })}
+        />
+      ),
+    },
+    {
+      id: 'potato-handoff-labs',
+      label: t('Job handoff'),
+      hint: t("Let another company's AI hand a job to your bot. You accept each job first. Needs Potato Bot on too."),
+      keywords: `${KEYWORDS} handoff hand off job jobs mcp other ai labs early`,
+      group: 'Labs',
+      labs: { name: t('Job handoff'), about: t("Another company's AI can hand a job to your bot. Needs Potato Bot.") },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Job handoff')}
+          description={t('On: another AI can offer your bot a job, and nothing starts until you accept it. Off: no connection can be made. Needs Potato Bot on too.')}
+          checked={env.settings.potato_handoff_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_handoff_enabled: value })}
+        />
+      ),
+    },
+    {
+      id: 'potato-workflows-labs',
+      label: t('Workflows'),
+      hint: t('Flowcharts your bot follows, with gates before anything is sent. Needs Potato Bot on too.'),
+      keywords: `${KEYWORDS} workflow workflows flowchart runner steps labs early`,
+      group: 'Labs',
+      labs: { name: t('Workflows'), about: t('Flowcharts your bot follows. Needs Potato Bot.') },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Workflows')}
+          description={t('On: a bot can follow a workflow you switched on, and every send waits for your tap. Off: no workflow runs. Needs Potato Bot on too.')}
+          checked={env.settings.potato_workflows_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_workflows_enabled: value })}
+        />
+      ),
+    },
+    {
+      id: 'potato-templates-labs',
+      label: t('Templates'),
+      hint: t('Share a helper as a file, or open one from someone else after a preview. Needs Workflows on too.'),
+      keywords: `${KEYWORDS} template templates share import export qr link pack labs early`,
+      group: 'Labs',
+      labs: { name: t('Templates'), about: t('Share and import helpers. Needs Workflows.') },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Templates')}
+          description={t('On: you can share a helper as a template file and open templates from others. Nothing from a template runs until you have seen every step and done a practice run. Needs Workflows on too.')}
+          checked={env.settings.potato_templates_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_templates_enabled: value })}
+        />
+      ),
+    },
+    {
+      id: 'potato-template-locks-labs',
+      label: t('Template keys'),
+      hint: t('Lock a template you share, so each key works on one computer and you can turn a key off. Needs Templates on too.'),
+      keywords: `${KEYWORDS} template templates lock locked key keys license seller labs early`,
+      group: 'Labs',
+      labs: { name: t('Template keys'), about: t('Lock templates with keys. Needs Templates.') },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Template keys')}
+          description={t('On: you can lock a template you share, and open locked templates from others with a key. A lock stops casual sharing, it is not copy protection. Needs Templates on too.')}
+          checked={env.settings.potato_template_locks_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_template_locks_enabled: value })}
+        />
+      ),
+    },
+    {
+      id: 'potato-handoff',
+      label: t('Connect another AI'),
+      hint: t('Let an AI app on this computer hand a job to one of your bots. You accept each job first.'),
+      keywords: `${KEYWORDS} handoff hand off job jobs mcp other ai connect connection claude codex`,
+      group: 'Job handoff',
+      labsFlag: 'potato_handoff_enabled',
+      render: () => <HandoffSection />,
+    },
+    {
       id: 'potato-sandbox',
       label: 'Sandbox',
       hint: 'Set up, start, stop, reset or remove the small Linux computer a bot can use.',
@@ -539,7 +695,7 @@ export function makeSandboxRows(transport: SandboxTransport = tauriSandboxTransp
     {
       id: 'potato-sandbox-memory-return',
       label: 'Give unused memory back to Windows',
-      hint: 'Lets WSL hand memory the bot\'s computer no longer needs back to Windows. Needs a WSL restart to take effect.',
+      hint: "Lets WSL hand memory the bot's computer no longer needs back to Windows. Needs a WSL restart to take effect.",
       keywords: `${KEYWORDS} memory ram vmmem vmmemwsl task manager wslconfig reclaim`,
       group: 'Sandbox',
       labsFlag: 'potato_sandbox_enabled',

@@ -62,6 +62,26 @@ const greeting = () => host.querySelector<HTMLElement>('[aria-label^="Start with
 const choice = (label: string) => buttonByText(host, label);
 
 describe('ThreadView first run', () => {
+  it('tells a bot with no key what to do in its message box', async () => {
+    const { props } = setup({}, { ...NEW, brainState: 'needs_key' });
+    await act(async () => root.render(<ThreadView {...props} />));
+    expect(host.querySelector('textarea')?.getAttribute('placeholder')).toBe('Add your AI key first, then say hello to ' + props.bot.name);
+  });
+  it('keeps the choices out while the bot has no key, so a pick does not just wait', async () => {
+    const { props } = setup({}, { ...NEW, brainState: 'needs_key' });
+    await act(async () => root.render(<ThreadView {...props} />));
+    expect(greeting()).not.toBeNull();
+    expect(choice('Just chat')).toBeUndefined();
+  });
+  it('a bot made from a starter says what it does and offers three ideas that fit it', async () => {
+    const { props, transport } = setup();
+    window.localStorage.setItem(`pm.potato.starter.${props.bot.id}`, 'daily-planner');
+    await act(async () => root.render(<ThreadView {...props} />));
+    expect(greeting()!.textContent).toContain('I make a short plan for your day');
+    expect(choice('Just chat')).toBeUndefined();
+    await act(async () => choice('Plan my day.')!.click());
+    expect(transport.calls.find((c) => c.method === 'send')?.args).toEqual(['fish', 'Plan my day.']);
+  });
   it('shows on an empty bot only', async () => {
     const { props } = setup();
     await act(async () => root.render(<ThreadView {...props} />));
@@ -145,7 +165,7 @@ describe('ThreadView first run', () => {
     await act(async () => root.render(<ThreadView {...on.props} />));
     await settle();
     expect(choice('Use the computer')).toBeDefined();
-    expect(greeting()!.textContent).toMatch(/own computer \(a sandbox\)/);
+    expect(greeting()!.textContent).toMatch(/own private computer/);
 
     const none = setup();
     await act(async () => root.render(<ThreadView {...none.props} key="none" />));
@@ -169,6 +189,16 @@ describe('ThreadView first run, one empty-thread message and the composer comman
     await act(async () => root.render(<ThreadView {...props} messages={[you('hi')]} />));
     await act(async () => root.render(<ThreadView {...props} messages={[]} />));
     expect(greeting()).toBeNull();
+    expect(host.textContent).toContain('Say hello to');
+  });
+
+  it('says nothing while the messages are still being read', async () => {
+    window.localStorage.clear();
+    const { props } = setup();
+    await act(async () => root.render(<ThreadView {...props} messages={[you('hi')]} />));
+    await act(async () => root.render(<ThreadView {...props} key="other" messages={[]} loaded={false} />));
+    expect(host.textContent).not.toContain('Say hello to');
+    await act(async () => root.render(<ThreadView {...props} key="other" messages={[]} />));
     expect(host.textContent).toContain('Say hello to');
   });
 

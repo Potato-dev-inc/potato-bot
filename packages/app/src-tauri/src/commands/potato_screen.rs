@@ -23,9 +23,17 @@ pub struct ScreenLinkOut {
     pub expires_ms: i64,
 }
 
+/// The holder's bot name beside its id, so the panel can say who has the computer.
+fn named(mut state: ScreenState) -> ScreenState {
+    if let (Some(id), Some(service)) = (state.bot.clone(), crate::potato::live::service()) {
+        state.bot_name = Some(service.bot_name(&id));
+    }
+    state
+}
+
 #[tauri::command]
 pub fn potato_screen_state() -> ScreenState {
-    screen::hub().state()
+    named(screen::hub().state())
 }
 
 /// The Computer's iframe address for `bot_id`. `mode` is `view` or `control` (control only after `potato_screen_take_over`).
@@ -41,13 +49,13 @@ pub fn potato_screen_link(bot_id: String, mode: String) -> Result<ScreenLinkOut,
 /// "Take over": the person takes the screen.
 #[tauri::command]
 pub fn potato_screen_take_over() -> Result<ScreenState, String> {
-    screen::hub().take_over().map_err(text)
+    screen::hub().take_over().map(named).map_err(text)
 }
 
 /// "Hand back": the person is done and gives the screen back.
 #[tauri::command]
 pub fn potato_screen_hand_back() -> Result<ScreenState, String> {
-    let state = screen::hub().hand_back().map_err(text)?;
+    let state = named(screen::hub().hand_back().map_err(text)?);
     // A sign-in card the person finished by hand on the screen must not keep waiting once they hand it back.
     if let Some(service) = crate::potato::live::service() {
         service.login_cards_after_hand_back(None);
@@ -58,7 +66,7 @@ pub fn potato_screen_hand_back() -> Result<ScreenState, String> {
 /// "Skip" on a "Needs you" card.
 #[tauri::command]
 pub fn potato_screen_skip(card_id: String) -> Result<ScreenState, String> {
-    screen::hub().skip(&card_id).map_err(text)
+    screen::hub().skip(&card_id).map(named).map_err(text)
 }
 
 /// The panel calls this about once a minute while the person is working in the control view: the lease lasts 15 more minutes.

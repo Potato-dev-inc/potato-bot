@@ -51,10 +51,13 @@ fn inputs<'a>(brain: Brain, host: &'a HostEnv, key: Option<&'a str>) -> Inputs<'
         url: "http://127.0.0.1:17999",
         token: TOKEN,
         bot: "nimbus",
+        session_salt: "salt-for-tests",
         deepseek_key: key,
         go_key: None,
         custom_base_url: None,
         custom_key: None,
+        anthropic_key: None,
+        plan_bin: None,
         host,
     }
 }
@@ -63,7 +66,7 @@ fn allowed(name: &str, brain: Brain) -> bool {
     let host = ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP"];
     let own = [
         "FISHD_PROVIDER", "FISHD_MODEL", "FISHD_VAULT", "FISHD_PERSONA_DIR", "FISHD_STATE_DIR", "FISHD_PACK", "FISHD_VOICE", "FISHD_GATE", "FISHD_SHARE_DIR",
-        "PM_POTATO_URL", "PM_POTATO_TOKEN", "PM_POTATO_BOT",
+        "PM_POTATO_URL", "PM_POTATO_TOKEN", "PM_POTATO_BOT", "PM_POTATO_SESSION_SALT",
     ];
     let home = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"];
     host.contains(&name)
@@ -71,7 +74,10 @@ fn allowed(name: &str, brain: Brain) -> bool {
         || (name == "DEEPSEEK_API_KEY" && brain == Brain::DeepSeek)
         || (name == "OPENCODE_API_KEY" && brain == Brain::Go)
         || (name == "POTATO_PROVIDER_API_KEY" && brain == Brain::Custom)
-        || (brain == Brain::Go && home.contains(&name))
+        || (name == "ANTHROPIC_API_KEY" && brain == Brain::Anthropic)
+        || (name == "POTATO_PLAN_BIN" && brain == Brain::AnthropicPlan)
+        || (name == "CLAUDE_CONFIG_DIR" && brain == Brain::AnthropicPlan)
+        || (matches!(brain, Brain::Go | Brain::AnthropicPlan) && home.contains(&name))
 }
 
 #[test]
@@ -244,4 +250,54 @@ fn a_model_override_is_passed_as_fishd_model_only_when_set() {
     assert!(!build(&i).names().contains(&"FISHD_MODEL"));
     i.model = Some("deepseek-flash");
     assert_eq!(build(&i).get("FISHD_MODEL"), Some("deepseek-flash"));
+}
+
+#[test]
+fn the_session_salt_is_made_once_per_install_and_reaches_the_brain() {
+    let dir = std::env::temp_dir().join(format!("pm-salt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let a = super::store::session_salt(&dir);
+    assert!(a.len() >= 32 && a.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+    assert_eq!(a, super::store::session_salt(&dir), "kept for the next run");
+    let other = std::env::temp_dir().join(format!("pm-salt-other-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&other);
+    assert_ne!(a, super::store::session_salt(&other), "another install has another salt");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+    let host = busy_host();
+    let env = build(&inputs(Brain::Go, &host, None));
+    assert!(env.names().contains(&"PM_POTATO_SESSION_SALT"));
+}
+
+#[test]
+fn the_claude_api_brain_gets_its_key_only_and_the_plan_brain_gets_the_program_and_the_home_but_never_a_key() {
+    let host = busy_host();
+    let mut api = inputs(Brain::Anthropic, &host, Some(KEY));
+    api.anthropic_key = Some(" sk-ant-test-0123456789 ");
+    api.plan_bin = Some("C:/bin/claude.exe");
+    let env = build(&api);
+    assert_eq!(env.get("FISHD_PROVIDER"), Some("anthropic"));
+    assert_eq!(env.get("ANTHROPIC_API_KEY"), Some("sk-ant-test-0123456789"));
+    assert!(!env.names().contains(&"POTATO_PLAN_BIN") && !env.names().contains(&"DEEPSEEK_API_KEY"));
+    assert!(!env.names().contains(&"HOME"), "the API brain has no sign-in to find");
+    assert!(env.secrets().contains(&"sk-ant-test-0123456789".to_string()), "the log cleaner knows it");
+    for name in env.names() {
+        assert!(allowed(name, Brain::Anthropic), "{name}");
+    }
+
+    let mut plan = inputs(Brain::AnthropicPlan, &host, Some(KEY));
+    plan.anthropic_key = Some("sk-ant-test-0123456789");
+    plan.plan_bin = Some("C:/bin/claude.exe");
+    let env = build(&plan);
+    assert_eq!(env.get("FISHD_PROVIDER"), Some("anthropic-plan"));
+    assert_eq!(env.get("POTATO_PLAN_BIN"), Some("C:/bin/claude.exe"));
+    assert!(!env.names().contains(&"ANTHROPIC_API_KEY"), "a key would make the program bill the key, not the plan");
+    for name in ["HOME", "USERPROFILE", "APPDATA"] {
+        assert!(env.names().contains(&name), "{name}");
+    }
+    for name in env.names() {
+        assert!(allowed(name, Brain::AnthropicPlan), "{name}");
+    }
+    // no other brain is handed either
+    assert!(!build(&inputs(Brain::DeepSeek, &host, Some(KEY))).names().contains(&"ANTHROPIC_API_KEY"));
 }

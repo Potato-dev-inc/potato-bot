@@ -74,6 +74,9 @@ pub struct ConversationRecord {
     pub terminal_pane: Option<String>,
     #[serde(default)]
     pub notices: Vec<Notice>,
+    /// The Potato Bot this chat belongs to (set when the bot started it): after a restart its saved model is put back.
+    #[serde(default)]
+    pub bot_id: Option<String>,
     pub created_ms: u64,
     pub updated_ms: u64,
 }
@@ -176,6 +179,7 @@ mod tests {
             last_known_state: LastState::Live,
             terminal_pane: None,
             notices: Vec::new(),
+            bot_id: None,
             created_ms: 1,
             updated_ms: 1,
         }
@@ -184,6 +188,17 @@ mod tests {
     fn temp_store() -> (RecordStore, PathBuf) {
         let dir = std::env::temp_dir().join(format!("pm-acp-records-{}", uuid::Uuid::new_v4()));
         (RecordStore::at(dir.join(FILE)), dir)
+    }
+
+    #[test]
+    fn an_old_record_without_a_bot_still_loads_and_a_bot_survives_a_save() {
+        let old = r#"{"id":"a","agent":"x","session_id":null,"cwd":"c","lane":"acp","last_known_state":"live","created_ms":1,"updated_ms":1}"#;
+        let back: ConversationRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(back.bot_id, None);
+        let mut with = record("b");
+        with.bot_id = Some("bot1".into());
+        let text = serde_json::to_string(&with).unwrap();
+        assert_eq!(serde_json::from_str::<ConversationRecord>(&text).unwrap().bot_id.as_deref(), Some("bot1"));
     }
 
     #[test]
@@ -239,7 +254,7 @@ mod journal_sweep_tests {
     fn rec(id: &str, state: LastState) -> ConversationRecord {
         ConversationRecord {
             id: id.into(), agent: "codex".into(), session_id: None, cwd: "D:/w".into(), lane: RunLane::Acp,
-            last_known_state: state, terminal_pane: None, notices: Vec::new(), created_ms: 1, updated_ms: 1,
+            last_known_state: state, terminal_pane: None, notices: Vec::new(), bot_id: None, created_ms: 1, updated_ms: 1,
         }
     }
 

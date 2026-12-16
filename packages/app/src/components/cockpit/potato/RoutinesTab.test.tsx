@@ -3,7 +3,7 @@
 // New routine form (its values become the request), and what a failed call says in one sentence.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeRoutinesTransport, ROUTINE_COPY, type FakeRoutinesTransport, type RoutineRunView, type RoutineView } from '../../../lib/potato-routines';
 import { fakeTrashTransport, type FakeTrashTransport } from '../../../lib/potato-trash';
 import { ROUTINE_DELETED_COPY, RoutinesTab } from './RoutinesTab';
@@ -91,6 +91,22 @@ async function click(el: HTMLElement | undefined) {
 }
 
 describe('Routines tab', () => {
+  it('Edit opens the form with the saved values and saves changes through update', async () => {
+    const transport = fakeRoutinesTransport([weekdays]);
+    await render(transport);
+    await click(button(ROUTINE_COPY.edit));
+    expect(host.querySelector('form')?.getAttribute('aria-label')).toBe(ROUTINE_COPY.editRoutine);
+    expect(field('textarea').value).toBe('Check my inbox.');
+    expect(field('input[type="time"]').value).toBe('06:00');
+    setField(field('textarea'), 'Check my inbox and calendar.');
+    setField(field('input[type="time"]'), '07:30');
+    await click(button(ROUTINE_COPY.save));
+    expect(transport.calls.filter((c) => c.method === 'create')).toHaveLength(0);
+    expect(transport.calls.find((c) => c.method === 'update')?.args).toEqual(['r-1', { title: 'Morning sweep', prompt: 'Check my inbox and calendar.', schedule: { kind: 'weekdays', time: '07:30' } }]);
+    expect(host.querySelector('form')).toBeNull();
+    expect(rows()).toHaveLength(1);
+  });
+
   it('lists this bot routines in plain words, with the next run and a pause switch', async () => {
     const transport = fakeRoutinesTransport([weekdays, hourly, someoneElses]);
     await render(transport);
@@ -104,10 +120,24 @@ describe('Routines tab', () => {
     expect(host.textContent).not.toContain('Not this bot');
   });
 
+  it('the header counts the routines and a paused row is marked for dimming', async () => {
+    await render(fakeRoutinesTransport([weekdays, hourly, someoneElses]));
+    expect(host.querySelector('.ck-potato-routines-count')?.textContent).toContain('2');
+    expect(rows().map((r) => r.getAttribute('data-paused'))).toEqual(['false', 'true']);
+    expect(rows()[0].querySelector('.ck-potato-routine-name')?.getAttribute('title')).toBe('Morning sweep');
+  });
+
   it('says in one line that there are no routines yet', async () => {
     await render(fakeRoutinesTransport([]));
     expect(host.textContent).toContain(ROUTINE_COPY.empty);
     expect(rows()).toHaveLength(0);
+  });
+
+  it('the empty list offers examples that fill the new-routine form', async () => {
+    await render(fakeRoutinesTransport([]));
+    await click(button('Tidy my files'));
+    expect((host.querySelector('input[type="text"], input:not([type])') as HTMLInputElement).value).toBe('Tidy my files');
+    expect(host.textContent).not.toContain(ROUTINE_COPY.examplesTitle);
   });
 
   it('the pause switch pauses and resumes the routine', async () => {
@@ -128,6 +158,24 @@ describe('Routines tab', () => {
     await click(button('Run now'));
     expect(transport.calls.find((c) => c.method === 'runNow')?.args).toEqual(['r-1']);
     expect(host.textContent).toContain('Sent to Nimbus.');
+  });
+
+  it('Run now reads the list again and the "Sent to" note goes away by itself', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const transport = fakeRoutinesTransport([weekdays]);
+      await render(transport);
+      const before = transport.calls.filter((c) => c.method === 'list').length;
+      await click(button('Run now'));
+      expect(transport.calls.filter((c) => c.method === 'list').length).toBe(before + 1);
+      expect(host.textContent).toContain('Sent to Nimbus.');
+      await act(async () => {
+        vi.advanceTimersByTime(5100);
+      });
+      expect(host.textContent).not.toContain('Sent to Nimbus.');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Delete removes the row at once, and Undo brings it back from Recently deleted', async () => {
@@ -346,6 +394,20 @@ describe('Routines tab: run history', () => {
     await click(links[3] ?? undefined);
     await click(links[0] ?? undefined);
     expect(opened).toEqual(['m-reply-1', 'm-reply-2']);
+  });
+
+  it('the row shows the latest result without opening History, and says how to retry a failure', async () => {
+    const opened: string[] = [];
+    const ran = { ...weekdays, lastRunMs: at(7) };
+    await renderWith(fakeRoutinesTransport([ran], undefined, { runs }), (id) => opened.push(id));
+    expect(rows()[0].querySelector('.ck-potato-routine-chip')?.textContent).toBe('OK');
+    expect(rows()[0].querySelector('.ck-potato-routine-failed')).toBeNull();
+    await click(rows()[0].querySelector<HTMLButtonElement>('.ck-potato-routine-line .ck-potato-routine-run-link') ?? undefined);
+    expect(opened).toEqual(['m-reply-2']);
+    const bad = [{ ...runs[1], atMs: at(8) }, ...runs];
+    await renderWith(fakeRoutinesTransport([{ ...ran, lastRunMs: at(8) }], undefined, { runs: bad }));
+    expect(rows()[0].querySelector('.ck-potato-routine-chip')?.textContent).toBe('Failed');
+    expect(rows()[0].querySelector('.ck-potato-routine-failed')?.textContent).toContain('Press Run now to try again.');
   });
 
   it('a routine with no runs yet has no History button, and a history that fails to load does not hide the routines', async () => {

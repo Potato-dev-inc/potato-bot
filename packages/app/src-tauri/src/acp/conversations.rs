@@ -182,6 +182,16 @@ impl Conversations {
     // ---- changing --------------------------------------------------------------------------------------
 
     /// Starts a new chat conversation. Nothing runs yet: the adapter starts with the first prompt.
+    /// Remembers which Potato Bot started this chat.
+    pub fn set_bot(&self, id: &str, bot: &str) {
+        {
+            let mut records = self.0.records.lock();
+            let Some(record) = records.iter_mut().find(|r| r.id == id) else { return };
+            record.bot_id = Some(bot.to_string());
+        }
+        self.save();
+    }
+
     pub fn create(&self, agent: &str, cwd: &Path) -> Result<ConversationView, ConversationError> {
         let cfg = self.config_for(agent)?;
         let id = format!("acp-{}", uuid::Uuid::new_v4().simple());
@@ -195,6 +205,7 @@ impl Conversations {
             last_known_state: LastState::Live,
             terminal_pane: None,
             notices: Vec::new(),
+            bot_id: None,
             created_ms: now,
             updated_ms: now,
         };
@@ -220,6 +231,7 @@ impl Conversations {
             last_known_state: LastState::Live,
             terminal_pane: None,
             notices: Vec::new(),
+            bot_id: None,
             created_ms: now,
             updated_ms: now,
         };

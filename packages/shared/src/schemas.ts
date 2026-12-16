@@ -65,6 +65,9 @@ export const DEFAULT_LLM_MODELS: LlmModel[] = [
   { provider: 'openrouter', model_id: 'meta-llama/llama-3.3-70b-instruct', label: 'Llama 3.3 70B (OR)' },
 ];
 
+/** Themes of the desktop app. `dark` is the default look; pastel to forest are colour palettes on the same black base. */
+export const THEME_IDS = ['dark', 'light', 'pastel', 'ocean', 'neon', 'sunset', 'forest'] as const;
+
 export const SettingsSchema = z.object({
   anthropic_api_key: z.string().optional(),
   openai_api_key: z.string().optional(),
@@ -91,7 +94,7 @@ export const SettingsSchema = z.object({
   /** Orchestrator sidebar width in the workspace (px). */
   sidebar_width: z.number().int().min(300).max(800).default(360),
   /** Desktop UI chrome theme. */
-  theme: z.enum(['dark', 'light']).default('dark'),
+  theme: z.enum(THEME_IDS).default('dark'),
   /** Where panes are shown: one cockpit window (orchestration) or a pop-out per pane (individual). Owned by Rust (set_ui_mode). */
   ui_mode: z.enum(['orchestration', 'individual']).default('orchestration'),
   /** Ask before closing a pane window, a cockpit pane or the app while an agent is working. */
@@ -124,6 +127,19 @@ export const SettingsSchema = z.object({
   potato_sandbox_enabled: z.boolean().optional(),
   /** Lend an App (Settings › General › Labs, needs Potato Bot, Windows only): lend an open Windows app to the bot. Off unless chosen. Rust: potato::live (LEND_LABS_KEY). */
   potato_lend_app_enabled: z.boolean().optional(),
+  potato_panacea_enabled: z.boolean().optional(),
+  /** Life notebooks (Settings › General › Labs, needs Potato Bot): one notebook per big area of your life. Off unless chosen. Rust: potato::life. */
+  potato_life_enabled: z.boolean().optional(),
+  /** Phone wake-ups (Labs, needs Potato Bot): wake a bot when an app on your phone notifies you. Off unless chosen. Rust: potato::watch. */
+  potato_watch_enabled: z.boolean().optional(),
+  /** Job handoff (Labs, needs Potato Bot): another AI may hand a job to your bot; you accept each one. Off unless chosen. Rust: potato::handoff. */
+  potato_handoff_enabled: z.boolean().optional(),
+  /** Live workflows (Labs, needs Potato Bot): flowcharts a bot follows, run by the app. Off unless chosen. Rust: potato::workflow. */
+  potato_workflows_enabled: z.boolean().optional(),
+  /** Helper templates (Labs, needs Workflows): share a helper as a pack file, or import one after a preview. Off unless chosen. Rust: potato::template. */
+  potato_templates_enabled: z.boolean().optional(),
+  potato_template_locks_enabled: z.boolean().optional(),
+  potato_duet_enabled: z.boolean().optional(),
   /** Bot groups (Settings › General › Labs, needs Potato Bot): a group of 2 to 5 bots in one chat. Off unless chosen. Rust: potato::rooms. */
   potato_groups_enabled: z.boolean().optional(),
   /** Chat over the Agent Client Protocol (Settings › General › Labs): agents driven through a protocol instead of their terminal screen. Off unless chosen, and also the kill switch. Rust: acp. */

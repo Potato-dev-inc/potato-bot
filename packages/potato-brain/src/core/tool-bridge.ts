@@ -1,4 +1,5 @@
 import type { ToolSpec } from "../types.ts";
+import { LIFE_TOOL_NAMES } from "./life-tools.ts";
 
 /**
  * Find-tool and use-tool: when a turn would send a long tool list, the model gets the tools it uses all the time plus two
@@ -29,6 +30,7 @@ export const CORE_EXTRA_TOOLS: ReadonlySet<string> = new Set([
   "edit_file",
   "list_files",
   "web_fetch",
+  "web_search",
   "computer_observe",
   "computer_act",
   "browser_navigate",
@@ -49,6 +51,9 @@ export const CORE_EXTRA_TOOLS: ReadonlySet<string> = new Set([
   // finds them through find_tool never learns it was lent an app, and tells the person it has no such tools.
   "app_observe",
   "app_act",
+  // The owner's notebooks and wake-ups, for the same reason: behind find_tool a real model never used them and said "noted" anyway.
+  ...LIFE_TOOL_NAMES,
+  "watch_propose",
 ]);
 
 const FIND_MAX = 6;

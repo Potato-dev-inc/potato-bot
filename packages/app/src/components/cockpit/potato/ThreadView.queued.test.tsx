@@ -96,3 +96,14 @@ describe('ThreadView while the bot works', () => {
     expect(host.querySelector('.ck-potato-queued')).toBeNull();
   });
 });
+
+describe('ThreadView attachments', () => {
+  it('shows a chip with the name and size, not the path or the file text', async () => {
+    const m = { ...you('What does it say?'), attachments: [{ name: 'note.txt', bytes: 47, image: false, file: '1-1-note.txt' }] };
+    await act(async () => root.render(<ThreadView {...props({ messages: [m] })} />));
+    expect(host.textContent).toContain('What does it say?');
+    expect(host.querySelector('.ck-potato-chip-name')?.textContent).toBe('note.txt');
+    expect(host.querySelector('.ck-potato-chip-size')?.textContent).toBe('47 B');
+    expect(host.textContent).not.toContain('/home/pm');
+  });
+});

@@ -34,7 +34,11 @@ fail() {
 # would start it; start it here, once per boot.
 if command -v dbus-daemon >/dev/null 2>&1; then
   mkdir -p /run/dbus 2>/dev/null
-  chown messagebus:messagebus /run/dbus 2>/dev/null
+  # The bus user is messagebus on Debian and Ubuntu, dbus on Arch.
+  bus_user=messagebus
+  id -u dbus >/dev/null 2>&1 && bus_user=dbus
+  chown "$bus_user:$bus_user" /run/dbus 2>/dev/null
+  [ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null
   if [ ! -S /run/dbus/system_bus_socket ]; then
     say "start the D-Bus system bus"
     dbus-daemon --system --fork >>"$LOG" 2>&1 || fail "the D-Bus system bus did not start"

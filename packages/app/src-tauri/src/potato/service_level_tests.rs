@@ -254,8 +254,8 @@ fn the_daily_money_pause_asks_keep_going_or_stop_and_says_when_it_can_go_on() {
     assert_eq!(waiting.status, Status::Waiting, "the job waits for the owner, it is not stopped");
     let card = one_card(&rig);
     assert_eq!(card.keep_going.as_deref(), Some(reason::DAILY_LIMIT));
-    assert_eq!(card.choices, vec!["Keep going".to_string(), "Stop".to_string()]);
-    assert!(card.why.contains("tomorrow") && card.why.contains("Settings"), "{}", card.why);
+    assert_eq!(card.choices, vec!["Raise limit".to_string(), "Stop".to_string()]);
+    assert!(card.why.contains("Raise limit"), "{}", card.why);
     assert!(card.action.contains("today"), "{}", card.action);
     // Stop ends it with the daily reason
     rig.svc.answer_card("nimbus", &card.id, "1").unwrap();
@@ -264,21 +264,31 @@ fn the_daily_money_pause_asks_keep_going_or_stop_and_says_when_it_can_go_on() {
 }
 
 #[test]
-fn keep_going_on_a_used_up_day_asks_again_and_goes_on_once_the_limit_is_raised() {
+fn raise_for_today_on_a_used_up_day_lifts_the_limit_and_goes_on() {
     let (rig, _) = daily_pause("daily-keep");
     let card = one_card(&rig);
-    // still over today's limit: the answer is kept, the job cannot start, and it asks again instead of looping
+    // Raise limit lifts the limit above what is used, so the job goes on at once
     rig.svc.answer_card("nimbus", &card.id, "0").unwrap();
-    assert_eq!(job(&rig).status, Status::Waiting);
-    let again = one_card(&rig);
-    assert_ne!(again.id, card.id);
-    assert_eq!(again.keep_going.as_deref(), Some(reason::DAILY_LIMIT));
-    assert!(continuations(&rig).is_empty());
-    // the owner raises the limit and presses Keep going: the job goes on
-    rig.svc.set_settings(store::Settings { brain: store::BrainKind::Deepseek, daily_limit_cents: 5_000, ..store::Settings::default() }).unwrap();
-    rig.svc.answer_card("nimbus", &again.id, "0").unwrap();
+    assert!(store::load_settings(&rig.root).unwrap().daily_limit_cents > 50);
     assert_eq!(job(&rig).status, Status::Running);
     assert_eq!(continuations(&rig).len(), 1);
+}
+
+#[test]
+fn raise_limit_at_the_highest_limit_says_so_and_leaves_the_card_open() {
+    let (rig, _) = rig("daily-max");
+    rig.svc.set_settings(store::Settings { brain: store::BrainKind::Deepseek, daily_limit_cents: 2_000, ..store::Settings::default() }).unwrap();
+    let first = running(&rig);
+    // the job's own money cap was raised before, so the day's limit is what stops it
+    let mut j = job(&rig);
+    j.extra_nano = 50_000_000_000;
+    jobs::save(&rig.root, "nimbus", &j).unwrap();
+    rig.post(vec![reply_to(&first), usage(10_000_000), usage(10_000_000)]);
+    let card = one_card(&rig);
+    let err = rig.svc.answer_card("nimbus", &card.id, "0").unwrap_err();
+    assert!(err.message.contains("highest limit"), "{}", err.message);
+    assert_eq!(one_card(&rig).id, card.id, "the card stays open");
+    assert_eq!(job(&rig).status, Status::Waiting);
 }
 
 // ---- the crash gap -----------------------------------------------------------------------------------------------

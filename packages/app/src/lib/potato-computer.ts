@@ -1,8 +1,9 @@
 // The words of the Computer tab and the full-window computer (P3). Plain English, short sentences.
+import { localized, t } from './i18n';
 import { STATE_WORD, formatSize, osLabel, type SandboxState, type SandboxView } from './potato-sandbox';
 
-export const COMPUTER_COPY = {
-  screenOf: (name: string) => `${name}’s screen`,
+export const COMPUTER_COPY = localized({
+  screenOf: (name: string) => t('{name}’s screen', { name }),
   takeControl: 'Take control',
   /** The person hands the computer back. */
   imDone: "I'm done",
@@ -10,7 +11,6 @@ export const COMPUTER_COPY = {
   /** The hover pill on the preview, and its label. */
   open: 'Open',
   openLabel: 'Open in full window',
-  inFullWindow: 'Open in full window',
   retry: 'Retry',
   asleep: 'Asleep',
   wake: 'Wake',
@@ -18,10 +18,11 @@ export const COMPUTER_COPY = {
   couldNotWake: 'Could not start',
   wakeFirst: 'Wake the computer first.',
   // the full window
-  overlayTitle: (name: string) => `${name}’s computer`,
+  overlayTitle: (name: string) => t('{name}’s computer', { name }),
   close: 'Close',
-  confirmTitle: (name: string) => `Hand the computer back to ${name}?`,
-  confirmBody: (name: string) => `${name} goes on from where you stopped.`,
+  closeHint: 'Close (Esc)',
+  confirmTitle: (name: string) => t('Hand the computer back to {name}?', { name }),
+  confirmBody: (name: string) => t('{name} goes on from where you stopped.', { name }),
   keepControl: 'Keep control',
   // the clipboard buttons (control view only)
   paste: 'Paste',
@@ -41,9 +42,9 @@ export const COMPUTER_COPY = {
   restart: 'Restart',
   settings: 'Open sandbox settings',
   setUpTitle: 'Set up the computer',
-  setUpBody: (name: string) => `${name} can use a small private computer, with its own browser and files. It cannot see your files or accounts.`,
+  setUpBody: (name: string) => t('{name} can use a small private computer, with its own browser and files. It cannot see your files or accounts.', { name }),
   setUpButton: 'Set up the computer',
-  settingUp: (percent: number) => `Setting up the computer… ${Math.round(percent)}%`,
+  settingUp: (percent: number) => t('Setting up the computer… {percent}%', { percent: Math.round(percent) }),
   showSetUp: 'Show',
   unfinishedTitle: "Setup didn't finish",
   unfinishedBody: 'Setting up the computer was cut off, for example because the app was closed. You can pick it up where it stopped, or start over.',
@@ -53,15 +54,18 @@ export const COMPUTER_COPY = {
   startOver: 'Start over',
   startOverTitle: 'Start over?',
   startOverBody: 'The unfinished computer is deleted and set up begins again from the start.',
-  labsOff: (name: string) => `${name} has no computer here. Turn on Sandbox in Settings > General > Labs.`,
-};
+  labsOff: (name: string) => t('{name} has no computer here. Turn on Sandbox in Settings > Potato Bot > Labs.', { name }),
+});
 
-/** `Running`, `Running. Uses 3.7 GB`. */
+/** `Running`, `Running. Uses 3.7 GB`. Each combination is one sentence key, so the join is the translator's. */
 export function sandboxLine(view: SandboxView): string {
-  const parts = [STATE_WORD[view.state]];
-  if (view.activeDesktop && view.desktops.length > 0) parts.push(osLabel(view.activeDesktop));
-  if (view.diskBytes !== null && (view.state === 'running' || view.state === 'stopped')) parts.push(`Uses ${formatSize(view.diskBytes)}`);
-  return parts.join('. ');
+  const state = STATE_WORD[view.state];
+  const os = view.activeDesktop && view.desktops.length > 0 ? osLabel(view.activeDesktop) : null;
+  const size = view.diskBytes !== null && (view.state === 'running' || view.state === 'stopped') ? formatSize(view.diskBytes) : null;
+  if (os && size) return t('{state}. {os}. Uses {size}', { state, os, size });
+  if (os) return t('{state}. {os}', { state, os });
+  if (size) return t('{state}. Uses {size}', { state, size });
+  return state;
 }
 
 /** Whether the screen can be looked at: the sandbox runs, or nobody can say (no sandbox reading). */
@@ -70,21 +74,21 @@ export function screenReady(state: SandboxState | null): boolean {
 }
 
 /** The "Apps from your PC" card and its picker (Labs `potato_lend_app_enabled`, Windows only). */
-export const LEND_COPY = {
+export const LEND_COPY = localized({
   title: 'Apps from your PC',
-  empty: (name: string) => `${name} can use Windows apps you already have open, like LINE.`,
+  empty: (name: string) => t('{name} can use Windows apps you already have open, like LINE.', { name }),
   emptyHint: 'You can take it back at any time. It never moves your mouse.',
   lendButton: 'Lend an open app',
-  stateFree: (name: string) => `Ready. ${name} can use it now.`,
+  stateFree: (name: string) => t('Ready. {name} can use it now.', { name }),
   picturePaused: 'Picture paused',
-  stateBot: (name: string) => `${name} is using it`,
-  stateYou: (name: string) => `You have control. ${name} is waiting for you.`,
-  stateNeedsYou: (name: string, reason: string | null) => (reason ? `${name} needs you: ${reason}` : `${name} needs you`),
+  stateBot: (name: string) => t('{name} is using it', { name }),
+  stateYou: (name: string) => t('You have control. {name} is waiting for you.', { name }),
+  stateNeedsYou: (name: string, reason: string | null) => (reason ? t('{name} needs you: {reason}', { name, reason }) : t('{name} needs you', { name })),
   takeControl: 'Take control',
   handBack: 'Hand back',
   bringBack: 'Bring back',
   /** Shown in place of the row for a few seconds after Bring back. */
-  returned: (app: string) => `${app} is yours again.`,
+  returned: (app: string) => t('{app} is yours again.', { app }),
   modeLabel: 'Show the app',
   visible: 'Show it',
   visibleHint: 'Stays where it is, with a border',
@@ -94,13 +98,13 @@ export const LEND_COPY = {
   pickerIntro: 'Pick an app you have open on this PC.',
   /** `app` is the picked app's name, or null before a pick. */
   willUse: (name: string, app: string | null) =>
-    `${name} will read and type in ${app ?? 'this app'} as you. It won't type passwords. Take control any time.`,
+    app ? t("{name} will read and type in {app} as you. It won't type passwords. Take control any time.", { name, app }) : t("{name} will read and type in this app as you. It won't type passwords. Take control any time.", { name }),
   elevated: 'Opened as administrator. Close it and open it normally to lend it.',
-  showElevated: (count: number) => `Show ${count} more that can't be lent`,
+  showElevated: (count: number) => t("Show {count} more that can't be lent", { count }),
   otherApps: 'Other apps',
   noWindows: 'No open apps yet. Open the app now and it will show up here.',
   /** `app` is the picked app's name, or null before a pick. */
-  lend: (app: string | null) => (app ? `Lend ${app}` : 'Lend this app'),
+  lend: (app: string | null) => (app ? t('Lend {app}', { app }) : t('Lend this app')),
   cancel: 'Cancel',
   loading: 'Looking for open apps…',
-};
+});

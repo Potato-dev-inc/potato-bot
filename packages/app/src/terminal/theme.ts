@@ -7,7 +7,7 @@ function cssRgb(name: string, fallback: string): string {
 
 /** Monochrome ANSI palette aligned with Puppet Master CSS tokens. */
 export function terminalThemeFromCss(): TerminalTheme {
-  const background = cssRgb('--pm-bg', '#1b1a19');
+  const background = cssRgb('--pm-bg', '#141414');
   const foreground = cssRgb('--pm-text', '#f4f2ef');
   const cursor = cssRgb('--pm-accent', '#f29a3c');
   const muted = cssRgb('--pm-muted', '#969696');

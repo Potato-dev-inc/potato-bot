@@ -1,6 +1,7 @@
 // The saved versions of a bot's instructions, newest first. The top one is the text in use; the others have Restore
 // (which saves the old text again as the newest version). A row expands to show the whole text.
 import { useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { ADVANCED_COPY, versionPreview, versionWhen, type InstructionVersion } from '../../../lib/potato-botsettings';
 
 export interface InstructionHistoryProps {
@@ -29,12 +30,12 @@ export function InstructionHistory({ versions, onRestore }: InstructionHistoryPr
               )}
             </div>
             <div className="ck-potato-adv-row">
-              <span className="ck-potato-adv-version-text">{versionPreview(version.text) || '(empty)'}</span>
+              <span className="ck-potato-adv-version-text">{versionPreview(version.text) || t('(empty)')}</span>
               <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : version.at)}>
                 {expanded ? ADVANCED_COPY.hide : ADVANCED_COPY.show}
               </button>
             </div>
-            {expanded && <pre className="ck-potato-adv-full">{version.text || '(empty)'}</pre>}
+            {expanded && <pre className="ck-potato-adv-full">{version.text || t('(empty)')}</pre>}
           </li>
         );
       })}

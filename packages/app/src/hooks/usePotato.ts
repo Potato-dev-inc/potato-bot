@@ -6,6 +6,22 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isTauri } from '../lib/cockpit-api';
 import { tauriPotatoTransport, type PotatoMessage, type PotatoState, type PotatoTransport } from '../lib/potato';
 
+/** The state with each bot's streaming text taken out: two reads with the same signature differ only in what is streaming. */
+const calmSignature = (state: PotatoState) => JSON.stringify({ ...state, bots: state.bots.map((b) => ({ ...b, partial: undefined })) });
+const streamSignature = (state: PotatoState) => JSON.stringify(state.bots.map((b) => b.partial ?? ''));
+
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/** Keeps the old object of every part of the state that did not change (a bot, the settings, ...), so a row, or a screen
+ *  that is given the settings, only draws again when its own part moved. A read from the app is all new objects. */
+function shareState(was: PotatoState | null, next: PotatoState): PotatoState {
+  if (!was) return next;
+  const old = new Map(was.bots.map((b) => [b.id, b]));
+  const out: Record<string, unknown> = { ...next, bots: next.bots.map((b) => { const o = old.get(b.id); return o && same(o, b) ? o : b; }) };
+  for (const key of Object.keys(next) as (keyof PotatoState)[]) if (key !== 'bots' && same(was[key], next[key])) out[key] = was[key];
+  return out as unknown as PotatoState;
+}
+
 export interface PotatoStateHook {
   state: PotatoState | null;
   /** Goes up on every change: a thread reads again when it moves. */
@@ -20,20 +36,27 @@ export function usePotatoState(transport: PotatoTransport = tauriPotatoTransport
   const [tick, setTick] = useState(0);
   // An answer that arrives after a newer one was asked for is dropped.
   const asked = useRef(0);
+  const last = useRef<{ state: PotatoState; calm: string; stream: string } | null>(null);
 
   useEffect(() => {
     // No desktop shell: there is nothing to ask.
     if (transport === tauriPotatoTransport && !isTauri()) return;
     let live = true;
     const unlisteners: UnlistenFn[] = [];
-    const read = () => {
+    // `quiet`: a read the app's event asked for. When only the streaming text moved, the thread has nothing new to read.
+    const read = (quiet = false) => {
       const mine = ++asked.current;
       transport
         .state()
-        .then((next) => {
+        .then((raw) => {
           if (!live || mine !== asked.current) return;
+          const next = shareState(last.current?.state ?? null, raw);
+          const calm = calmSignature(next);
+          const stream = streamSignature(next);
+          const onlyStreaming = quiet && last.current?.calm === calm && last.current.stream !== stream;
+          last.current = { state: next, calm, stream };
           setState(next);
-          setVersion((n) => n + 1);
+          if (!onlyStreaming) setVersion((n) => n + 1);
         })
         .catch(() => {
           if (live && mine === asked.current) setState(null);
@@ -42,7 +65,7 @@ export function usePotatoState(transport: PotatoTransport = tauriPotatoTransport
     const keep = (p: Promise<UnlistenFn> | undefined) =>
       p?.then((fn) => (live ? unlisteners.push(fn) : fn())).catch(() => {});
     read();
-    keep(transport.onChanged?.(() => read()));
+    keep(transport.onChanged?.(() => read(true)));
     if (transport === tauriPotatoTransport) keep(listen('settings://changed', () => read()));
     return () => {
       live = false;
@@ -60,6 +83,14 @@ export interface PotatoThread {
   loaded: boolean;
 }
 
+/** The new read, with the old object of every message that did not change (and the old list when nothing did). */
+function shareMessages(was: PotatoMessage[], next: PotatoMessage[]): PotatoMessage[] {
+  if (was.length === 0) return next;
+  const old = new Map(was.map((m) => [m.id, m]));
+  const shared = next.map((m) => { const o = old.get(m.id); return o && JSON.stringify(o) === JSON.stringify(m) ? o : m; });
+  return shared.length === was.length && shared.every((m, i) => m === was[i]) ? was : shared;
+}
+
 /** One bot's app thread. Read again whenever `version` moves, and marked read while it is open. */
 export function usePotatoThread(transport: PotatoTransport, botId: string | null, version: number, unread: number, limit = 200): PotatoThread {
   const [thread, setThread] = useState<{ botId: string | null; messages: PotatoMessage[] }>({ botId: null, messages: [] });
@@ -72,10 +103,11 @@ export function usePotatoThread(transport: PotatoTransport, botId: string | null
     transport
       .messages(botId, limit)
       .then((messages) => {
-        if (live && mine === asked.current) setThread({ botId, messages });
+        if (live && mine === asked.current) setThread((was) => ({ botId, messages: shareMessages(was.botId === botId ? was.messages : [], messages) }));
       })
       .catch(() => {
-        if (live && mine === asked.current) setThread({ botId, messages: [] });
+        // A failed re-read keeps what is on screen; only a thread never read shows empty.
+        if (live && mine === asked.current) setThread((was) => (was.botId === botId ? was : { botId, messages: [] }));
       });
     return () => {
       live = false;

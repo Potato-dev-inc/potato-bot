@@ -14,6 +14,7 @@
 
 use super::*;
 use crate::potato::custom_agents::{self as agents, CustomAgent};
+use crate::potato::{key_relay, providers};
 
 /// What the Advanced tab shows of a bot's agents.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct AgentView {
     pub command: String,
     pub fingerprint: String,
     pub approved_at: i64,
+    /// The provider (Settings > Models) this agent calls its model through, if one is picked. Its key stays on this PC.
+    pub provider: Option<String>,
     /// The values this agent asks the owner for. The value itself never leaves the credential store; the page sets one under `key`.
     pub secrets: Vec<AgentSecretView>,
 }
@@ -58,7 +61,7 @@ fn view_of(bot: &str, agent: &CustomAgent) -> AgentView {
         ),
         Err(_) => (String::new(), String::new(), Vec::new()),
     };
-    AgentView { id: agent.id.clone(), label: agent.label.clone(), description, command, fingerprint: agent.fingerprint.clone(), approved_at: agent.approved_at, secrets }
+    AgentView { id: agent.id.clone(), label: agent.label.clone(), description, command, fingerprint: agent.fingerprint.clone(), approved_at: agent.approved_at, provider: agent.provider.clone(), secrets }
 }
 
 /// The wording of a refusal that is the owner's to read.
@@ -172,6 +175,23 @@ impl Service {
         self.agents_view(bot)
     }
 
+    /// Picks the provider an approved agent calls its model through (`None`: none). Its own command: the definition and its fingerprint do not change.
+    pub fn agent_provider_set(&self, bot: &str, id: &str, provider: Option<&str>) -> Result<AgentsView> {
+        self.require_bot(bot)?;
+        if let Some(provider) = provider {
+            if !providers::is_id(provider) || providers::get(&self.root, provider).is_none() {
+                return Err(err("POTATO_AGENT_PROVIDER", "That provider is not in the list."));
+            }
+        }
+        bot_settings::update(&self.root, bot, |s| {
+            let agent = s.custom_agents.iter_mut().find(|a| a.id == id).ok_or_else(|| err("POTATO_AGENT_INVALID", "This agent is not approved. Add it in Settings first."))?;
+            agent.provider = provider.map(str::to_string);
+            Ok(())
+        })?;
+        self.host.changed(bot);
+        self.agents_view(bot)
+    }
+
     // ---- a turn ------------------------------------------------------------------------------------------------
 
     fn agent_refuse(&self, bot: &str, saved_id: &str, line: &str) -> Result<SendOutcome> {
@@ -185,7 +205,7 @@ impl Service {
     pub(super) fn agent_turn(&self, bot: &str, saved_id: &str, conversation: &str, origin: Origin<'_>, text: &str) -> Result<SendOutcome> {
         let name = self.name_of(bot);
         // 1. Only the owner's own words. The agent runs its own tools, which the host cannot limit.
-        if matches!(origin, Origin::Peer { .. } | Origin::Answer) || conversation != store::app_conversation(bot) {
+        if matches!(origin, Origin::Peer { .. } | Origin::Answer | Origin::WakeAnswer { .. }) /* wake-core: WakeAnswer */ || conversation != store::app_conversation(bot) {
             return self.agent_refuse(
                 bot,
                 saved_id,
@@ -209,6 +229,21 @@ impl Service {
             Some(Ok(spec)) => spec,
             Some(Err(e)) => return self.agent_refuse(bot, saved_id, &format!("{name}'s agent cannot run: {e}")),
             None => return self.agent_refuse(bot, saved_id, &format!("{name} has no agent picked. Pick one on the Advanced tab.")),
+        };
+        // The provider this agent calls its model through: it must still exist, and this build must be able to relay for it.
+        let provider = match own.custom_agents.iter().find(|a| a.id == spec.id).and_then(|a| a.provider.clone()) {
+            Some(id) => match providers::get(&self.root, &id) {
+                Some(found) => Some(found),
+                None => return self.agent_refuse(bot, saved_id, &format!("{}'s provider was removed. Pick another on the Advanced tab, then send again.", spec.label)),
+            },
+            None => None,
+        };
+        let forward = match &provider {
+            Some(_) => match self.host.relay_forward() {
+                Some(forward) => Some(forward),
+                None => return self.agent_refuse(bot, saved_id, &format!("{}'s provider cannot be used in this version.", spec.label)),
+            },
+            None => None,
         };
         if matches!(origin, Origin::Routine { .. }) {
             let day = self.host.local_day(self.host.now_ms());
@@ -237,21 +272,44 @@ impl Service {
         };
         let bot_id = bot.to_string();
         let sandbox = port.sandbox.clone();
+        // shortcut: non-provider secrets still enter the VM, move them behind the relay later
         // The agent's own secrets, as the owner typed them in Settings. They go to its process through the script's input and nowhere else.
         let secrets: Vec<(String, String)> = spec
             .secret_names
             .iter()
+            .filter(|env| !key_relay::is_relay_env_name(env))
             .filter_map(|env| self.host.secret(&agents::agent_secret_name(bot, &spec.id, env)).map(|v| v.trim().to_string()).filter(|v| agents::secret_value_ok(v)).map(|v| (env.clone(), v)))
             .collect();
-        let script = agents::launch_script(&spec, &prompt, self.agent_seconds(), bot, &secrets);
+        let seconds = self.agent_seconds();
         let timeout = Duration::from_secs(self.agent_seconds()) + Duration::from_millis(self.agent_grace_ms.load(Ordering::SeqCst));
         let label = spec.label.clone();
         let spawn = self.spawner.lock().clone();
         spawn(Box::new(move || {
-            let result = sandbox.agent_run(&script, timeout, &cancel).map(|mut out| {
+            // A provider's key never enters the sandbox: the agent gets a code for this turn only, and the key is added on the PC.
+            // The code is made after the relay is up (a cold start or a restarted relay would otherwise cost it), and dies below.
+            let mut token_guard = None;
+            // What the agent prints is shown, so a secret and the token are taken out of it (the key is not there to take out).
+            let mut scrub = secrets.clone();
+            let ran = (|| {
+                if let Some(forward) = forward {
+                    sandbox.relay_ensure(forward)?;
+                }
+                let mut relay_env = Vec::new();
+                if let Some(found) = &provider {
+                    let token = me.host.relay_token_mint(&bot_id, &spec.id, &found.id).ok_or_else(|| super::super::sandbox::SandboxError::new("RELAY_TOKEN", "its provider could not be started. Try again."))?;
+                    relay_env = key_relay::agent_env(found, &token);
+                    scrub.extend(relay_env.iter().filter(|(name, _)| name.ends_with("_API_KEY")).cloned());
+                    token_guard = Some(TokenGuard { svc: me.clone(), token });
+                }
+                let script = agents::launch_script(&spec, &prompt, seconds, &bot_id, &secrets, &relay_env);
+                sandbox.agent_run(&script, timeout, &cancel)
+            })();
+            // The turn is over however it ended: the token dies here.
+            drop(token_guard);
+            let result = ran.map(|mut out| {
                 // What the agent printed is shown, so a secret it printed is taken out first.
-                out.stdout = agents::hide_secrets(&out.stdout, &secrets);
-                out.stderr = agents::hide_secrets(&out.stderr, &secrets);
+                out.stdout = agents::hide_secrets(&out.stdout, &scrub);
+                out.stderr = agents::hide_secrets(&out.stderr, &scrub);
                 out
             });
             me.agent_finished(&bot_id, &label, result);
@@ -274,7 +332,7 @@ impl Service {
 
     /// The prompt: the bot's instructions, a short excerpt of its notes, the recent chat, the new message. Every part has its
     /// keys taken out (`redact`). Nothing from connectors, settings or the credential store goes in.
-    fn agent_prompt(&self, bot: &str, name: &str, own: &BotSettings, newest_id: &str, text: &str) -> String {
+    pub(super) fn agent_prompt(&self, bot: &str, name: &str, own: &BotSettings, newest_id: &str, text: &str) -> String {
         let clean = |s: &str| crate::redact::text(s).into_inner();
         let persona = clean(bot_settings::current_instructions(own));
         let mut memory = String::new();
@@ -326,5 +384,17 @@ impl Service {
             Err(why) => self.note(bot, &why),
         }
         self.host.changed(bot);
+    }
+}
+
+/// Takes a turn's relay token back when it is dropped: after the turn, or when the turn never starts.
+struct TokenGuard {
+    svc: Arc<Service>,
+    token: String,
+}
+
+impl Drop for TokenGuard {
+    fn drop(&mut self) {
+        self.svc.host.relay_token_revoke(&self.token);
     }
 }

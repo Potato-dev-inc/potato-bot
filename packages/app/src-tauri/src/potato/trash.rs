@@ -1,4 +1,4 @@
-//! Recently deleted (UX-2): a deleted memory note, routine or whole bot moves aside into `potato/trash/<id>/` and is
+//! Recently deleted (UX-2): a deleted memory note, routine, group chat or whole bot moves aside into `potato/trash/<id>/` and is
 //! kept for 7 days, then purged. Each item has an `item.json` record (what it was, when it was deleted, where its
 //! files were) and a `files/` folder with the moved files. Nothing secret is kept here: bot keys live in the OS
 //! credential store only.
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::bot_settings;
 use super::memory_notes;
+use super::rooms::store::{self as rstore, Room, RoomError};
 use super::routines::{self, Routine, RoutinesFile};
 use super::store::{self, Bot, StoreError, StoreResult};
 use crate::secure_file;
@@ -38,7 +39,7 @@ static LAST_PURGE_MS: AtomicI64 = AtomicI64::new(i64::MIN);
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub id: String,
-    /// `note`, `routine` or `bot`.
+    /// `note`, `routine`, `bot`, `room` (a group chat) or `workflow`.
     pub kind: String,
     pub bot: String,
     /// The note's name, the routine's title or the bot's name.
@@ -69,10 +70,18 @@ struct Record {
     read_mark: Option<i64>,
     #[serde(default)]
     files: Vec<String>,
+    /// A group chat: its index entry (members, instructions, folder...). Its lines are `files/room.jsonl`.
+    #[serde(default)]
+    room: Option<Room>,
+    /// A workflow: its folder name. The folder is `files/workflow`.
+    #[serde(default)]
+    workflow_folder: Option<String>,
 }
 
 /// The files a bot's folder can hold, by their name in the trash: the chat, its old chat, its settings, its brain.
 const FILE_NAMES: [&str; 4] = ["chat.jsonl", "chat.1.jsonl", "settings.json", "brain"];
+
+const ROOM_LINES: &str = "room.jsonl";
 
 fn new_item(kind: &str, bot: &str, title: &str, now_ms: i64) -> Item {
     let n = SEQ.fetch_add(1, Ordering::SeqCst);
@@ -130,7 +139,7 @@ pub fn trash_note(root: &Path, bot: &str, rel: &str, now_ms: i64) -> StoreResult
     let title = rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(".md").to_string();
     let item = new_item("note", bot, &title, now_ms);
     let dir = make_dir(root, &item.id)?;
-    write_record(&dir, &Record { v: RECORD_VERSION, item: item.clone(), note_path: Some(rel.into()), routine: None, bot_record: None, bot_routines: vec![], read_mark: None, files: vec![] })?;
+    write_record(&dir, &Record { v: RECORD_VERSION, item: item.clone(), note_path: Some(rel.into()), routine: None, bot_record: None, bot_routines: vec![], read_mark: None, files: vec![], room: None, workflow_folder: None })?;
     fs::rename(&path, dir.join(FILES).join("note.md")).map_err(|e| io("move the note aside", e))?;
     Ok(item)
 }
@@ -143,9 +152,20 @@ pub fn trash_routine(root: &Path, routine_id: &str, now_ms: i64) -> StoreResult<
     let routine = all[at].clone();
     let item = new_item("routine", &routine.bot, &routine.title, now_ms);
     let dir = make_dir(root, &item.id)?;
-    write_record(&dir, &Record { v: RECORD_VERSION, item: item.clone(), note_path: None, routine: Some(routine), bot_record: None, bot_routines: vec![], read_mark: None, files: vec![] })?;
+    write_record(&dir, &Record { v: RECORD_VERSION, item: item.clone(), note_path: None, routine: Some(routine), bot_record: None, bot_routines: vec![], read_mark: None, files: vec![], room: None, workflow_folder: None })?;
     all.remove(at);
     save_routines(root, &all)?;
+    Ok(item)
+}
+
+/// Moves one workflow's folder into the trash. The caller has checked it is switched off.
+pub fn trash_workflow(root: &Path, bot: &str, folder: &str, title: &str, now_ms: i64) -> StoreResult<Item> {
+    let _files = store::files_lock();
+    let src = super::workflow::files::dir(root, bot, folder).filter(|d| d.is_dir()).ok_or_else(|| StoreError::new("POTATO_WORKFLOW_NOT_FOUND", "No workflow has that folder."))?;
+    let item = new_item("workflow", bot, title, now_ms);
+    let dir = make_dir(root, &item.id)?;
+    write_record(&dir, &Record { v: RECORD_VERSION, item: item.clone(), note_path: None, routine: None, bot_record: None, bot_routines: vec![], read_mark: None, files: vec![], room: None, workflow_folder: Some(folder.into()) })?;
+    fs::rename(&src, dir.join(FILES).join("workflow")).map_err(|e| io("move the workflow aside", e))?;
     Ok(item)
 }
 
@@ -173,7 +193,7 @@ pub fn trash_bot(root: &Path, bot: &str, name: &str, now_ms: i64) -> StoreResult
     // The record first: if a move fails halfway, the record still names what is in the trash.
     write_record(
         &dir,
-        &Record { v: RECORD_VERSION, item: item.clone(), note_path: None, routine: None, bot_record: Some(record), bot_routines: mine, read_mark, files: present.clone() },
+        &Record { v: RECORD_VERSION, item: item.clone(), note_path: None, routine: None, bot_record: Some(record), bot_routines: mine, read_mark, files: present.clone(), room: None, workflow_folder: None },
     )?;
     for (name, from) in sources {
         if !present.iter().any(|p| p == name) {
@@ -184,6 +204,31 @@ pub fn trash_bot(root: &Path, bot: &str, name: &str, now_ms: i64) -> StoreResult
     store::save_bots(root, &store::load_bots(root)?.into_iter().filter(|b| b.id != bot).collect::<Vec<_>>())?;
     save_routines(root, &others)?;
     store::write_json(&store::reads_path(root), &reads, "reads.json")?;
+    Ok(item)
+}
+
+/// Takes a group chat off the list. Its lines move into the trash with its index entry (members and settings).
+pub fn trash_room(root: &Path, room_id: &str, now_ms: i64) -> Result<Item, RoomError> {
+    let _files = store::files_lock();
+    let path = rstore::lines_path(root, room_id).ok_or(RoomError::BadId)?;
+    let mut rooms = rstore::load_rooms(root)?;
+    let at = rooms.iter().position(|r| r.id == room_id).ok_or(RoomError::NotFound)?;
+    let room = rooms.remove(at);
+    let item = new_item("room", room_id, &room.name, now_ms);
+    let bad = |e: StoreError| RoomError::Io(e.to_string());
+    let dir = make_dir(root, &item.id).map_err(bad)?;
+    let has_lines = path.exists();
+    let files = if has_lines { vec![ROOM_LINES.to_string()] } else { vec![] };
+    write_record(&dir, &Record { v: RECORD_VERSION, item: item.clone(), note_path: None, routine: None, bot_record: None, bot_routines: vec![], read_mark: None, files, room: Some(room), workflow_folder: None }).map_err(bad)?;
+    let moved = if has_lines { fs::rename(&path, dir.join(FILES).join(ROOM_LINES)).map_err(|e| RoomError::Io(e.to_string())) } else { Ok(()) };
+    // A failed move or save leaves the group where it was, with no half-made trash item.
+    if let Err(e) = moved.and_then(|()| rstore::save_rooms(root, &rooms)) {
+        if has_lines && !path.exists() {
+            let _ = fs::rename(dir.join(FILES).join(ROOM_LINES), &path);
+        }
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e);
+    }
     Ok(item)
 }
 
@@ -225,6 +270,8 @@ pub fn restore(root: &Path, id: &str) -> StoreResult<Item> {
         "note" => restore_note(root, &record, &dir)?,
         "routine" => restore_routine(root, &record)?,
         "bot" => restore_bot(root, &record, &dir)?,
+        "room" => restore_room(root, &record, &dir)?,
+        "workflow" => restore_workflow(root, &record, &dir)?,
         _ => return Err(not_found()),
     }
     fs::remove_dir_all(&dir).map_err(|e| io("empty the trash item", e))?;
@@ -252,6 +299,51 @@ fn restore_routine(root: &Path, record: &Record) -> StoreResult<()> {
     }
     all.push(routine);
     save_routines(root, &all)
+}
+
+fn restore_workflow(root: &Path, record: &Record, dir: &Path) -> StoreResult<()> {
+    let folder = record.workflow_folder.clone().ok_or_else(not_found)?;
+    store::require_bot(root, &record.item.bot).map_err(|_| StoreError::new(CONFLICT, "Bring the bot back first, then this workflow."))?;
+    let target = super::workflow::files::dir(root, &record.item.bot, &folder).ok_or_else(not_found)?;
+    if target.exists() {
+        return Err(StoreError::new(CONFLICT, "A workflow with that folder name is back already."));
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| io("put the workflow back", e))?;
+    }
+    fs::rename(dir.join(FILES).join("workflow"), &target).map_err(|e| io("put the workflow back", e))
+}
+
+fn restore_room(root: &Path, record: &Record, dir: &Path) -> StoreResult<()> {
+    let room = record.room.clone().ok_or_else(not_found)?;
+    let mut rooms = rstore::load_rooms(root).map_err(|e| io("read the groups", e.to_wire()))?;
+    if rooms.iter().any(|r| r.id == room.id) {
+        return Err(StoreError::new(CONFLICT, "That group is back already."));
+    }
+    if rooms.len() >= rstore::MAX_ROOMS {
+        return Err(StoreError::new(CONFLICT, format!("You already have {} groups. Delete one first.", rstore::MAX_ROOMS)));
+    }
+    let target = rstore::lines_path(root, &room.id).ok_or_else(not_found)?;
+    let from = dir.join(FILES).join(ROOM_LINES);
+    if record.files.iter().any(|f| f == ROOM_LINES) && from.exists() {
+        if target.exists() {
+            // A bot that was still answering when the group was deleted wrote its line into a new file: keep both, older lines first.
+            let mut kept = fs::read_to_string(&from).map_err(|e| io("put the group back", e))?;
+            if !kept.is_empty() && !kept.ends_with('\n') {
+                kept.push('\n');
+            }
+            let late = fs::read_to_string(&target).map_err(|e| io("put the group back", e))?;
+            secure_file::write_private(&target, &format!("{kept}{late}")).map_err(|e| io("put the group back", e))?;
+            fs::remove_file(&from).map_err(|e| io("put the group back", e))?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| io("put the group back", e))?;
+            }
+            fs::rename(&from, &target).map_err(|e| io("put the group back", e))?;
+        }
+    }
+    rooms.push(room);
+    rstore::save_rooms(root, &rooms).map_err(|e| io("put the group back", e.to_wire()))
 }
 
 fn restore_bot(root: &Path, record: &Record, dir: &Path) -> StoreResult<()> {
@@ -327,4 +419,26 @@ pub fn maybe_purge(root: &Path, now_ms: i64) {
     if let Err(e) = purge_expired(root, now_ms) {
         tracing::warn!(%e, "could not purge the recently deleted items; they will be tried again tomorrow");
     }
+}
+
+/// "Delete now": removes one item from Recently deleted for good. Returns it, so the caller can finish (a bot's keys).
+pub fn delete_now(root: &Path, id: &str) -> StoreResult<Item> {
+    let _files = store::files_lock();
+    if !valid_id(id) {
+        return Err(not_found());
+    }
+    let dir = item_dir(root, id);
+    let record = read_record(&dir).ok_or_else(not_found)?;
+    fs::remove_dir_all(&dir).map_err(|e| io("delete the item", e))?;
+    Ok(record.item)
+}
+
+/// A deleted bot's key names, read from its saved settings, so "Delete now" can remove the keys too.
+pub fn bot_secret_names(root: &Path, id: &str) -> Vec<String> {
+    if !valid_id(id) {
+        return vec![];
+    }
+    let Some(record) = read_record(&item_dir(root, id)) else { return vec![] };
+    let settings = fs::read_to_string(item_dir(root, id).join(FILES).join("settings.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    super::erase::secret_names(&record.item.bot, &settings)
 }

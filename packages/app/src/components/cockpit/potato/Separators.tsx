@@ -5,7 +5,7 @@ import '../../../styles/cockpit-potato-thread.css';
 
 export function DaySeparator({ label }: { label: string }) {
   return (
-    <li className="ck-potato-sep ck-potato-sep--day" role="separator" aria-label={label}>
+    <li className="ck-potato-sep ck-potato-sep--day">
       <span>{label}</span>
     </li>
   );
@@ -13,7 +13,7 @@ export function DaySeparator({ label }: { label: string }) {
 
 export function TimeSeparator({ label }: { label: string }) {
   return (
-    <li className="ck-potato-sep ck-potato-sep--time" role="separator" aria-label={label}>
+    <li className="ck-potato-sep ck-potato-sep--time">
       <span>{label}</span>
     </li>
   );
@@ -21,7 +21,7 @@ export function TimeSeparator({ label }: { label: string }) {
 
 export function UnreadDivider() {
   return (
-    <li className="ck-potato-sep ck-potato-sep--unread" role="separator" aria-label={THREAD_COPY.newMessages}>
+    <li className="ck-potato-sep ck-potato-sep--unread">
       <span>{THREAD_COPY.newMessages}</span>
     </li>
   );

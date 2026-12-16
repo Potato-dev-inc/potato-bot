@@ -52,7 +52,7 @@ describe('DecisionCard: approval', () => {
     await act(async () => root.render(approval()));
     await act(async () => buttonByText(host, 'Allow once')!.click());
     expect(buttons()).toEqual([]);
-    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toBe('Allowed once.');
+    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toMatch(/^Allowed once\. \d{1,2}:\d{2}/);
     expect(host.querySelector('.ck-potato-decision.is-closed')).not.toBeNull();
   });
 
@@ -60,6 +60,21 @@ describe('DecisionCard: approval', () => {
     act(() => root.render(approval({ answer: 'deny' })));
     expect(buttons()).toEqual([]);
     expect(host.querySelector('.ck-potato-decision-result')?.textContent).toBe('Denied.');
+  });
+
+  it('shows when it was answered, from the thread row', () => {
+    const when = Date.now();
+    act(() => root.render(approval({ answer: 'deny', answeredAt: when })));
+    expect(host.querySelector('.ck-potato-decision-result time')?.textContent?.trim()).toBe(new Date(when).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }));
+  });
+
+  it('hides a failed-answer sentence once the thread shows the real answer', async () => {
+    const onAnswer = vi.fn(() => Promise.reject(new Error('POTATO_CARD_ANSWERED: That card was already answered.')));
+    await act(async () => root.render(approval({ onAnswer })));
+    await act(async () => buttonByText(host, 'Allow once')!.click());
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
+    await act(async () => root.render(approval({ onAnswer, answer: 'allow_once' })));
+    expect(host.querySelector('[role="status"]')).toBeNull();
   });
 
   it('disables the buttons while the answer is sent', async () => {
@@ -103,7 +118,7 @@ describe('DecisionCard: question', () => {
     await act(async () => root.render(question({ onAnswer })));
     await act(async () => buttonByText(host, 'Use the live one')!.click());
     expect(onAnswer).toHaveBeenCalledWith('1');
-    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toBe('You chose: Use the live one.');
+    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toContain('You chose: Use the live one.');
   });
 
   it('a Keep going card shows its choices as given', async () => {
@@ -124,6 +139,25 @@ describe('DecisionCard: question', () => {
   });
 });
 
+describe('DecisionCard: limit card', () => {
+  it('Raise limit is the first button and answers 0', async () => {
+    const onAnswer = vi.fn(() => Promise.resolve());
+    await act(async () =>
+      root.render(
+        <DecisionCard
+          botName="Potato"
+          card={{ kind: 'question', why: 'Raise limit lifts the limit.', choices: ['Raise limit', 'Stop'], keepGoing: true }}
+          text="Potato's job is paused: it used all 3000 of today's computer actions."
+          onAnswer={onAnswer}
+        />,
+      ),
+    );
+    expect(buttons()).toEqual(['Raise limit', 'Stop']);
+    await act(async () => buttonByText(host, 'Raise limit')!.click());
+    expect(onAnswer).toHaveBeenCalledWith('0');
+  });
+});
+
 describe('DecisionCard: results', () => {
   it('a cancelled card says Cancelled and has no buttons', () => {
     act(() => root.render(approval({ answer: 'cancelled' })));
@@ -139,5 +173,23 @@ describe('DecisionCard: results', () => {
     expect(answeredLine('7', choices)).toBe('Answered.');
     expect(choiceIndex('choice:2')).toBe(2);
     expect(choiceIndex('allow_once')).toBeNull();
+  });
+});
+
+describe('DecisionCard: save this workflow', () => {
+  it('shows the whole workflow text with Save and Not now', () => {
+    act(() =>
+      root.render(
+        <DecisionCard
+          botName="Potato"
+          card={{ kind: 'question', why: 'It stays off.', choices: ['Save', 'Not now'], detail: '# Shop\nstep one\nstep two' }}
+          text="Save this workflow? Shop, 2 steps, no schedule"
+          onAnswer={() => Promise.resolve()}
+        />,
+      ),
+    );
+    expect((host.querySelector('.ck-potato-card-detail') as HTMLElement).style.maxHeight).toBe('60vh');
+    expect(host.querySelector('.ck-potato-card-detail')?.textContent).toBe('# Shop\nstep one\nstep two');
+    expect(buttons()).toEqual(expect.arrayContaining(['Save', 'Not now']));
   });
 });

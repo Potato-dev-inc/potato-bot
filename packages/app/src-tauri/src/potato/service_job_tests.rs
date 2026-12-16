@@ -94,7 +94,7 @@ fn keep_going_card(rig: &Rig, why: &str) -> cards::Card {
     assert_eq!(open.len(), 1);
     assert_eq!(saved.waiting.as_deref(), Some(open[0].id.as_str()));
     assert_eq!(open[0].keep_going.as_deref(), Some(why));
-    assert_eq!(open[0].choices, vec!["Keep going", "Stop"]);
+    assert_eq!(open[0].choices, vec![if why == reason::ACTION_LIMIT { "Raise limit" } else { "Keep going" }, "Stop"]);
     open[0].clone()
 }
 
@@ -494,7 +494,7 @@ fn a_job_that_hits_the_action_cap_is_paused_with_a_card_and_not_counted_as_stuck
     assert!(continuations(&rig).is_empty(), "no turn that cannot use the computer");
     let card = keep_going_card(&rig, reason::ACTION_LIMIT);
     assert_eq!(card.action, "Nimbus's job is paused: it used all 50 of today's computer actions.");
-    assert!(card.why.contains("goes on by itself tomorrow") && card.why.contains("Computer actions per day"), "{}", card.why);
+    assert!(card.why.contains("Raise limit"), "{}", card.why);
     assert_eq!(job(&rig).no_progress, 0);
     // still the same day and the same cap: it stays paused, with one card
     for _ in 0..3 {
@@ -537,6 +537,21 @@ fn a_paused_job_goes_on_by_itself_when_the_cap_is_raised() {
     assert_eq!(job(&rig).status, Status::Running);
     assert!(job(&rig).decision.is_none(), "the job's next turn was sent");
     assert!(cards::open_cards(&rig.root, "nimbus").is_empty());
+}
+
+#[test]
+fn raise_for_today_lifts_the_hit_cap_and_the_job_goes_on() {
+    let rig = rig("cap-raise-today");
+    let first = running(&rig);
+    set_cap(&rig, 50);
+    cost::spend_sandbox_actions(&rig.root, &today(&rig), "nimbus", 50, 50).unwrap();
+    hit_the_cap(&rig, 50);
+    end_turn(&rig, &first);
+    let card = keep_going_card(&rig, reason::ACTION_LIMIT);
+    assert_eq!(card.choices, vec!["Raise limit".to_string(), "Stop".to_string()]);
+    rig.svc.answer_card("nimbus", &card.id, "0").unwrap();
+    assert_eq!(store::load_settings(&rig.root).unwrap().sandbox_actions_per_day, 50 + cost::DEFAULT_SANDBOX_ACTIONS);
+    assert_eq!(job(&rig).status, Status::Running);
 }
 
 #[test]

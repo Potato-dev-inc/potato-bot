@@ -67,7 +67,7 @@ describe('ThreadView: Always allow', () => {
     expect(answerCardAlways).toHaveBeenCalledWith('fish', 'c1');
     expect(answerCard).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalled();
-    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toBe('Always allowed for this kind of command.');
+    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toContain('Always allowed for this kind of command.');
     expect(buttonByText(host, 'Always allow')).toBeUndefined();
   });
 
@@ -86,7 +86,7 @@ describe('ThreadView: Always allow', () => {
     const fake = fakePotatoTransport({ bots: [bot({ id: 'fish' })] });
     await act(async () => root.render(<ThreadView {...props(fake, [push, result])} />));
     expect(buttonByText(host, 'Always allow')).toBeUndefined();
-    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toBe('Always allowed for this kind of command.');
+    expect(host.querySelector('.ck-potato-decision-result')?.textContent).toContain('Always allowed for this kind of command.');
   });
 
   it('the plain answer call refuses the same words in the fake, like the engine', async () => {

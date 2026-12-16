@@ -6,7 +6,12 @@ import { plainError } from '../../../lib/potato';
 import { tauriTrashTransport, type TrashTransport } from '../../../lib/potato-trash';
 import {
   ROUTINE_COPY,
+  ROUTINE_EXAMPLES,
+  lastRanLine,
+  routineToForm,
   routineStatusLine,
+  scheduleWords,
+  type RoutineFormValues,
   runWhenWords,
   nextLookWords,
   type RoutineRunView,
@@ -19,6 +24,10 @@ import {
 import '../../../styles/cockpit-potato-routines.css';
 import { RoutineForm } from './RoutineForm';
 import { UndoToast } from './UndoToast';
+import { t } from '../../../lib/i18n';
+import type { WorkflowsTransport } from '../../../lib/potato-workflows';
+import { WorkflowsTab } from './WorkflowsTab';
+import { useLabsFlag } from './LifeTab';
 
 /** The line after a routine is deleted (Undo for 10 s; the routine waits in Recently deleted for 7 days). */
 export const ROUTINE_DELETED_COPY = 'Routine deleted.';
@@ -31,14 +40,19 @@ export interface RoutinesTabProps {
   now?: number;
   /** A run's "Show reply": opens that message of the bot's thread. Absent: no link. */
   onOpenMessage?: (messageId: string) => void;
+  /** Workflows (Labs). Absent: shown only while the Labs switch is on, over the real commands. Tests pass a fake. */
+  workflows?: WorkflowsTransport;
 }
 
-export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = tauriTrashTransport, now, onOpenMessage }: RoutinesTabProps) {
+export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = tauriTrashTransport, now, onOpenMessage, workflows }: RoutinesTabProps) {
+  const workflowsFlag = useLabsFlag('potato_workflows_enabled');
   const [routines, setRoutines] = useState<RoutineView[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RoutineRunView[]>([]);
   const [waits, setWaits] = useState<WaitView[]>([]);
   const [making, setMaking] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [seed, setSeed] = useState<Partial<RoutineFormValues> | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
   const [undo, setUndo] = useState<{ trashId: string } | null>(null);
   const clock = now ?? Date.now();
@@ -65,10 +79,21 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
     setRuns([]);
     setWaits([]);
     setMaking(false);
+    setEditingId(null);
+    setSeed(undefined);
     setNotice(null);
     setUndo(null);
     load();
   }, [load]);
+
+  // "Sent to Mochi." is a short note, not a banner that stays until the person leaves the tab.
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  // After Run now the row's "Last ran" and "Next run" are old: read the list again.
+  const refreshList = () => transport.list(bot.id).then(setRoutines, () => undefined);
 
   const replace = (next: RoutineView) => setRoutines((list) => (list ?? []).map((r) => (r.id === next.id ? next : r)));
   const drop = (routine: RoutineView, trashId: string) => {
@@ -91,17 +116,26 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
   return (
     <section className="ck-potato-routines" aria-label={ROUTINE_COPY.title}>
       <div className="ck-potato-routines-head">
-        <span className="ck-potato-routines-title">{ROUTINE_COPY.title}</span>
+        <span className="ck-potato-routines-title">
+          {ROUTINE_COPY.title}
+          {routines && routines.length > 0 ? <span className="ck-potato-routines-count"> · {routines.length}</span> : null}
+        </span>
         {!making ? (
-          <button type="button" className="ck-potato-routine-btn" onClick={() => setMaking(true)}>
+          <button type="button" className="ck-potato-routine-btn" onClick={() => {
+              setSeed(undefined);
+              setEditingId(null);
+              setMaking(true);
+            }}>
             {ROUTINE_COPY.newRoutine}
           </button>
         ) : null}
       </div>
       {making ? (
         <RoutineForm
+          key={seed?.title ?? 'new'}
           botId={bot.id}
           transport={transport}
+          initial={seed}
           onCancel={() => setMaking(false)}
           onSaved={(routine) => {
             setMaking(false);
@@ -130,12 +164,48 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
           </ul>
         </div>
       ) : null}
-      {routines === null && !loadError ? <p className="ck-sub ck-potato-routines-empty">Loading...</p> : null}
-      {routines && routines.length === 0 && !making ? <p className="ck-sub ck-potato-routines-empty">{ROUTINE_COPY.empty}</p> : null}
-      {undo ? <UndoToast message={ROUTINE_DELETED_COPY} onUndo={() => void undoDelete()} onExpire={() => setUndo(null)} /> : null}
+      {workflows || workflowsFlag ? <WorkflowsTab bot={bot} transport={workflows} /> : null}
+      {routines === null && !loadError ? <p className="ck-loading ck-sub ck-potato-routines-empty">{t('Loading…')}</p> : null}
+      {routines && routines.length === 0 && !making ? (
+        <div className="ck-potato-routines-empty">
+          <p className="ck-sub">{ROUTINE_COPY.empty}</p>
+          <p className="ck-sub ck-potato-routines-examples-title">{ROUTINE_COPY.examplesTitle}</p>
+          <div className="ck-potato-routines-examples">
+            {ROUTINE_EXAMPLES.map((example) => (
+              <button
+                key={example.label}
+                type="button"
+                className="ck-potato-routine-btn"
+                onClick={() => {
+                  setSeed({ ...example.values, title: t(example.values.title ?? ''), prompt: t(example.values.prompt ?? '') });
+                  setEditingId(null);
+              setMaking(true);
+                }}
+              >
+                {t(example.label)}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {undo ? <UndoToast message={t(ROUTINE_DELETED_COPY)} onUndo={() => void undoDelete()} onExpire={() => setUndo(null)} /> : null}
       {routines && routines.length > 0 ? (
         <ul className="ck-potato-routines-list">
-          {routines.map((routine) => (
+          {routines.map((routine) => routine.id === editingId ? (
+            <li key={routine.id} className="ck-potato-routine">
+              <RoutineForm
+                botId={bot.id}
+                transport={transport}
+                editing={routine}
+                initial={routineToForm(routine)}
+                onCancel={() => setEditingId(null)}
+                onSaved={(next) => {
+                  setEditingId(null);
+                  replace(next);
+                }}
+              />
+            </li>
+          ) : (
             <RoutineRow
               key={routine.id}
               routine={routine}
@@ -143,8 +213,15 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
               transport={transport}
               line={routineStatusLine(routine, clock)}
               runs={runs.filter((r) => r.routineId === routine.id)}
-              onRan={loadRuns}
+              onRan={() => {
+                loadRuns();
+                void refreshList();
+              }}
               onOpenMessage={onOpenMessage}
+              onEdit={() => {
+                setMaking(false);
+                setEditingId(routine.id);
+              }}
               onChanged={replace}
               onDeleted={drop}
               onNotice={setNotice}
@@ -165,15 +242,17 @@ interface RoutineRowProps {
   /** After Run now: read the history again. */
   onRan: () => void;
   onOpenMessage?: (messageId: string) => void;
+  onEdit: () => void;
   onChanged: (routine: RoutineView) => void;
   onDeleted: (routine: RoutineView, trashId: string) => void;
   onNotice: (text: string | null) => void;
 }
 
-function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMessage, onChanged, onDeleted, onNotice }: RoutineRowProps) {
+function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMessage, onEdit, onChanged, onDeleted, onNotice }: RoutineRowProps) {
   const [busy, setBusy] = useState(false);
   const [showRuns, setShowRuns] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const latest = runs[0] ?? null; // newest first
 
   const fail = (e: unknown) => {
     setError(plainError(e, ROUTINE_COPY.actionFailed));
@@ -217,11 +296,19 @@ function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMess
   };
 
   return (
-    <li className="ck-potato-routine">
+    <li className="ck-potato-routine" data-paused={routine.paused}>
       <div className="ck-potato-routine-main">
-        <span className="ck-potato-routine-name">{routine.title}</span>
-        <span className="ck-potato-routine-when">{routine.summary}</span>
+        <span className="ck-potato-routine-name" title={routine.title}>{routine.title}</span>
+        <span className="ck-potato-routine-when">{scheduleWords(routine)}</span>
         <span className="ck-potato-routine-line">{line}</span>
+        {routine.lastRunMs ? (
+          <span className="ck-potato-routine-line">
+            {lastRanLine(routine)}
+            {latest ? <> · <span className="ck-potato-routine-chip" data-result={latest.result}>{ROUTINE_COPY.runResult[latest.result]}</span></> : null}
+            {latest?.replyId && onOpenMessage ? <> · <button type="button" className="ck-potato-routine-run-link" onClick={() => onOpenMessage(latest.replyId!)}>{ROUTINE_COPY.showReply}</button></> : null}
+          </span>
+        ) : null}
+        {latest?.result === 'failed' ? <span className="ck-potato-routine-line ck-potato-routine-failed" role="status">{latest.text} {ROUTINE_COPY.retryHint}</span> : null}
         {routine.watch ? (
           <span className="ck-potato-routine-line ck-potato-wait-check">
             {ROUTINE_COPY.watching(routine.watch.check)} · {routine.watch.lastCheckedMs ? ROUTINE_COPY.lastLook(runWhenWords(routine.watch.lastCheckedMs)) : ROUTINE_COPY.notLooked}
@@ -233,7 +320,7 @@ function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMess
           type="button"
           role="switch"
           aria-checked={!routine.paused}
-          aria-label={`${routine.paused ? 'Turn on' : 'Pause'} ${routine.title}`}
+          aria-label={routine.paused ? t('Turn on {title}', { title: routine.title }) : t('Pause {title}', { title: routine.title })}
           className="ck-potato-routine-switch"
           disabled={busy || routine.status === 'done'}
           onClick={togglePause}
@@ -241,7 +328,10 @@ function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMess
           <span className="ck-potato-routine-knob" aria-hidden="true" />
         </button>
         <button type="button" className="ck-potato-routine-btn" disabled={busy} onClick={runNow}>
-          {ROUTINE_COPY.runNow}
+          {busy ? ROUTINE_COPY.sending : ROUTINE_COPY.runNow}
+        </button>
+        <button type="button" className="ck-potato-routine-btn" disabled={busy} onClick={onEdit}>
+          {ROUTINE_COPY.edit}
         </button>
         <button type="button" className="ck-potato-routine-btn" disabled={busy} onClick={remove}>
           {ROUTINE_COPY.delete}

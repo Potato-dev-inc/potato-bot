@@ -85,6 +85,26 @@ describe('InviteSheet', () => {
     expect(el.textContent).not.toContain('#');
   });
 
+  it('copy words writes only the words, and Copied goes back to the label after two seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      render(createElement(InviteSheet, {
+        spaceName: 'Book club', invite: invite(), nowMs: NOW, onCancelInvite: () => {}, onClose: () => {},
+      }));
+      await act(async () => {
+        button('Copy words').click();
+      });
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(WORDS.join(' '));
+      expect(button('Copied')).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(button('Copy words')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('QR button shows the QR image', async () => {
     render(createElement(InviteSheet, {
       spaceName: 'Book club', invite: invite(), nowMs: NOW, onCancelInvite: () => {}, onClose: () => {},

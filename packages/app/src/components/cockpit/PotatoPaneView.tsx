@@ -1,6 +1,7 @@
 // A helper pane opened from the Potato Bot thread: the real terminal, its approval card and any
 // questions the helper asked the person.
 import { useMemo } from 'react';
+import { t } from '../../lib/i18n';
 import type { CockpitApi } from '../../hooks/useCockpit';
 import { TerminalViewport } from '../TerminalViewport';
 import { PaneApprovalCard } from './PaneApprovalCard';
@@ -17,9 +18,9 @@ export function PotatoPaneView({ c, paneId, onBack }: { c: CockpitApi; paneId: s
   if (!pane) {
     return (
       <div className="ck-spawn ck-spawn--plain">
-        <h1 className="ck-title">This pane is closed</h1>
+        <h1 className="ck-title">{t('This pane is closed')}</h1>
         <button type="button" className="ck-btn ck-btn--secondary" onClick={onBack}>
-          Back to the bot
+          {t('Back to the bot')}
         </button>
       </div>
     );
@@ -29,11 +30,11 @@ export function PotatoPaneView({ c, paneId, onBack }: { c: CockpitApi; paneId: s
     <div className="ck-pane-view">
       <header className="ck-pane-head">
         <button type="button" className="ck-btn ck-btn--secondary" onClick={onBack}>
-          Back to the bot
+          {t('Back to the bot')}
         </button>
         <strong>{name ?? pane.info.title ?? pane.info.agent_type}</strong>
         <button type="button" className="ck-btn ck-btn--secondary" onClick={() => void c.closePane(paneId)}>
-          Close pane
+          {t('Close pane')}
         </button>
       </header>
       <div className="ck-docked-cards">

@@ -113,6 +113,16 @@ def activate(window):
     raise SystemExit(result.returncode)
 
 
+def wayland_focus(wanted):
+    """Panacea (labwc): focus the window whose app_id is `wanted`, through pm-sbx-toplevel. True when there was one.
+    The class is a plain word (the caller checks it)."""
+    tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pm-sbx-toplevel")
+    try:
+        return subprocess.run([sys.executable, "-I", tool, "focus", wanted], capture_output=True, timeout=WMCTRL_TIMEOUT_SEC).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="pm-sbx-focus-or-launch",
@@ -121,6 +131,7 @@ def build_parser():
     parser.add_argument("--wm-class", default="", help="WM_CLASS component to match (default: launcher basename)")
     parser.add_argument("--profile", default="", help="browser --user-data-dir to match and pass on launch")
     parser.add_argument("--wait", type=float, default=DEFAULT_LAUNCH_WAIT_SEC, help="seconds to wait for a fast exit")
+    parser.add_argument("--wayland", action="store_true", help="Panacea: find the window by its Wayland app_id instead of wmctrl")
     parser.add_argument("launcher")
     parser.add_argument("args", nargs="*")
     return parser
@@ -131,6 +142,18 @@ def main(argv):
     launcher = options.launcher
     wanted = options.wm_class or default_wm_class(launcher)
     wait_sec = max(0.0, min(options.wait, 10.0))
+    if options.wayland:
+        # Same rule as below: a window that exists is raised (a URL or file goes to its app first); else the launcher starts.
+        try:
+            if not wayland_focus(wanted):
+                code = run_launcher(launcher, list(options.args), wait_sec)
+                raise SystemExit(0 if code is None else code)
+            if options.args:
+                run_launcher(launcher, list(options.args), wait_sec)
+        except OSError as error:
+            print(f"pm-sbx-focus-or-launch: cannot start launcher: {error.strerror or error}", file=sys.stderr)
+            raise SystemExit(127) from None
+        raise SystemExit(0)
     try:
         listing = subprocess.run(
             ["wmctrl", "-lxp"], capture_output=True, text=True, timeout=WMCTRL_TIMEOUT_SEC

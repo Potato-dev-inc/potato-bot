@@ -1,6 +1,7 @@
 // The two sub-pages of Settings > Potato Bot, linked from its page as rows: "Models and fallbacks" and "Usage". A sub-page
 // opens over the Settings window (a full-window layer with a Back button; Escape goes back too) and closes to the same row.
 // Nothing here saves anything itself: the pages read and save through the Potato settings store and the usage command.
+import { t } from '../../../lib/i18n';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { brainLabel, type PotatoTransport } from '../../../lib/potato';
 import type { PotatoUsageTransport } from '../../../lib/potato-usage';
@@ -32,7 +33,7 @@ export function SubPageSheet({ title, onClose, children }: { title: string; onCl
       <div className="pot-sub" role="dialog" aria-modal="true" aria-labelledby="pot-sub-title">
         <header className="pot-sub-head">
           <button ref={back} type="button" className="st-btn is-small pot-sub-back" onClick={onClose}>
-            ‹ Back
+            {t('‹ Back')}
           </button>
           <h2 id="pot-sub-title">{title}</h2>
         </header>
@@ -47,15 +48,18 @@ function ModelsRow({ transport }: { transport: PotatoTransport }) {
   const { settings } = usePotatoSettings(transport);
   const fallbacks = settings?.fallbacks ?? [];
   const summary = settings
-    ? `Talk brain: ${brainLabel(settings.brain)}. ${fallbacks.length ? `If it fails, try ${fallbacks.map(brainLabel).join(', then ')}.` : 'No fallback.'}`
-    : 'Loading…';
+    ? t('Talk brain: {brain}. {fallback}', {
+        brain: brainLabel(settings.brain),
+        fallback: fallbacks.length ? t('If it fails, try {list}.', { list: fallbacks.map(brainLabel).join(t(', then ')) }) : t('No fallback.'),
+      })
+    : t('Loading…');
   return (
-    <SettingRow label="Models and fallbacks" description={summary}>
-      <Btn aria-label="Open Models and fallbacks" onClick={() => setOpen(true)}>
-        Open
+    <SettingRow label={t('Models and fallbacks')} description={summary}>
+      <Btn aria-label={t('Open Models and fallbacks')} onClick={() => setOpen(true)}>
+        {t('Open')}
       </Btn>
       {open && (
-        <SubPageSheet title="Models and fallbacks" onClose={() => setOpen(false)}>
+        <SubPageSheet title={t('Models and fallbacks')} onClose={() => setOpen(false)}>
           <ModelsPage transport={transport} />
         </SubPageSheet>
       )}
@@ -66,12 +70,12 @@ function ModelsRow({ transport }: { transport: PotatoTransport }) {
 function UsageRow({ usage }: { usage: PotatoUsageTransport }) {
   const [open, setOpen] = useState(false);
   return (
-    <SettingRow label="Usage" description="Messages, tokens and cost for the last 30 days, and today against the limits.">
-      <Btn aria-label="Open Usage" onClick={() => setOpen(true)}>
-        Open
+    <SettingRow label={t('Usage')} description={t('Messages, tokens and cost for the last 30 days, and today against the limits.')}>
+      <Btn aria-label={t('Open Usage')} onClick={() => setOpen(true)}>
+        {t('Open')}
       </Btn>
       {open && (
-        <SubPageSheet title="Usage" onClose={() => setOpen(false)}>
+        <SubPageSheet title={t('Usage')} onClose={() => setOpen(false)}>
           <UsagePage transport={usage} />
         </SubPageSheet>
       )}
@@ -91,13 +95,13 @@ function McpRow({ transport, mcp }: { transport: PotatoTransport; mcp: McpTransp
     };
   }, [transport]);
   return (
-    <SettingRow label="MCP servers" description="Tools that let the bot use programs on its computer.">
-      <Btn aria-label="Open MCP servers" onClick={() => setOpen(true)}>
-        Open
+    <SettingRow label={t('MCP servers')} description={t('Tools that let the bot use programs on its computer.')}>
+      <Btn aria-label={t('Open MCP servers')} onClick={() => setOpen(true)}>
+        {t('Open')}
       </Btn>
       {open && (
-        <SubPageSheet title="MCP servers" onClose={() => setOpen(false)}>
-          {botId ? <McpServersSection botId={botId} transport={mcp} /> : <p>Make a bot first, then add its tools here.</p>}
+        <SubPageSheet title={t('MCP servers')} onClose={() => setOpen(false)}>
+          {botId ? <McpServersSection botId={botId} transport={mcp} heading={false} /> : <p>{t('Make a bot first, then add its tools here.')}</p>}
         </SubPageSheet>
       )}
     </SettingRow>
@@ -116,19 +120,19 @@ function ConnectorsRow({ transport, mcp }: { transport: PotatoTransport; mcp: Mc
     };
   }, [transport]);
   return (
-    <SettingRow label="Connectors" description="Let the bot use a service you have, like GitHub or Notion. You connect it here; the bot never asks for the token.">
-      <Btn aria-label="Open Connectors" onClick={() => setOpen(true)}>
-        Open
+    <SettingRow label={t('Connectors')} description={t('Let the bot use a service you have, like GitHub or Notion. You connect it here; the bot never asks for the token.')}>
+      <Btn aria-label={t('Open Connectors')} onClick={() => setOpen(true)}>
+        {t('Open')}
       </Btn>
       {open && (
-        <SubPageSheet title="Connectors" onClose={() => setOpen(false)}>
+        <SubPageSheet title={t('Connectors')} onClose={() => setOpen(false)}>
           {botId ? (
             <>
-              <ConnectorsSection botId={botId} transport={mcp} />
+              <ConnectorsSection botId={botId} transport={mcp} heading={false} />
               <McpServersSection botId={botId} transport={mcp} />
             </>
           ) : (
-            <p>Make a bot first, then connect services here.</p>
+            <p>{t('Make a bot first, then connect services here.')}</p>
           )}
         </SubPageSheet>
       )}
@@ -141,34 +145,34 @@ export function makePotatoSubPageRows(transport: PotatoTransport, usage: PotatoU
   return [
     {
       id: 'potato-models',
-      label: 'Models and fallbacks',
-      hint: 'The talk brain, and the brains to try when it is busy or down.',
+      label: t('Models and fallbacks'),
+      hint: t('The talk brain, and the brains to try when it is busy or down.'),
       keywords: 'potato talk brain model models deepseek opencode go agents fallback fallbacks backup provider order limit down',
-      group: 'Potato Bot',
+      group: t('Potato Bot'),
       render: () => <ModelsRow transport={transport} />,
     },
     {
       id: 'potato-usage',
-      label: 'Usage',
-      hint: 'Messages, tokens and cost for the last 30 days, and today against the limits.',
+      label: t('Usage'),
+      hint: t('Messages, tokens and cost for the last 30 days, and today against the limits.'),
       keywords: 'potato usage cost tokens messages spend money sandbox actions day history bill',
-      group: 'Potato Bot',
+      group: t('Potato Bot'),
       render: () => <UsageRow usage={usage} />,
     },
     {
       id: 'potato-connectors',
-      label: 'Connectors',
-      hint: 'Let the bot use a service you have, like GitHub or Notion. You connect it here; the bot never asks for the token.',
+      label: t('Connectors'),
+      hint: t('Let the bot use a service you have, like GitHub or Notion. You connect it here; the bot never asks for the token.'),
       keywords: 'potato connectors connect services github notion gmail slack linear token account app apps integration mcp',
-      group: 'Potato Bot',
+      group: t('Potato Bot'),
       render: () => <ConnectorsRow transport={transport} mcp={mcp} />,
     },
     {
       id: 'potato-mcp',
-      label: 'MCP servers',
-      hint: 'Tools that let the bot use programs on its computer.',
+      label: t('MCP servers'),
+      hint: t('Tools that let the bot use programs on its computer.'),
       keywords: 'potato mcp servers tools model context protocol filesystem memory playwright computer plugin',
-      group: 'Potato Bot',
+      group: t('Potato Bot'),
       render: () => <McpRow transport={transport} mcp={mcp} />,
     },
   ];

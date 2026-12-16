@@ -101,8 +101,8 @@ describe('activityTitle', () => {
     expect(activityTitle([s('computer_observe'), s('computer_act'), s('browser_snapshot')])).toBe('Used the computer · 3 steps');
     expect(activityTitle([s('computer_observe')])).toBe('Used the computer · 1 step');
   });
-  it('says "Started a helper" for one helper', () => {
-    expect(activityTitle([s('ask_helper')])).toBe('Started a helper');
+  it('says "Started an agent" for one helper', () => {
+    expect(activityTitle([s('ask_helper')])).toBe('Started an agent');
   });
   it('mixes into "Used tools", and counts failures', () => {
     expect(activityTitle([s('computer_observe'), s('memory_search')])).toBe('Used tools · 2 steps');
@@ -129,7 +129,7 @@ describe('previewLine (the bot list)', () => {
   it('turns a tool line into a short summary, never the JSON', () => {
     expect(previewLine('Fish used ask_person_for_screen: ok, saw {"a":1,"b":[1,2]}')).toBe('Used the computer');
     expect(previewLine('Fish used computer_act: ok, saw {"a":1,"b":[1,2,3,4,5,6,')).toBe('Used the computer');
-    expect(previewLine('Fish used ask_helper: ok')).toBe('Started a helper');
+    expect(previewLine('Fish used ask_helper: ok')).toBe('Started an agent');
     expect(previewLine('Fish used computer_act: failed LEASE_LOST')).toBe('Used the computer · failed');
     expect(previewLine('Fish used memory_search: ok, saw 3 notes')).toBe('Looked through its memory');
   });

@@ -45,8 +45,8 @@ describe('firstRunScript', () => {
   it('says what it can do: chat, a helper that asks first, and the computer when the sandbox is on', () => {
     const on = firstRunScript('fish', 'Fish', true);
     expect(on.points.join(' ')).toMatch(/Chat with me/);
-    expect(on.points.join(' ')).toMatch(/helper agent to your project folder\. It asks you first/);
-    expect(on.points.join(' ')).toMatch(/own computer \(a sandbox\)/);
+    expect(on.points.join(' ')).toMatch(/an agent to your project folder\. It asks you first/);
+    expect(on.points.join(' ')).toMatch(/own private computer/);
   });
 
   it('leaves the computer line out while the sandbox is off', () => {

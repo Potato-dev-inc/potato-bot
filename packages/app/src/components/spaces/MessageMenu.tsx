@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { REACTION_LABEL, type ReactionCode, type SpaceMessage } from '../../lib/spaces';
 import { ConfirmSheet } from './ConfirmSheet';
 import { REACTION_PICTURE } from './MessageRow';
+import { t } from '../../lib/i18n';
 
 export interface MessageMenuProps {
   message: SpaceMessage;
@@ -51,29 +52,29 @@ export function MessageMenu({ message, canDelete, onReply, onReact, onDelete }: 
   if (message.deleted) return null;
   return (
     <span className="ck-spaces-menu" ref={box}>
-      <button type="button" ref={more} className="ck-spaces-more" aria-label="Message actions" aria-haspopup="menu" aria-expanded={open}
-        onClick={() => { setOpen(!open); setPicking(false); }}>More</button>
+      <button type="button" ref={more} className="ck-spaces-more" aria-label={t('Message actions')} aria-haspopup="menu" aria-expanded={open}
+        onClick={() => { setOpen(!open); setPicking(false); }}>{t('More')}</button>
       {open && (
         <span role="menu" className={up ? 'ck-spaces-menu-list is-up' : 'ck-spaces-menu-list'}>
-          <button type="button" role="menuitem" onClick={() => { close(); onReply(); }}>Reply</button>
-          <button type="button" role="menuitem" aria-expanded={picking} onClick={() => setPicking(!picking)}>React</button>
+          <button type="button" role="menuitem" onClick={() => { close(); onReply(); }}>{t('Reply')}</button>
+          <button type="button" role="menuitem" aria-expanded={picking} onClick={() => setPicking(!picking)}>{t('React')}</button>
           {picking && (
-            <span role="group" aria-label="Pick a reaction" className="ck-spaces-picker">
+            <span role="group" aria-label={t('Pick a reaction')} className="ck-spaces-picker">
               {(Object.keys(REACTION_LABEL) as ReactionCode[]).map((c) => (
-                <button key={c} type="button" aria-label={REACTION_LABEL[c]} title={REACTION_LABEL[c]}
+                <button key={c} type="button" aria-label={t(REACTION_LABEL[c])} title={t(REACTION_LABEL[c])}
                   onClick={() => { close(); onReact(c); }}>{REACTION_PICTURE[c]}</button>
               ))}
             </span>
           )}
           {canDelete && (
-            <button type="button" role="menuitem" onClick={() => { close(); setConfirm(true); }}>Delete</button>
+            <button type="button" role="menuitem" onClick={() => { close(); setConfirm(true); }}>{t('Delete')}</button>
           )}
         </span>
       )}
       {confirm && (
-        <ConfirmSheet title="Delete this message?"
-          body="It disappears for everyone in this space. People who already saw it may still have a copy."
-          confirmLabel="Delete" onClose={() => setConfirm(false)} onConfirm={() => { setConfirm(false); onDelete(); }} />
+        <ConfirmSheet title={t('Delete this message?')}
+          body={t('It disappears for everyone in this space. People who already saw it may still have a copy.')}
+          confirmLabel={t('Delete')} onClose={() => setConfirm(false)} onConfirm={() => { setConfirm(false); onDelete(); }} />
       )}
     </span>
   );

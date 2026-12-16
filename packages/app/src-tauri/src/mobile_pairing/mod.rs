@@ -52,6 +52,9 @@ struct PersistedDevice {
     /// The person said yes, at the PC, to this phone using the mouse and keyboard on the bots' computer. Off unless set.
     #[serde(default)]
     control_computer: bool,
+    /// Made by a sign-in with Discord (not a pairing code). Only these are reused or removed by the Discord door.
+    #[serde(default)]
+    discord: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,9 +290,16 @@ impl MobilePairingStore {
             exp: Some(now + DEVICE_IDLE_EXPIRY_SECS),
             last_seen: None,
             control_computer: false,
+            discord: false,
         });
         self.publish_view();
         (id, token)
+    }
+
+    pub fn set_last_seen_for_test(&mut self, device_id: &str, at: u64) {
+        if let Some(device) = self.devices.iter_mut().find(|d| d.id == device_id) {
+            device.last_seen = Some(at);
+        }
     }
 
     /// Put a device's expiry at `exp` (unix secs), as if it had gone unused.

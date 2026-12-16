@@ -1,10 +1,11 @@
 // The "Deleted. Undo" line after a delete (UX-2). It stays for 10 s, then calls `onExpire` and the parent removes it.
 // Undo puts the item back from Recently deleted (the parent calls `trash.restore`).
 import { useEffect, useRef } from 'react';
+import { localized } from '../../../lib/i18n';
 import { UNDO_MS } from '../../../lib/potato-trash';
 import '../../../styles/cockpit-potato-trash.css';
 
-export const UNDO_COPY = { undo: 'Undo' };
+export const UNDO_COPY = localized({ undo: 'Undo' });
 
 export interface UndoToastProps {
   message: string;

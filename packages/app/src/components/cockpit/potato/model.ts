@@ -15,16 +15,23 @@ export function openCardIds(messages: readonly PotatoMessage[]): Set<string> {
   return new Set(messages.filter((m) => m.kind === 'helper_card' && m.requestId && !closed.has(m.requestId)).map((m) => m.requestId!));
 }
 
+// The "can't talk right now" notes the app writes under a message it could not send (no key, no Node...): only the latest shows,
+// so ten messages sent without a key do not leave ten copies. The card under the thread says the same thing once.
+const BLOCKED_NOTES = [/^Add this bot's model key in Settings to talk with .+\.$/, /^Potato Bot needs Node\.js/, /^Potato Bot's brain program is missing/, /^Puppet Master is still starting/];
+const isBlockedNote = (m: PotatoMessage) => (m.kind === 'note' || m.from.kind === 'note') && BLOCKED_NOTES.some((re) => re.test(m.text));
+
 /** The thread as rows. A reply with several segments is several bubbles; they sit close together. */
 export function threadRows(messages: readonly PotatoMessage[]): ThreadRow[] {
   const open = openCardIds(messages);
   // A decision's answer is shown on its card, not as a row of its own. The newest answer for an id wins.
   const answers = new Map<string, PotatoMessage>();
   for (const m of messages) if (m.kind === 'decision_result' && m.requestId) answers.set(m.requestId, m);
+  const lastBlocked = new Map<string, number>();
+  messages.forEach((m, i) => isBlockedNote(m) && lastBlocked.set(m.text, i));
   const rows: ThreadRow[] = [];
   let lastSide: 'you' | 'bot' | null = null;
-  for (const message of messages) {
-    if (message.kind === 'decision_result') {
+  for (const [i, message] of messages.entries()) {
+    if (message.kind === 'decision_result' || (isBlockedNote(message) && lastBlocked.get(message.text) !== i)) {
       continue;
     } else if (message.kind === 'decision_card') {
       rows.push({ type: 'decision', message, result: (message.requestId && answers.get(message.requestId)) || null });
@@ -138,11 +145,15 @@ export function canWrite(state: BrainState): boolean {
 }
 
 /** Total unread over every bot: the number on the sidebar row. */
-export function totalUnread(bots: readonly Pick<PotatoBotView, 'unread'>[]): number {
-  return bots.reduce((sum, b) => sum + b.unread, 0);
+export function totalUnread(bots: readonly Pick<PotatoBotView, 'unread' | 'archived'>[]): number {
+  // An archived chat is out of sight and cannot be marked read, so it must not keep the number up.
+  return bots.reduce((sum, b) => (b.archived ? sum : sum + b.unread), 0);
 }
 
-/** The bot whose thread is open: the remembered one if it still exists, else the first. */
-export function pickOpenBot<T extends { id: string }>(bots: readonly T[], openId: string | null): T | null {
-  return bots.find((b) => b.id === openId) ?? bots[0] ?? null;
+/** The bot whose thread is open: the remembered one if it still exists, else the newest one the list shows. */
+export function pickOpenBot<T extends { id: string; archived?: boolean; lastAt?: number | null }>(bots: readonly T[], openId: string | null): T | null {
+  const found = bots.find((b) => b.id === openId);
+  if (found) return found;
+  const shown = bots.filter((b) => !b.archived);
+  return (shown.length > 0 ? shown : bots).reduce<T | null>((best, b) => (best === null || (b.lastAt ?? 0) > (best.lastAt ?? 0) ? b : best), null);
 }

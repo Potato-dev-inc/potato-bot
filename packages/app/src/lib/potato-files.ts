@@ -5,6 +5,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { isTauri } from './cockpit-api';
+import { localized, t } from './i18n';
 
 export type FileEntryKind = 'dir' | 'file' | 'other';
 
@@ -44,19 +45,19 @@ export interface FilesTransport {
   upload(botId: string, dir: string): Promise<string | null>;
 }
 
-const NOT_ON_DESKTOP = 'Files need the Puppet Master desktop app.';
+const NOT_ON_DESKTOP = () => t('Files need the Potato Bot desktop app.');
 
 export const tauriFilesTransport: FilesTransport = {
-  list: (botId, path) => (isTauri() ? invoke<FilesListing>('potato_files_list', { botId, path }) : Promise.reject(new Error(NOT_ON_DESKTOP))),
-  preview: (botId, path) => (isTauri() ? invoke<FilePreview>('potato_files_preview', { botId, path }) : Promise.reject(new Error(NOT_ON_DESKTOP))),
+  list: (botId, path) => (isTauri() ? invoke<FilesListing>('potato_files_list', { botId, path }) : Promise.reject(new Error(NOT_ON_DESKTOP()))),
+  preview: (botId, path) => (isTauri() ? invoke<FilePreview>('potato_files_preview', { botId, path }) : Promise.reject(new Error(NOT_ON_DESKTOP()))),
   download: async (botId, path, name) => {
-    if (!isTauri()) throw new Error(NOT_ON_DESKTOP);
+    if (!isTauri()) throw new Error(NOT_ON_DESKTOP());
     const dest = await save({ defaultPath: name });
     if (!dest) return null;
     return invoke<number>('potato_files_download', { botId, path, dest });
   },
   upload: async (botId, dir) => {
-    if (!isTauri()) throw new Error(NOT_ON_DESKTOP);
+    if (!isTauri()) throw new Error(NOT_ON_DESKTOP());
     const src = await open({ multiple: false, directory: false });
     if (!src || Array.isArray(src)) return null;
     return invoke<string>('potato_files_upload', { botId, dir, src });
@@ -81,7 +82,7 @@ export function parentPath(path: string): string {
 /** The crumbs of a path: `Home`, then one per folder, each with the path it opens. */
 export function crumbs(path: string): { label: string; path: string }[] {
   const parts = path === HOME_PATH ? [] : path.replace(/^~\//, '').split('/').filter(Boolean);
-  const out = [{ label: 'Home', path: HOME_PATH }];
+  const out = [{ label: t('Home'), path: HOME_PATH }];
   let at = HOME_PATH;
   for (const part of parts) {
     at = childPath(at, part);
@@ -101,13 +102,13 @@ export function fileSize(bytes: number): string {
 
 // ---- copy ----------------------------------------------------------------------------------------
 
-export const FILES_COPY = {
+export const FILES_COPY = localized({
   title: 'Files',
   show: 'Show files',
   hide: 'Hide files',
   limits:
     'This is the bot’s home folder on its computer. Folders that start with a dot, and everything outside home, are not shown. Files up to 10 MB can be downloaded or uploaded.',
-  asleep: (name: string) => `${name}’s computer is asleep. Wake it to browse its files.`,
+  asleep: (name: string) => t('{name}’s computer is asleep. Wake it to browse its files.', { name }),
   loading: 'Loading…',
   empty: 'This folder is empty.',
   truncated: 'Only the first 2000 items are shown.',
@@ -118,13 +119,13 @@ export const FILES_COPY = {
   download: 'Download',
   upload: 'Upload a file here',
   uploading: 'Uploading…',
-  downloaded: (name: string) => `Saved ${name} to this PC.`,
-  uploaded: (where: string) => `Uploaded to ${where}.`,
+  downloaded: (name: string) => t('Saved {name} to this PC.', { name }),
+  uploaded: (where: string) => t('Uploaded to {where}.', { where }),
   noPreview: 'No preview. Download it to open it on this PC.',
   previewCut: 'Showing the start of the file.',
   loadFailed: 'Could not load the files.',
   actionFailed: 'That did not work. Try again.',
-} as const;
+});
 
 // ---- the fake ------------------------------------------------------------------------------------
 

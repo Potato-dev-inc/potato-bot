@@ -35,3 +35,12 @@ describe('threadRows: decision cards', () => {
     expect(threadRows([answer('zzz', 'deny')])).toEqual([]);
   });
 });
+
+describe('threadRows: blocked notes', () => {
+  const note = (id: string, text: string) => msg({ id, text, from: { kind: 'note' }, kind: 'note' });
+  const NOKEY = "Add this bot's model key in Settings to talk with Fish.";
+  it('only the latest "add a key" note shows; other notes stay', () => {
+    const rows = threadRows([msg({ id: 'a', text: 'hi' }), note('n1', NOKEY), msg({ id: 'b', text: 'yo' }), note('n2', NOKEY), note('x', 'Now talking as Potato.')]);
+    expect(rows.filter((r) => r.type === 'note').map((r) => r.message.id)).toEqual(['n2', 'x']);
+  });
+});

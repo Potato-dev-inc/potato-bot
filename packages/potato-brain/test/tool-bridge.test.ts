@@ -21,6 +21,8 @@ import { addMcpServerTool, requestConnectorTool } from "../src/core/mcp-tools.ts
 import { askUserTool, requestApprovalTool } from "../src/core/question-tools.ts";
 import { messageUserTool } from "../src/core/message-user-tools.ts";
 import { handOffTool, messageBotTool } from "../src/core/bot-talk-tools.ts";
+import { LIFE_TOOL_NAMES, lifeTools } from "../src/core/life-tools.ts";
+import { wakeTools } from "../src/core/wake-tools.ts";
 import { BRIDGE_MIN_TOOLS, CORE_EXTRA_TOOLS, FIND_TOOL_NAME, USE_TOOL_NAME, searchTools } from "../src/core/tool-bridge.ts";
 import { initialMood } from "../src/persona/mood.ts";
 import type { ChatRequest, ChatResult, Provider, ToolCall, Usage } from "../src/types.ts";
@@ -56,6 +58,8 @@ function fullSet(sent: Array<{ tool: string; args: Record<string, unknown> }>): 
     ...sandboxTools({ call: callHost }),
     ...scratchpadTools({ call: callHost }),
     ...jobTools({ call: callHost }),
+    ...lifeTools({ call: callHost }),
+    ...wakeTools({ call: callHost, where: "dm" }),
     ...scheduleTools({ call: callHost }),
     ...waitTools({ call: callHost }),
     ...historyTools({ call: callHost }),
@@ -201,7 +205,7 @@ test("a hidden tool keeps its own behaviour: a card ends the turn, a refusal fro
   const withCard = extra.map((t) => (t.spec.name === "request_login" ? { ...t, run: () => ({ text: "Waiting for your answer on the card above.", endTurn: true }) } : t));
   const provider = new Scripted([asks(call("c", USE_TOOL_NAME, { name: "request_login", arguments: { site: "https://x.example" } })), says("never reached")]);
   const result = await agentWith(provider, withCard).turn("sign in", OWNER as never);
-  assert.match(result.segments.join(" "), /Waiting for your answer/);
+  assert.match(result.segments.join(" "), /choose on the card above/);
   assert.equal(provider.calls.length, 1, "the turn ended at the card");
 });
 
@@ -223,4 +227,13 @@ test("lent-app tools stay in the list on a long (bridged) owner turn when the ap
   assert.ok(names(lent).includes("app_observe") && names(lent).includes("app_act"), "app tools are in the list, not behind find_tool");
   const notLent = await firstRequest(OWNER, true);
   assert.ok(!names(notLent).includes("app_observe") && !names(notLent).includes("app_act"), "without lend they are not offered at all");
+});
+
+test("the owner's notebook and wake-up tools stay in the list on a long (bridged) turn when the app said so", async () => {
+  const on = names(await firstRequest({ ...OWNER, life: true, watch: true }, true));
+  assert.ok(on.includes(USE_TOOL_NAME), "the list is long enough to be bridged");
+  for (const tool of [...LIFE_TOOL_NAMES, "watch_propose"]) assert.ok(on.includes(tool), `${tool} is in the list, not behind find_tool`);
+  const off = await firstRequest(OWNER, true);
+  assert.ok(!names(off).some((n) => n.startsWith("life_") || n === "watch_propose"), "with the switches off they are not offered at all");
+  assert.ok(!JSON.stringify(off.tools).includes("life_write"), "nor named by find_tool");
 });

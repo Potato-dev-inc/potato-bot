@@ -2,13 +2,13 @@
 
 :root {
   color-scheme: dark;
-  --pm-bg: 27 26 25;
-  --pm-panel: 33 31 30;
-  --pm-raised: 41 39 37;
-  --pm-border: 62 59 56;
+  --pm-bg: 20 20 20;
+  --pm-panel: 28 28 28;
+  --pm-raised: 36 36 36;
+  --pm-border: 56 56 56;
   --pm-accent: 242 154 60;
-  --pm-text: 244 242 239;
-  --pm-muted: 154 150 145;
+  --pm-text: 255 255 255;
+  --pm-muted: 150 150 150;
   --pm-ok: 214 214 214;
   --pm-warn: 180 180 180;
   --pm-err: 255 255 255;

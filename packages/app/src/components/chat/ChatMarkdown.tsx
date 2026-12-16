@@ -1,7 +1,8 @@
 // The agent's own text (a session file) as formatted text: headings, bold, code, lists, quotes, rules and tables.
 // The tree comes from lib/chatMarkdown; every piece is a React element with text children, so no HTML from the
 // message is ever created. Links show their text and keep the address in `title`; they are not clickable.
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { highlight } from '../../lib/syntax';
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseChatMarkdown, type Align, type Block, type Inline, type ListBlock, type ListItem } from '../../lib/chatMarkdown';
 import '../../styles/chat-copy.css';
 
@@ -10,22 +11,33 @@ export interface ChatMarkdownProps {
   /** Given, an http(s) link is a real link that hands its address here (the app's external-link helper) instead of
    *  navigating. Absent, links stay inert text with the address in `title`. Other schemes are never links. */
   onOpenLink?: (url: string) => void;
+  /** Given, every run of plain text (never code) goes through it, so a caller can turn words into chips. Keep it stable (memoised). */
+  decorateText?: (text: string) => ReactNode;
 }
 
 const OpenLink = createContext<((url: string) => void) | undefined>(undefined);
+const Decorate = createContext<((text: string) => ReactNode) | undefined>(undefined);
+
+function TextNode({ text }: { text: string }) {
+  const decorate = useContext(Decorate);
+  return <>{decorate ? decorate(text) : text}</>;
+}
 
 const WEB_URL = /^https?:\/\/[^\s<>"']+$/i;
 
 /** How long the button says "Copied". */
 const COPIED_MS = 1500;
 
-export function ChatMarkdown({ text, onOpenLink }: ChatMarkdownProps) {
+export const ChatMarkdown = memo(function ChatMarkdown({ text, onOpenLink, decorateText }: ChatMarkdownProps) {
+  const blocks = useMemo(() => renderBlocks(safeParse(text)), [text]);
   return (
     <OpenLink.Provider value={onOpenLink}>
-      <div className="ck-chat-md min-w-0 break-words ck-chat-text">{renderBlocks(safeParse(text))}</div>
+      <Decorate.Provider value={decorateText}>
+        <div className="ck-chat-md min-w-0 break-words ck-chat-text">{blocks}</div>
+      </Decorate.Provider>
     </OpenLink.Provider>
   );
-}
+});
 
 /** A link: inert text, or (when the page gave an opener and the address is http or https) a real anchor that hands the
  *  address to the opener. The anchor never navigates on its own. */
@@ -119,8 +131,9 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
   return (
     <div className="ck-chat-md-code-wrap">
       <pre data-lang={lang || undefined} className="ck-chat-md-pre rounded border border-pm-border bg-pm-panel">
-        <code>{text}</code>
+        <code>{highlight(text)}</code>
       </pre>
+      {lang && <span className="ck-chat-md-lang" aria-hidden="true">{lang}</span>}
       <button type="button" className="ck-chat-md-copy" data-copied={copied || undefined} onClick={() => void copy()}>
         {copied ? 'Copied' : 'Copy'}
       </button>
@@ -216,7 +229,7 @@ function renderInlines(nodes: Inline[]): ReactNode[] {
 function renderInline(node: Inline, key: number): ReactNode {
   switch (node.kind) {
     case 'text':
-      return node.text;
+      return <TextNode key={key} text={node.text} />;
     case 'break':
       return <br key={key} />;
     case 'code':

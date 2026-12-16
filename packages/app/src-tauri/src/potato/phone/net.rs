@@ -68,10 +68,16 @@ impl Hosts {
         if host.parse::<IpAddr>().is_ok() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
             return true;
         }
+        self.is_named(authority)
+    }
+
+    /// Only the person's own names (custom address, tunnel, this computer), never a loopback or IP address.
+    pub fn is_named(&self, authority: &str) -> bool {
+        let host = host_only(authority);
         if self.tunnel_starting && host.ends_with(".trycloudflare.com") && host.len() > ".trycloudflare.com".len() {
             return true;
         }
-        [&self.custom, &self.tunnel, &self.machine].into_iter().flatten().any(|h| *h == host)
+        !host.is_empty() && [&self.custom, &self.tunnel, &self.machine].into_iter().flatten().any(|h| *h == host)
     }
 }
 
@@ -217,11 +223,11 @@ mod tests {
 
     #[test]
     fn host_names_are_an_allow_list() {
-        let hosts = Hosts { custom: Some("bot.example.com".into()), tunnel: Some("quiet-fox.trycloudflare.com".into()), machine: Some("ren-pc".into()), tunnel_starting: false };
-        for ok in ["192.168.1.5:1420", "localhost:1420", "[::1]:1420", "10.0.0.2", "phone.local", "bot.example.com", "BOT.example.com:443", "quiet-fox.trycloudflare.com", "ren-pc:1420"] {
+        let hosts = Hosts { custom: Some("bot.example.com".into()), tunnel: Some("quiet-fox.trycloudflare.com".into()), machine: Some("my-pc".into()), tunnel_starting: false };
+        for ok in ["192.168.1.5:1420", "localhost:1420", "[::1]:1420", "10.0.0.2", "phone.local", "bot.example.com", "BOT.example.com:443", "quiet-fox.trycloudflare.com", "my-pc:1420"] {
             assert!(hosts.allows(ok), "{ok}");
         }
-        for bad in ["evil.example.com", "evil.com:1420", "bot.example.com.evil.com", "trycloudflare.com", "other.trycloudflare.com", "", "ren-pc.evil.com"] {
+        for bad in ["evil.example.com", "evil.com:1420", "bot.example.com.evil.com", "trycloudflare.com", "other.trycloudflare.com", "", "my-pc.evil.com"] {
             assert!(!hosts.allows(bad), "{bad}");
         }
         let starting = Hosts { tunnel_starting: true, ..Hosts::default() };

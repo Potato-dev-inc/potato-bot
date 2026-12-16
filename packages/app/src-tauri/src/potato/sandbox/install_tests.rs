@@ -788,3 +788,44 @@ fn recipe_detail_names_the_guest_line_and_keeps_the_clock() {
     assert_eq!(recipe_detail(Some(""), Duration::from_secs(3)), "Starting the recipes \u{b7} 0:03");
     assert_eq!(recipe_detail(None, Duration::from_secs(0)), "Starting the recipes \u{b7} 0:00");
 }
+
+#[test]
+fn panacea_has_its_own_distro_word_session_and_image() {
+    assert_eq!(Desktop::parse("panacea"), Some(Desktop::Panacea));
+    assert_eq!(Desktop::Panacea.word(), "panacea");
+    assert_eq!(Desktop::Panacea.session(), "panacea");
+    assert_eq!(Desktop::Panacea.recipe_id(), "panacea");
+    assert_eq!(Desktop::Panacea.distro().as_str(), "pm-sbx-panacea");
+    for other in [Desktop::Light, Desktop::Xfce, Desktop::Zorin, Desktop::Mint] {
+        assert_eq!(other.distro(), main_name(), "the Ubuntu desktops all live in pm-sbx-main");
+    }
+    assert_eq!(super::image::image_key_for(Desktop::Panacea), Some("panacea"));
+}
+
+#[test]
+fn a_panacea_plan_never_creates_ubuntu_and_its_one_set_up_job_is_chrome() {
+    let opts = InstallOptions::new(Desktop::Panacea.distro(), Desktop::Panacea);
+    for steps in [plan(&opts), image_plan(&opts)] {
+        assert!(!steps.contains(&Step::CreateDistro), "no Ubuntu download");
+        // ApplyRecipes on Panacea runs pm-sbx-chrome-arch.sh (Google's package, on the person's PC), never the apt recipes.
+        let apply = steps.iter().position(|s| *s == Step::ApplyRecipes).expect("Chrome is installed at set up");
+        assert!(steps.iter().position(|s| *s == Step::CopyGuestFiles).unwrap() < apply, "the script comes with the guest files");
+        assert!(apply < steps.iter().position(|s| *s == Step::BootCheck).unwrap());
+    }
+    assert!(plan(&opts).contains(&Step::ImportImage));
+    let mut resume = opts.clone();
+    resume.resume = true;
+    assert!(plan(&resume).contains(&Step::ApplyRecipes) && !plan(&resume).contains(&Step::CreateDistro));
+}
+
+#[test]
+fn a_panacea_install_without_its_image_stops_at_once_and_touches_nothing() {
+    let rig = rig();
+    let opts = InstallOptions::new(Desktop::Panacea.distro(), Desktop::Panacea);
+    let (result, _) = go(&rig, &opts, &AtomicBool::new(false));
+    let error = result.unwrap_err();
+    assert_eq!(error, InstallError::ImageMissing);
+    assert_eq!(error.code(), "SANDBOX_IMAGE_MISSING");
+    let joined = rig.guest.joined().join("\n");
+    assert!(!joined.contains("--install") && !joined.contains("apply-recipe") && !joined.contains("pm-sbx-panacea"), "no distro made: {joined}");
+}

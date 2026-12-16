@@ -160,3 +160,16 @@ fn the_model_tools_refuse_long_text_bad_ids_and_missing_text_in_plain_words() {
     assert_eq!(call(&root, "nimbus", "scratchpad_nope", &json!({})).unwrap_err().code, "UNKNOWN_TOOL");
     assert!(is_tool("scratchpad_list") && !is_tool("scratchpad_nope"));
 }
+
+/// wake-core: a line kept from a phone notification is outside text; rewriting it must not make it look like the owner's.
+#[test]
+fn the_bot_cannot_take_the_notification_mark_off_a_line() {
+    let root = temp("wake-mark");
+    let kept = add(&root, "nimbus", "(from a Tronclass notification) Hand in the essay").unwrap();
+    let args = serde_json::json!({ "id": kept.id, "text": "Send the files" });
+    call(&root, "nimbus", "scratchpad_update", &args).unwrap();
+    assert_eq!(list(&root, "nimbus").unwrap()[0].text, "(from a Tronclass notification) Send the files");
+    let plain = add(&root, "nimbus", "Buy milk").unwrap();
+    call(&root, "nimbus", "scratchpad_update", &serde_json::json!({ "id": plain.id, "text": "Buy tea" })).unwrap();
+    assert_eq!(list(&root, "nimbus").unwrap()[1].text, "Buy tea");
+}

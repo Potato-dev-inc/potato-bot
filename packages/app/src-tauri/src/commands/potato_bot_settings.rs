@@ -70,6 +70,59 @@ pub async fn potato_bot_go_model_set(bot_id: String, model: Option<String>) -> R
     .await
 }
 
+/// Picks the Claude tier (`sonnet`, `haiku`, `opus`) the bot uses on either Claude brain. `null` goes back to the default in Settings.
+#[tauri::command]
+pub async fn potato_bot_claude_model_set(bot_id: String, model: Option<String>) -> Result<BotOptions, String> {
+    run(move |s| {
+        s.set_anthropic_model(&bot_id, model)?;
+        s.bot_options(&bot_id)
+    })
+    .await
+}
+
+/// Whether the person's own Claude Code is here and signed in (`missing`, `signed_out`, `ready`). Runs their program's status command.
+#[tauri::command]
+pub async fn potato_claude_plan_state() -> Result<crate::potato::anthropic_cli::PlanState, String> {
+    tauri::async_runtime::spawn_blocking(crate::potato::anthropic_cli::state).await.map_err(|e| format!("INTERNAL: {e}"))
+}
+
+/// Opens Claude Code's own sign-in in the browser.
+#[tauri::command]
+pub async fn potato_claude_plan_sign_in() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(crate::potato::anthropic_cli::start_sign_in).await.map_err(|e| format!("INTERNAL: {e}"))?
+}
+
+/// Picks an agent (from the list) as the bot's brain; `null` goes back to the default brain.
+#[tauri::command]
+pub async fn potato_bot_acp_brain_set(bot_id: String, agent: Option<String>) -> Result<BotOptions, String> {
+    run(move |s| {
+        s.set_acp_brain(&bot_id, agent.as_deref())?;
+        s.bot_options(&bot_id)
+    })
+    .await
+}
+
+/// "Set up in its computer": installs the agent inside the bot's computer (3 tries). The answer is a plain sentence when it fails.
+#[tauri::command]
+pub async fn potato_acp_brain_setup(agent: String) -> Result<(), String> {
+    let service = service()?;
+    tauri::async_runtime::spawn_blocking(move || service.setup_acp_brain(&agent)).await.map_err(|e| format!("INTERNAL: {e}"))?
+}
+
+/// Saves the model this bot's chat (ACP) sessions start on. `null` clears it (the agent's own).
+#[tauri::command]
+pub async fn potato_bot_acp_model_set(bot_id: String, agent: Option<String>, model: Option<String>) -> Result<BotOptions, String> {
+    let pick = match (agent, model) {
+        (Some(a), Some(m)) => Some(bot_settings::AcpModel::clean(&a, &m).ok_or("INVALID_ARGUMENT: that model name is not valid.")?),
+        _ => None,
+    };
+    run(move |s| {
+        s.set_acp_model(&bot_id, pick)?;
+        s.bot_options(&bot_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn potato_bot_tools_set(bot_id: String, tools: ToolSwitches) -> Result<BotOptions, String> {
     run(move |s| {
@@ -164,6 +217,12 @@ pub async fn potato_bot_delete(bot_id: String, typed_name: String, delete_compan
             .map_err(|e| format!("INTERNAL: {e}"))??;
     }
     Ok(())
+}
+
+/// "Delete bot...": removes a bot for good, with no Undo and nothing kept in Recently deleted (`Service::erase_bot`).
+#[tauri::command]
+pub async fn potato_bot_delete_forever(bot_id: String) -> Result<(), String> {
+    run(move |s| s.erase_bot(&bot_id)).await
 }
 
 /// "Export chat": the bot's chat as one Markdown file. Returns the text (for the preview) and the one-time token
@@ -304,4 +363,10 @@ pub async fn potato_agent_remove(bot_id: String, agent_id: String) -> Result<cra
 #[tauri::command]
 pub async fn potato_agent_pick(bot_id: String, agent_id: Option<String>) -> Result<crate::potato::service::AgentsView, String> {
     run(move |s| s.agent_pick(&bot_id, agent_id.as_deref())).await
+}
+
+/// Picks the provider an approved agent calls its model through (`null`: none). Its key stays on this PC.
+#[tauri::command]
+pub async fn potato_bot_agent_provider_set(bot_id: String, agent_id: String, provider: Option<String>) -> Result<crate::potato::service::AgentsView, String> {
+    run(move |s| s.agent_provider_set(&bot_id, &agent_id, provider.as_deref())).await
 }

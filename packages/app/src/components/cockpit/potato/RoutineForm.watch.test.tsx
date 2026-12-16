@@ -73,10 +73,11 @@ describe('the watch box in the New routine form', () => {
 
   it('says in plain words that the look is free, that the first look only remembers, and what a check may be', async () => {
     await openForm();
-    expect(host.querySelector('form')?.textContent).toContain('looks at the check below with no cost');
-    expect(host.querySelector('form')?.textContent).toContain('The first look just remembers what it saw');
+    expect(host.querySelector('form')?.textContent).not.toContain('looks at the check below'); // no "check below" until there is one
     await click(watchBox());
     const form = host.querySelector('form')!.textContent ?? '';
+    expect(form).toContain('looks at the check below with no cost');
+    expect(form).toContain('The first look just remembers what it saw');
     expect(form).toContain('What to watch');
     expect(form).toContain('A command that only looks');
     expect(form).toContain('Nothing that changes things.');

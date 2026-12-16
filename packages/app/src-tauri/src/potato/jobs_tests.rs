@@ -255,15 +255,38 @@ fn the_spending_is_added_to_a_running_job_only() {
     assert_eq!(load(&root, "nimbus").unwrap().spent_nano, before, "a finished job spends nothing more");
 }
 
+fn steps(n: u64) -> Job {
+    Job { steps_total: n, ..Job::default() }
+}
+
+#[test]
+fn the_stop_note_names_the_limits_after_keep_going() {
+    let job = Job { extra_ms: MAX_JOB_MS, extra_nano: MAX_JOB_NANO, ..Job::default() };
+    assert!(stop_note("Nimbus", reason::TIME_LIMIT, &job).contains("time limit of 8 hours"));
+    assert!(stop_note("Nimbus", reason::MONEY_LIMIT, &job).contains("spending limit of $10.00"));
+}
+
+#[test]
+fn the_job_view_carries_worked_time_and_steps_not_wall_time() {
+    let root = temp("viewworked");
+    let mut job = started(&root);
+    job.spent_ms = 90_000;
+    job.steps_total = 3;
+    job.turn_started_ms = Some(5_000);
+    save(&root, "nimbus", &job).unwrap();
+    let v = view(&root, "nimbus").unwrap();
+    assert_eq!((v.worked_ms, v.turn_started_ms, v.steps_total), (90_000, Some(5_000), 3));
+}
+
 #[test]
 fn every_stop_reason_has_a_plain_note_with_the_steps_finished() {
-    assert_eq!(stop_note("Nimbus", reason::TIME_LIMIT, 0), "Nimbus's job stopped: it reached the time limit of 4 hours.");
-    assert_eq!(stop_note("Nimbus", reason::MONEY_LIMIT, 1), "Nimbus's job stopped: it reached the spending limit of $5.00. 1 step was finished.");
-    assert_eq!(stop_note("Nimbus", reason::NO_PROGRESS, 7), "Nimbus's job stopped: 3 turns in a row finished nothing new. 7 steps were finished.");
-    assert!(stop_note("Nimbus", reason::DAILY_LIMIT, 0).contains("today's limit"));
-    assert!(stop_note("Nimbus", reason::PAUSED, 0).contains("paused"));
-    assert_eq!(stop_note("Nimbus", reason::STOPPED_BY_YOU, 0), "Nimbus's job was stopped.");
-    assert!(stop_note("Nimbus", reason::CANNOT_START, 0).contains("could not start"));
+    assert_eq!(stop_note("Nimbus", reason::TIME_LIMIT, &steps(0)), "Nimbus's job stopped: it reached the time limit of 4 hours.");
+    assert_eq!(stop_note("Nimbus", reason::MONEY_LIMIT, &steps(1)), "Nimbus's job stopped: it reached the spending limit of $5.00. 1 step was finished.");
+    assert_eq!(stop_note("Nimbus", reason::NO_PROGRESS, &steps(7)), "Nimbus's job stopped: 3 turns in a row finished nothing new. 7 steps were finished.");
+    assert!(stop_note("Nimbus", reason::DAILY_LIMIT, &steps(0)).contains("today's limit"));
+    assert!(stop_note("Nimbus", reason::PAUSED, &steps(0)).contains("paused"));
+    assert_eq!(stop_note("Nimbus", reason::STOPPED_BY_YOU, &steps(0)), "Nimbus's job was stopped.");
+    assert!(stop_note("Nimbus", reason::CANNOT_START, &steps(0)).contains("could not start"));
 }
 
 #[test]

@@ -7,46 +7,159 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  width: var(--potato-panel-w, 384px);
+  width: var(--potato-panel-w, 320px);
   min-width: 320px;
   max-width: max(320px, calc(100% - var(--potato-list-shown, 240px) - 320px));
   min-height: 0;
   background: var(--bg-side);
   border-left: 1px solid var(--sep);
+  animation: ck-potato-panel-in 180ms var(--ease);
+}
+@keyframes ck-potato-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cockpit .ck-potato-panel {
+    animation: none;
+  }
 }
 .cockpit .ck-potato-botpanel {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  font-size: 13px;
+  font-size: 14px;
 }
+/* A big face over the name, both centred; the close button sits in the top corner. */
 .cockpit .ck-potato-panel-head {
+  position: relative;
   flex: none;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  height: 52px;
-  padding: 0 10px 0 16px;
+  gap: 14px;
+  padding: 60px 16px 12px;
+}
+.cockpit .ck-potato-panel-head > .ck-icon-btn {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--fill-hover);
+  color: var(--label);
+}
+.cockpit .ck-potato-panel-face,
+.cockpit .ck-potato-panel-head > .ck-potato-tile-face {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
+  background: var(--fill-hover);
+}
+.cockpit .ck-potato-panel-face {
+  background: none;
+}
+.cockpit .ck-potato-panel-head > .ck-potato-tile-face--group {
+  display: flex;
 }
 .cockpit .ck-potato-panel-title {
-  flex: 1;
-  min-width: 0;
+  max-width: 100%;
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 17px;
   font-weight: 600;
   color: var(--label);
 }
+/* Quiet text tabs: only the chosen one has a raised fill. */
 .cockpit .ck-potato-panel-tabs {
   flex: none;
-  padding: 0 16px 12px;
+  display: flex;
+  justify-content: center;
+  padding: 4px 8px 18px;
+}
+.cockpit .ck-potato-panel-tabs .ck-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+}
+.cockpit .ck-potato-panel-tabs .ck-seg-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 6px;
+  font-size: 12.5px;
+  color: var(--label-3);
+}
+/* Six tabs (Life is on): tighter, so the row fits the narrowest panel (320px). */
+.cockpit .ck-potato-panel-tabs:has(.ck-seg-btn:nth-of-type(6)) {
+  padding-inline: 0;
+}
+.cockpit .ck-potato-panel-tabs:has(.ck-seg-btn:nth-of-type(6)) .ck-seg {
+  gap: 0;
+}
+.cockpit .ck-potato-panel-tabs:has(.ck-seg-btn:nth-of-type(6)) .ck-seg-btn {
+  padding: 0 4px;
+  font-size: 12px;
+}
+.cockpit .ck-potato-panel-tabs .ck-seg-btn[aria-selected='true'] {
+  color: var(--label);
+}
+.cockpit .ck-potato-panel-tabs .ck-seg-pill {
+  top: 0;
+  bottom: 0;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.cockpit .ck-potato-panel-tabs .ck-seg-pill::after {
+  display: none;
+}
+/* The group panel. */
+.cockpit .ck-potato-roompanel-note {
+  margin: 0 0 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.cockpit .ck-potato-roompanel-label {
+  margin: 16px 0 6px;
+  font-size: 12px;
+}
+.cockpit .ck-potato-roompanel-card {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--sep);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.cockpit .ck-potato-roompanel-members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cockpit .ck-potato-roompanel-member {
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 12px;
+}
+.cockpit .ck-potato-roompanel-member .ck-row-title {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 600;
 }
 .cockpit .ck-potato-panel-body {
   flex: 1;
   min-height: 0;
+  overscroll-behavior: contain;
   padding: 4px 16px 16px;
 }
 .cockpit .ck-potato-panel-empty {
@@ -384,7 +497,7 @@
   cursor: pointer;
 }
 .cockpit .ck-potato-lend-choice.is-disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 .cockpit .ck-potato-lend-thumb {
@@ -435,6 +548,8 @@
   line-height: 1.5;
   color: var(--label-2);
 }
+.cockpit .ck-potato-computer-toolsoff strong { color: var(--label); font-weight: 600; }
+.cockpit .ck-potato-computer-toolsoff p { margin: 2px 0 8px; }
 .cockpit .ck-potato-link {
   padding: 0;
   border: 0;

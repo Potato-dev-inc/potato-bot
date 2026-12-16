@@ -161,7 +161,7 @@ describe('ThreadView', () => {
     const card = msg({ text: 'fix the build', kind: 'helper_card', requestId: 'r1', project: 'demo-a' });
     const { props, transport } = setup({ messages: [card] });
     await act(async () => root.render(<ThreadView {...props} />));
-    expect(host.textContent).toContain('Fish wants a helper: fix the build');
+    expect(host.textContent).toContain('Fish wants to start an agent: fix the build');
     await act(async () => buttonByText(host, 'Not now')!.click());
     expect(transport.calls.find((c) => c.method === 'helperDecline')?.args).toEqual(['fish', 'r1']);
     expect(transport.calls.some((c) => c.method === 'helperStart')).toBe(false);
@@ -196,7 +196,7 @@ describe('ThreadView', () => {
   it('shows the brain card above the box when there is no key', async () => {
     const { props } = setup({ bot: bot({ brainState: 'needs_key' }) });
     await act(async () => root.render(<ThreadView {...props} />));
-    expect(host.textContent).toContain("Add this bot's model key in Settings to talk with Fish.");
+    expect(host.textContent).toContain('Fish needs an AI key to reply. Add one to start chatting.');
   });
 
   it('through my agents: no mood, no voice, no composer, and the plain line', async () => {

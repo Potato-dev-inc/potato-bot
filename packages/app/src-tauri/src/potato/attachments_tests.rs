@@ -95,7 +95,7 @@ fn refuses_empty_files_bad_base64_binary_and_a_picture_that_is_not_one() {
     let junk = Incoming { name: "j.txt".into(), kind: "text".into(), data: "***not base64***".into() };
     assert!(save_all(&root, "nimbus", &[junk], 1).unwrap_err().message.contains("could not be read"));
     let exe = Incoming { name: "run.txt".into(), kind: "text".into(), data: b64(b"MZ\x90\x00\x03\x00") };
-    assert!(save_all(&root, "nimbus", &[exe], 1).unwrap_err().message.contains("not a text file"));
+    assert!(save_all(&root, "nimbus", &[exe], 1).unwrap_err().message.contains("plain text file"));
     let fake = Incoming { name: "cat.png".into(), kind: "image".into(), data: b64(b"just words") };
     assert!(save_all(&root, "nimbus", &[fake], 1).unwrap_err().message.contains("not a picture"));
     let latin1 = Incoming { name: "l.txt".into(), kind: "text".into(), data: b64(&[0x68, 0xE9, 0x6C, 0x6C, 0x6F]) };
@@ -153,7 +153,7 @@ fn a_long_text_file_is_cut_to_fit_and_says_so_and_the_message_never_passes_the_c
 fn a_file_that_leaves_no_room_is_named_but_not_quoted_and_too_many_words_are_refused() {
     let root = temp("room");
     let saved = save_all(&root, "nimbus", &[text_file("a.txt", &"z".repeat(5000))], 3).unwrap();
-    let almost_full = "w".repeat(MAX_MESSAGE_CHARS - 120);
+    let almost_full = "w".repeat(MAX_MESSAGE_CHARS - 150);
     let message = compose(&almost_full, &saved).unwrap();
     assert!(message.chars().count() <= MAX_MESSAGE_CHARS);
     assert!(message.contains("saved at attachments/3-1-a.txt on the PC (your computer is off)]"));
@@ -317,4 +317,21 @@ fn the_sweep_removes_old_files_directly_in_the_folder_and_nothing_else() {
     assert!(beside.exists());
     // A folder that is not there is fine.
     assert_eq!(sweep_dir(&root.join("nope"), now_ms(), KEEP_MS), 0);
+}
+
+#[test]
+fn the_thread_shows_a_chip_not_the_path_or_the_file_text_and_the_brain_still_gets_both() {
+    let rig = super::service_tests::Rig::ready("attach_chip");
+    let root = rig.svc.root().to_path_buf();
+    let file = Incoming { name: "note.txt".into(), kind: "text".into(), data: base64::engine::general_purpose::STANDARD.encode(b"the secret word is plum") };
+    let prepared = prepare(&root, "nimbus", "What does it say?", &[file], 5, None).unwrap();
+    rig.svc.send_with_files("nimbus", &prepared).unwrap();
+    let mine = rig.thread().into_iter().rev().find(|m| m.from.kind == super::store::FromKind::You).unwrap();
+    assert_eq!(mine.text, "What does it say?");
+    assert_eq!(mine.attachments.len(), 1);
+    assert_eq!(mine.attachments[0].name, "note.txt");
+    assert!(!mine.text.contains("attachments/") && !mine.text.contains("plum"));
+    let (items, _) = rig.inbox(0);
+    let sent = items.iter().filter(|i| i["type"] == "send").last().unwrap().to_string();
+    assert!(sent.contains("the secret word is plum") && sent.contains("Its text is quoted below"), "{sent}");
 }

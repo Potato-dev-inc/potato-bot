@@ -197,3 +197,15 @@ test("parseRoomItem rejects a wrong conversation id, a stranger as me, and a big
   assert.equal(parseRoomItem(wire({ type: "send" })), null);
   assert.equal(parseRoomItem("room"), null);
 });
+
+test("wake-core: a line the app gave to this bot alone is answered in mentions mode, with the notification as fenced context", async () => {
+  const record = "<notification_data>\nShopee: order 12\n</notification_data>";
+  const p = parseRoomItem(wire({ mode: "mentions", only: true, outside: true, record }));
+  assert.ok(p);
+  assert.deepEqual([p.meta.only, p.meta.outside, p.meta.record], [true, true, record]);
+  const seen: string[] = [];
+  const t = { typing() {}, post() {}, pass() { seen.push("pass"); }, fail() { seen.push("fail"); } };
+  const runner = new RoomRunner({ transport: t, now: () => 1, turn: async (x) => { seen.push(x.context.slice(-record.length)); return null; } });
+  await runner.onLine(p.facts, p.meta);
+  assert.deepEqual(seen, [record, "pass"], "the turn ran");
+});

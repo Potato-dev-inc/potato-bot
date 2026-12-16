@@ -1,4 +1,5 @@
 // Questions an agent asks the human through the `ask_user` MCP tool (see docs/features/ask-user.md).
+import { t } from './i18n';
 // Shape mirrors the Rust `questions::Question` (snake_case, as served by the bridge).
 
 export interface QuestionChoice {
@@ -102,16 +103,16 @@ export function isLive(q: Question, now: number): boolean {
 
 /** "8 min", "under a minute", "2 h": a short, rounded-up time left. */
 export function timeLeftText(ms: number): string {
-  if (ms <= 60_000) return 'under a minute';
+  if (ms <= 60_000) return t('under a minute');
   const minutes = Math.ceil(ms / 60_000);
-  if (minutes <= 90) return `${minutes} min`;
-  return `${Math.round(minutes / 60)} h`;
+  if (minutes <= 90) return t('{n} min', { n: minutes });
+  return t('{n} h', { n: Math.round(minutes / 60) });
 }
 
 /** "Claude stops waiting in 8 min": how long the asking agent will still wait for an answer. */
 export function waitCaption(q: Question, now: number, paneName?: string): string {
-  const who = q.agent?.trim() || paneName || 'The agent';
+  const who = q.agent?.trim() || paneName || t('The agent');
   const left = q.expires_at_ms - now;
-  if (left <= 0) return `${who} has stopped waiting`;
-  return `${who} stops waiting in ${timeLeftText(left)}`;
+  if (left <= 0) return t('{who} has stopped waiting', { who });
+  return t('{who} stops waiting in {time}', { who, time: timeLeftText(left) });
 }

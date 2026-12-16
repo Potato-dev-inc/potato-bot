@@ -331,6 +331,56 @@ fn the_guest_update_script_goes_in_on_stdin_and_no_argument_holds_a_line_break()
 }
 
 #[test]
+fn a_panacea_made_from_an_image_without_labwc_says_so_and_does_not_start() {
+    let guest = FakeGuest::with_installed("pm-sbx-panacea");
+    guest.st.lock().no_labwc = true;
+    let folder = Scratch::new("sbxold");
+    let lifecycle = Lifecycle::new(guest.wsl(), SandboxName::panacea())
+        .with_timing(Timing::instant())
+        .with_ports(6080, 0)
+        .with_view_only_port(6090)
+        .with_guest_files(GuestFiles::new(&folder.0));
+    let error = lifecycle.ensure_ready(0).unwrap_err();
+    assert_eq!(error, super::lifecycle::LifecycleError::NotReady(super::lifecycle::OLD_PANACEA_IMAGE.to_string()));
+    assert!(error.message().contains("Remove Panacea"), "{}", error.message());
+    assert!(!guest.joined().iter().any(|c| c.contains("pm-sbx-start-desktop start")), "nothing was started on the old image");
+}
+
+#[test]
+fn a_fill_first_stops_the_pm_users_other_programs_as_root_and_refuses_when_that_fails() {
+    let rig = rig(false, 0);
+    rig.sandbox.install(&InstallOptions::new(SandboxName::main(), Desktop::Xfce), &mut |_| {}).unwrap();
+    rig.sandbox.start().unwrap();
+    // the start took the desktop's own programs once, as root, with the script on stdin
+    assert!(rig.guest.st.lock().quiet_calls.iter().all(|c| c == "snapshot") && !rig.guest.st.lock().quiet_calls.is_empty());
+    rig.sandbox.quiet_for_fill().unwrap();
+    assert_eq!(rig.guest.st.lock().quiet_calls.last().map(String::as_str), Some("fill"));
+    let calls = rig.guest.calls();
+    let fill = calls.iter().rev().find(|c| c.args.last().is_some_and(|a| a == "fill")).unwrap();
+    assert!(matches!(&fill.verb, super::wsl::Verb::Guest { user: super::wsl::GuestUser::Root, .. }), "as root, so nothing the bot can write runs with its power");
+    assert!(String::from_utf8_lossy(fill.stdin.as_deref().unwrap()).contains("def fill("), "the script goes in on stdin");
+    // a refusal from the script (a program that would not stop, a stranger on the control port) is a refusal to fill
+    rig.guest.st.lock().quiet_reply = "{\"ok\": false, \"code\": 5, \"message\": \"Another program is connected to the browser's control port.\"}".to_string();
+    let err = rig.sandbox.quiet_for_fill().unwrap_err();
+    assert_eq!(err.code, "VAULT_NOT_ISOLATED");
+    assert!(err.message.contains("connected to the browser's control port") && err.message.contains("Nothing was filled"), "{}", err.message);
+    // an answer that is not the script's (a crash) is a refusal too
+    rig.guest.st.lock().quiet_reply = "Traceback".to_string();
+    assert_eq!(rig.sandbox.quiet_for_fill().unwrap_err().code, "VAULT_NOT_ISOLATED");
+}
+
+#[test]
+fn the_sign_in_card_can_fill_only_where_chrome_and_the_page_tool_are() {
+    let rig = rig(false, 0);
+    rig.sandbox.install(&InstallOptions::new(SandboxName::main(), Desktop::Xfce), &mut |_| {}).unwrap();
+    assert!(rig.sandbox.can_sign_in(), "a computer that is off is not asked: that would start it");
+    rig.sandbox.start().unwrap();
+    assert!(rig.sandbox.can_sign_in());
+    rig.guest.st.lock().no_chrome = true;
+    assert!(!rig.sandbox.can_sign_in());
+}
+
+#[test]
 fn every_agent_turn_ends_by_killing_the_agents_user_and_checking_none_is_left() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;

@@ -67,7 +67,7 @@ for (const f of readdirSync(join(res, 'potato-sandbox/recipes')).filter((n) => n
 // Node.js, so nobody has to install it (fetch-node.mjs puts it here).
 need('resources/node/node.exe');
 // The phone web app, served by the phone server.
-for (const f of ['index.html', 'app.js', 'net.js', 'i18n.js', 'style.css', 'sw.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png']) need(`resources/phone/${f}`);
+for (const f of ['index.html', 'app.js', 'net.js', 'i18n.js', 'life.js', 'today.js', 'wakecard.js', 'wakecard.css', 'md.js', 'theme.js', 'characters.js', 'themes.css', 'themes-light.css', 'style.css', 'paper.css', 'sw.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) need(`resources/phone/${f}`);
 // cloudflared, for the phone's away-from-home tunnel (fetch-cloudflared.mjs puts it here).
 need('resources/bin/cloudflared.exe');
 // The languages: the app's Traditional Chinese dictionary is compiled into the web UI (dist), and the phone page carries both tables.

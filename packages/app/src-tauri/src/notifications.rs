@@ -16,19 +16,29 @@ fn last_shown() -> &'static Mutex<HashMap<String, Instant>> {
 
 /// A bot replied. `enabled` is its "When it replies" choice.
 pub fn bot_reply(bot_id: &str, name: &str, text: &str, enabled: bool) {
+    if allowed(bot_id, enabled) {
+        show(&format!("{name} replied"), &crate::redact::text(text).to_string());
+    }
+}
+
+/// A routine run ended. Same switch and same one-a-minute limit as a reply; the text is the caller's short line.
+pub fn routine_ended(bot_id: &str, title: &str, body: &str, enabled: bool) {
+    if allowed(bot_id, enabled) {
+        show(&crate::redact::text(title).to_string(), &crate::redact::text(body).to_string());
+    }
+}
+
+fn allowed(bot_id: &str, enabled: bool) -> bool {
     if !enabled {
-        return;
+        return false;
     }
-    {
-        let mut last = last_shown().lock();
-        let now = Instant::now();
-        if last.get(bot_id).is_some_and(|at| now.duration_since(*at) < MIN_GAP) {
-            return;
-        }
-        last.insert(bot_id.to_string(), now);
+    let mut last = last_shown().lock();
+    let now = Instant::now();
+    if last.get(bot_id).is_some_and(|at| now.duration_since(*at) < MIN_GAP) {
+        return false;
     }
-    let body = format!("{}", crate::redact::text(text));
-    show(&format!("{name} replied"), &body);
+    last.insert(bot_id.to_string(), now);
+    true
 }
 
 fn quote(text: &str) -> String {

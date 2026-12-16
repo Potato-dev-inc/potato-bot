@@ -40,6 +40,7 @@ fn new_card(kind: Kind, action: &str, choices: &[&str]) -> cards::New {
         connector: None,
         login: None,
         mcp_add: None,
+        vault: None,
         speaker: "Nimbus".into(),
         home: None,
     }
@@ -60,6 +61,11 @@ fn the_bot_list_has_a_last_line_a_state_and_needs_you() {
     assert_eq!(nimbus["lastLine"], "ok", "the last line is what the bot said last");
     assert_eq!(nimbus["state"], "idle");
     assert_eq!(nimbus["openCards"], 0);
+    assert_eq!(nimbus.get("quiet"), None, "a bot that notifies on replies is not quiet");
+    crate::potato::notify::set(rig.svc.root(), "nimbus", crate::potato::notify::Notify::NeedsYou).unwrap();
+    let (_, q) = get(&k, &token, "/api/bots");
+    assert_eq!(q["bots"].as_array().unwrap().iter().find(|b| b["id"] == "nimbus").unwrap()["quiet"], true);
+    crate::potato::notify::set(rig.svc.root(), "nimbus", crate::potato::notify::Notify::Reply).unwrap();
     assert!(v["rev"].as_u64().unwrap() >= 1 && v["paused"] == json!(false) && v["rooms"].is_array());
 
     ask(&rig, "a-1");
@@ -128,13 +134,107 @@ fn a_photo_is_saved_in_the_bots_folder_and_the_bot_is_told() {
     let (status, v) = post(&k, &token, "/api/bots/nimbus/send", json!({"text": "what is this?", "files": [{"name": "look.png", "kind": "image", "data": PNG}]}));
     assert_eq!(status, 200, "{v}");
     let last = rig.thread().into_iter().rev().find(|m| m.text.contains("what is this?")).unwrap();
-    assert!(last.text.contains("[Attached image: look.png"), "{}", last.text);
+    assert_eq!(last.text, "what is this?", "the thread shows the words only");
+    assert_eq!(last.attachments.len(), 1);
+    assert_eq!(last.attachments[0].name, "look.png");
+    assert!(last.attachments[0].file.ends_with("-look.png"), "{:?}", last.attachments);
     // Something that is not an image, and five files, are refused and nothing is kept.
     let (bad, _) = post(&k, &token, "/api/bots/nimbus/send", json!({"text": "x", "files": [{"name": "a.exe", "kind": "image", "data": "AAAA"}]}));
     assert_eq!(bad, 400);
     let too_many: Vec<_> = (0..5).map(|i| json!({"name": format!("{i}.png"), "kind": "image", "data": PNG})).collect();
     assert_eq!(post(&k, &token, "/api/bots/nimbus/send", json!({"text": "x", "files": too_many})).0, 400);
     assert_eq!(post(&k, &token, "/api/bots/nimbus/send", json!({"text": "x", "files": "nope"})).0, 400);
+}
+
+#[test]
+fn a_chat_picture_is_served_to_a_signed_in_phone_and_only_pictures() {
+    use base64::Engine as _;
+    let (rig, k, token) = setup("phone-pics");
+    // A sent photo: the saved name is in the message line, and the file comes back as the same bytes.
+    post(&k, &token, "/api/bots/nimbus/send", json!({"text": "look", "files": [{"name": "look.png", "kind": "image", "data": PNG}]}));
+    let name = rig.thread().into_iter().rev().find(|m| !m.attachments.is_empty()).unwrap().attachments[0].file.clone();
+    let r = k.authed(&token, "GET", &format!("/api/bots/nimbus/attachment/{name}"), "");
+    assert_eq!((r.status, r.content_type.as_str()), (200, "image/png"));
+    assert_eq!(r.body, base64::engine::general_purpose::STANDARD.decode(PNG).unwrap());
+    // A picture the bot made.
+    let png = base64::engine::general_purpose::STANDARD.decode(PNG).unwrap();
+    let a = crate::potato::artifacts::put(&rig.root, "nimbus", "chart.png", &png, 5_000).unwrap();
+    assert_eq!(k.authed(&token, "GET", &format!("/api/bots/nimbus/artifact/{}", a.id), "").status, 200);
+    // Not a phone that signed in; not a path; not a picture; not a file that is not there.
+    assert_eq!(k.authed("wrong", "GET", &format!("/api/bots/nimbus/attachment/{name}"), "").status, 401);
+    for bad in ["..%2Fsecret.png", "..", ".hidden.png", "a%2Fb.png", "nope.png", "NUL", "CON", "COM1", "PRN.png", "AUX", "a%00.png", "a%5Cb.png", "%2E%2E"] {
+        assert_eq!(k.authed(&token, "GET", &format!("/api/bots/nimbus/attachment/{bad}"), "").status, 404, "{bad}");
+    }
+    assert_eq!(k.authed(&token, "GET", "/api/bots/..%2Fnimbus/attachment/x.png", "").status, 404);
+    let html = crate::potato::artifacts::put(&rig.root, "nimbus", "page.html", b"<script>alert(1)</script>", 5_000).unwrap();
+    assert_eq!(k.authed(&token, "GET", &format!("/api/bots/nimbus/artifact/{}", html.id), "").status, 404, "only pictures");
+    let dir = rig.root.join("brain").join("nimbus").join("attachments");
+    std::fs::write(dir.join("2-1-my photo.png"), &png).unwrap();
+    assert_eq!(k.authed(&token, "GET", "/api/bots/nimbus/attachment/2-1-my%20photo.png", "").status, 200, "a name with a space");
+    std::fs::write(dir.join("3-1-螢幕截圖.png"), &png).unwrap();
+    assert_eq!(k.authed(&token, "GET", "/api/bots/nimbus/attachment/3-1-%E8%9E%A2%E5%B9%95%E6%88%AA%E5%9C%96.png", "").status, 200, "a name in Chinese");
+    assert_eq!(k.authed(&token, "GET", "/api/bots/nimbus/attachment/3-1-a%3Ab.png", "").status, 404, "no colon");
+    std::fs::write(dir.join("1-1-fake.png"), b"<svg onload=alert(1)>").unwrap();
+    assert_eq!(k.authed(&token, "GET", "/api/bots/nimbus/attachment/1-1-fake.png", "").status, 404, "bytes decide, not the name");
+}
+
+#[test]
+fn a_file_the_bot_sent_downloads_in_any_kind_old_rows_get_a_card_and_a_missing_file_says_so() {
+    use crate::potato::store::{self, FromKind, MsgKind, Message};
+    let (rig, k, token) = setup("phone-files");
+    let put = |name: &str, bytes: &[u8]| crate::potato::artifacts::put(&rig.root, "nimbus", name, bytes, 5_000).unwrap();
+    let video = put("clip.mp4", b"   ftypmp42");
+    let doc = put("page.html", b"<script>alert(1)</script>");
+    // Any kind comes back as the same bytes; the type is picked from the name, html is never served as a page.
+    let r = k.authed(&token, "GET", &format!("/api/bots/nimbus/file/{}?dl=1", video.id), "");
+    assert_eq!((r.status, r.content_type.as_str()), (200, "video/mp4"));
+    assert!(r.headers.iter().any(|(n, v)| n == "content-disposition" && v.contains("clip.mp4")));
+    let has = |n: &str, v: &str| r.headers.iter().any(|(a, b)| a.eq_ignore_ascii_case(n) && b.contains(v));
+    assert!(has("x-content-type-options", "nosniff") && has("cache-control", "no-store") && has("content-security-policy", "sandbox"), "{:?}", r.headers);
+    let r = k.authed(&token, "GET", &format!("/api/bots/nimbus/file/{}", doc.id), "");
+    assert_eq!((r.status, r.content_type.as_str()), (200, "application/octet-stream"));
+    // Not signed in, a traversal attempt, another bot's folder, an unknown id, a file deleted from the folder.
+    assert_eq!(k.authed("wrong", "GET", &format!("/api/bots/nimbus/file/{}", video.id), "").status, 401);
+    for bad in ["..", "..%2F..%2Fsecret", "%2E%2E%2Findex", "a%5Cb", "a-000000000000", "%00"] {
+        assert_eq!(k.authed(&token, "GET", &format!("/api/bots/nimbus/file/{bad}"), "").status, 404, "{bad}");
+    }
+    assert_eq!(k.authed(&token, "GET", &format!("/api/bots/..%2Fnimbus/file/{}", video.id), "").status, 404);
+    assert_eq!(k.authed(&token, "GET", &format!("/api/bots/other/file/{}", video.id), "").status, 404);
+    // Chat rows: a new card, an older row with only the "Sent a file" text, a name nobody kept, and a card whose file is gone.
+    let said = |text: &str, card: Option<store::FileCard>| {
+        let mut m = Message::new(6_000, FromKind::Bot, Some("Nimbus"), MsgKind::Text, text);
+        m.file = card;
+        store::append_message(&rig.root, crate::potato::service_card_tests::DM, m, None).unwrap();
+    };
+    said("Sent a file: clip.mp4", Some(store::FileCard { id: video.id.clone(), name: video.name.clone(), kind: video.kind, size: video.size }));
+    said("Sent a file: CLIP.mp4
+the short cut", None);
+    said("Sent a file: lost.zip", None);
+    let page = put("gone.pdf", b"%PDF-1.4");
+    said("Sent a file: gone.pdf", Some(store::FileCard { id: page.id.clone(), name: page.name.clone(), kind: page.kind, size: page.size }));
+    std::fs::remove_file(rig.root.join("artifacts").join("nimbus").join(&page.file)).unwrap();
+    // A newer clip.mp4 kept after the old row was written is not the file that row sent.
+    crate::potato::artifacts::put(&rig.root, "nimbus", "clip.mp4", b"later", 9_000).unwrap();
+    let (_, v) = get(&k, &token, "/api/bots/nimbus");
+    let files: Vec<&Value> = v["messages"].as_array().unwrap().iter().filter(|m| m["text"].as_str().is_some_and(|t| t.starts_with("Sent a file"))).map(|m| &m["file"]).collect();
+    assert_eq!(files.len(), 4, "{v}");
+    assert_eq!((files[0]["id"].as_str(), files[0]["kind"].as_str()), (Some(video.id.as_str()), Some("other")));
+    assert_eq!((files[1]["id"].as_str(), files[1]["size"].as_u64()), (Some(video.id.as_str()), Some(video.size)), "an old row finds the kept file by name");
+    assert_eq!((files[2]["gone"].as_bool(), files[2]["name"].as_str()), (Some(true), Some("lost.zip")));
+    assert_eq!(files[3]["gone"].as_bool(), Some(true), "the file left the folder");
+    assert_eq!(k.authed(&token, "GET", &format!("/api/bots/nimbus/file/{}", page.id), "").status, 404);
+    // A link in the folder in place of a kept file is never followed.
+    let outside = rig.root.join("secret.txt");
+    std::fs::write(&outside, b"secret").unwrap();
+    let kept = rig.root.join("artifacts").join("nimbus").join(&video.file);
+    std::fs::remove_file(&kept).unwrap();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&outside, &kept).is_ok();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, &kept).is_ok();
+    if linked {
+        assert_eq!(k.authed(&token, "GET", &format!("/api/bots/nimbus/file/{}", video.id), "").status, 404, "a link is not served");
+    }
 }
 
 // ---- cards ---------------------------------------------------------------------------------------------------------
@@ -177,6 +277,15 @@ fn a_question_is_answered_with_a_choice_number() {
     let (status, v) = post(&k, &token, &format!("/api/bots/nimbus/cards/{}/answer", card.id), json!({"answer": "1"}));
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["answer"], "choice:1");
+}
+
+#[test]
+fn a_wake_card_shows_the_notebooks_title_and_never_its_id() {
+    let (rig, k, token) = setup("phone-wake-card");
+    let ask = cards::WakeAsk { app: "School".into(), todo: "Essay".into(), notebook: Some("lf-1234abcd".into()), notebook_title: Some("College".into()), line_id: Some("m-1".into()), ..Default::default() };
+    cards::raise_wake(&rig.root, "nimbus", new_card(Kind::Question, "Do it?", &["Yes", "No", "Other", "Dismiss"]), ask, 1_000).unwrap();
+    let (_, v) = get(&k, &token, "/api/bots/nimbus");
+    assert_eq!(v["cards"][0]["wake"], json!({ "app": "School", "todo": "Essay", "notebook": "College" }));
 }
 
 #[test]
@@ -265,6 +374,15 @@ fn stop_ends_the_job_and_pause_all_then_start_again_toggle_the_hold() {
 }
 
 #[test]
+fn me_tells_the_phone_which_theme_the_pc_shows() {
+    let (_rig, k, token) = setup("phone-theme");
+    assert_eq!(get(&k, &token, "/api/me").1["theme"], "dark");
+    assert_eq!(get(&k, &token, "/api/me").1["version"], env!("CARGO_PKG_VERSION"));
+    *k.env.theme.lock() = "pastel".into();
+    assert_eq!(get(&k, &token, "/api/me").1["theme"], "pastel");
+}
+
+#[test]
 fn groups_are_listed_opened_and_written_to_only_when_the_switch_is_on() {
     let (rig, k, token) = setup("phone-groups");
     rig.svc.add_bot("mochi").ok();
@@ -281,6 +399,7 @@ fn groups_are_listed_opened_and_written_to_only_when_the_switch_is_on() {
     assert_eq!(v["rooms"][0]["name"], "Team");
     assert_eq!(v["rooms"][0]["bots"], json!(["Nimbus", "Mochi"]));
     assert_eq!(v["rooms"][0]["unread"], 2);
+    assert_eq!(v["rooms"][0]["botIds"], json!(["nimbus", "mochi"]));
     assert_eq!(get(&k, &token, "/api/me").1["groups"], true);
     let (status, v) = get(&k, &token, "/api/rooms/rabc123def456");
     assert_eq!(status, 200, "{v}");
@@ -307,4 +426,19 @@ fn opening_a_chat_on_the_phone_can_mark_it_read() {
     let (rig, k, token) = setup("phone-read");
     assert_eq!(post(&k, &token, "/api/bots/nimbus/read", json!({})).0, 200);
     let _ = rig;
+}
+
+#[test]
+fn a_save_workflow_card_cannot_be_saved_from_the_phone() {
+    let (rig, k, token) = setup("phone-wf-save");
+    let new = new_card(Kind::Question, "Save this workflow?", &["Save", "Not now"]);
+    let card = cards::raise_wf_save(&rig.root, "nimbus", new, cards::WfSave { folder: "tiny".into(), text: "# Tiny".into() }, 1_000).unwrap().card;
+    let (_, v) = get(&k, &token, "/api/bots/nimbus");
+    assert_eq!(v["cards"][0]["wfSave"]["text"], "# Tiny", "the phone page can tell it is a save card");
+    let path = format!("/api/bots/nimbus/cards/{}/answer", card.id);
+    let (status, v) = post(&k, &token, &path, json!({"answer": "0"}));
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(v["error"], "pc_only");
+    assert_eq!(cards::open_cards(&rig.root, "nimbus").len(), 1, "still waiting for the PC");
+    assert_eq!(post(&k, &token, &path, json!({"answer": "1"})).0, 200, "Not now is fine");
 }

@@ -64,8 +64,8 @@ describe('app shell', () => {
     ];
     const m = await mountList({ server: s });
     await openChat(m);
-    await waitFor(() => qa(m, '.msg').length === 3);
-    expect(qa(m, '.msg').map((x) => x.getAttribute('data-pos'))).toEqual(['first', 'last', 'single']);
+    await waitFor(() => qa(m, '.msgs .msg').length === 3);
+    expect(qa(m, '.msgs .msg').map((x) => x.getAttribute('data-pos'))).toEqual(['first', 'last', 'single']);
     expect(qa(m, '.who').length).toBe(1);
   });
 });
@@ -152,6 +152,18 @@ describe('Computer screen', () => {
     await waitFor(() => !m.root.querySelector('iframe'));
     await waitFor(() => !!m.root.querySelector('.composer'));
   });
+  it('says once how to get the controls back, then stays quiet', async () => {
+    const { m } = await openComputer();
+    const hint = q(m, '.screen-hint') as HTMLElement;
+    expect(hint.hidden).toBe(true);
+    msgFromWindow(m, { type: 'pm-sbx-screen-status', status: 'connected' });
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toContain('sideways');
+    expect(m.storage.getItem('pm_hint_rotate')).toBe('1');
+    hint.hidden = true;
+    msgFromWindow(m, { type: 'pm-sbx-screen-status', status: 'connected' });
+    expect(hint.hidden).toBe(true);
+  });
   it('shows the status posted by its own iframe and offers Retry on failure', async () => {
     const { m, s } = await openComputer();
     msgFromWindow(m, { type: 'pm-sbx-screen-status', status: 'connecting' });
@@ -211,7 +223,7 @@ describe('Computer screen', () => {
     expect((q(m, '[data-act="screen-retry"]') as HTMLElement).hidden).toBe(false);
     s.screen = (_id, body) => ({ status: 200, body: { src: 'https://evil.example/x', mode: body.mode, expiresAtMs: 1 } });
     q(m, '[data-act="screen-retry"]').click();
-    await waitFor(() => statusText(m) === 'Could not open the computer. Try again.');
+    await waitFor(() => statusText(m) === 'Could not open its computer. Try again.');
     expect(m.root.querySelector('iframe')).toBeNull();
     await sleep(5);
   });
@@ -271,7 +283,7 @@ describe('chat layout with pending cards and a job', () => {
     expect(pill.hidden).toBe(true); // newest cards are scrolled into view
     sc.scrollTop = 100; sc.dispatchEvent(new Event('scroll'));
     expect(pill.hidden).toBe(false);
-    expect(pill.textContent).toBe('2 needs you');
+    expect(pill.textContent).toBe('2 things need you');
     pill.click();
     expect(sc.scrollTop).toBe(2000);
     expect(pill.hidden).toBe(true);

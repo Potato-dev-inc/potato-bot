@@ -2,6 +2,7 @@
 // Not shown when this webview has no speech, or when the reply has nothing to say. Only one reply is read at a time
 // (lib/potato-speech keeps the queue); the button shows Stop on the one that is being read.
 import { useSyncExternalStore } from 'react';
+import { t } from '../../../lib/i18n';
 import type { PotatoVoice } from '../../../lib/potato';
 import { normalizeVoice, speakable, speakingMessageId, speakReply, speechSupported, stopSpeaking, subscribeSpeaking } from '../../../lib/potato-speech';
 import '../../../styles/cockpit-potato-voice.css';
@@ -22,14 +23,14 @@ export function SpeakButton({ id, text, voice }: SpeakButtonProps) {
       type="button"
       className={`ck-potato-action ck-potato-speak${on ? ' is-on' : ''}`}
       aria-pressed={on}
-      aria-label={on ? 'Stop reading this reply' : 'Read this reply aloud'}
-      title={on ? 'Stop reading this reply' : 'Read this reply aloud'}
+      aria-label={on ? t('Stop reading this reply') : t('Read this reply aloud')}
+      title={on ? t('Stop reading this reply') : t('Read this reply aloud')}
       onClick={() => {
         if (on) stopSpeaking();
         else speakReply(id, text, normalizeVoice(voice), true);
       }}
     >
-      {on ? 'Stop' : 'Speak'}
+      {on ? t('Stop') : t('Speak')}
     </button>
   );
 }

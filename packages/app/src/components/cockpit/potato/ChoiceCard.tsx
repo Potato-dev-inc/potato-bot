@@ -1,6 +1,7 @@
 // The choice card under a new bot's first message: a stack of outlined buttons. A click sends that choice's text as the
 // person's first message (through `onPick`, the thread's normal send path). The buttons wait while one is being sent.
 import { useState } from 'react';
+import { t } from '../../../lib/i18n';
 import type { FirstRunChoice } from '../../../lib/potato-firstrun';
 import '../../../styles/cockpit-potato-firstrun.css';
 
@@ -24,7 +25,7 @@ export function ChoiceCard({ choices, onPick }: ChoiceCardProps) {
   };
 
   return (
-    <div className="ck-potato-choice" role="group" aria-label="Where to start">
+    <div className="ck-potato-choice" role="group" aria-label={t('Where to start')}>
       {choices.map((choice) => (
         <button key={choice.id} type="button" className="ck-btn ck-btn--secondary ck-potato-choice-btn" disabled={busy} onClick={() => void pick(choice)}>
           {choice.label}

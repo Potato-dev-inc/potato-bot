@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { derive, initialMood, nudge, render, tick } from "../src/persona/mood.ts";
+import { readFileSync } from "node:fs";
+import { derive, initialMood, MOOD_RULE, nudge, render, resetMood, tick } from "../src/persona/mood.ts";
 import type { MoodState } from "../src/persona/mood.ts";
 
 const at = (h: number, m = 0) => new Date(2026, 9, 28, h, m, 0, 0);
@@ -105,4 +106,40 @@ test("render drops all cuteness in serious mode", () => {
   const line = render(initialMood(at(15)), at(15), { serious: true });
   assert.ok(line.includes("可愛元素全部收起來"));
   assert.equal(/\d/.test(line), false);
+});
+
+test("hunger and energy drift back to neutral instead of sticking at the ends", () => {
+  const stuck: MoodState = { ...initialMood(at(9), 10, 100), mood: "hungry", intensity: 3 };
+  const next = tick(stuck, new Date(at(9).getTime() + 48 * 3_600_000));
+  assert.ok(next.hunger < 45, `hunger should be back near neutral, got ${next.hunger}`);
+  assert.ok(next.energy > 40, `energy should recover, got ${next.energy}`);
+  assert.notEqual(next.mood, "hungry");
+});
+
+test("a long awake day never reaches hungry by hunger alone", () => {
+  let s = initialMood(at(8), 60, 30);
+  for (let h = 9; h <= 23; h++) s = tick(s, at(h));
+  assert.ok(s.hunger < 45, `hunger should level off, got ${s.hunger}`);
+});
+
+test("resetMood gives neutral numbers and no override", () => {
+  const r = resetMood(at(15));
+  assert.equal(r.hunger, 30);
+  assert.equal(r.energy, 60);
+  assert.equal(r.overrideTurns, 0);
+});
+
+test("the mood line says mood only colours style, one aside at most, none for tasks", () => {
+  const line = render(initialMood(at(15), 20, 100), at(15));
+  assert.ok(line.includes(MOOD_RULE));
+  assert.ok(line.includes("只影響語氣") && line.includes("最多一句") && line.includes("先照做"));
+  assert.equal(line.includes("把話題帶到吃的"), false);
+});
+
+test("the fish pack text keeps mood off topic and instructions first", () => {
+  const core = readFileSync(new URL("../persona/packs/fish/core.md", import.meta.url), "utf8");
+  const rules = readFileSync(new URL("../persona/packs/fish/rules.md", import.meta.url), "utf8");
+  assert.equal(core.includes("steers every topic"), false);
+  assert.ok(core.includes("At most one short mood aside"));
+  assert.ok(rules.includes("do exactly that first"));
 });

@@ -3,15 +3,17 @@
 // whole window that holds nothing but the wizard's own scrim.
 import { createPortal } from 'react-dom';
 import type { SandboxTransport } from '../../../lib/potato-sandbox';
+import { usePanaceaOn } from './usePanaceaOn';
 import { SandboxWizard } from '../../settings/sandbox/SandboxWizard';
 import '../../../styles/settings.css';
 import '../../../styles/potato-sandbox.css';
 import '../../../styles/cockpit-potato-overlay.css';
 
 export function SandboxWizardHost({ transport, onClose }: { transport: SandboxTransport; onClose: () => void }) {
+  const panacea = usePanaceaOn();
   return createPortal(
     <div className="settings ck-potato-wizard-host">
-      <SandboxWizard transport={transport} onClose={onClose} />
+      <SandboxWizard transport={transport} onClose={onClose} panacea={panacea} />
     </div>,
     document.querySelector('.cockpit') ?? document.body,
   );

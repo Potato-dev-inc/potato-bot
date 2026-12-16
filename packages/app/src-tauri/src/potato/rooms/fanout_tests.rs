@@ -13,11 +13,11 @@ fn room(bots: &[&str]) -> Room {
 }
 
 fn person_line() -> RoomLine {
-    RoomLine { id: "l000000000001".into(), from: RoomFrom { kind: Speaker::Person, id: "owner".into(), name: "You".into() }, text: "hi".into(), at: 10, hop: 0, in_reply_to: None, file: None, handoff: None }
+    RoomLine { id: "l000000000001".into(), from: RoomFrom { kind: Speaker::Person, id: "owner".into(), name: "You".into() }, text: "hi".into(), at: 10, hop: 0, in_reply_to: None, file: None, handoff: None, card: None, outside: false }
 }
 
 fn bot_line(bot: &str, hop: u8) -> RoomLine {
-    RoomLine { id: format!("l00000000000{hop}"), from: RoomFrom { kind: Speaker::Bot, id: bot.into(), name: bot.into() }, text: "yo".into(), at: 20, hop, in_reply_to: Some("l000000000001".into()), file: None, handoff: None }
+    RoomLine { id: format!("l00000000000{hop}"), from: RoomFrom { kind: Speaker::Bot, id: bot.into(), name: bot.into() }, text: "yo".into(), at: 20, hop, in_reply_to: Some("l000000000001".into()), file: None, handoff: None, card: None, outside: false }
 }
 
 fn on(_: &str) -> bool {
@@ -92,7 +92,7 @@ fn lines(n: usize) -> Vec<RoomLine> {
 #[test]
 fn inbox_item_shape() {
     let r = roster();
-    let item = inbox_item("l000000000001", &room(&["a", "b"]), &r[1], &r, &lines(1), &person_line(), Tools::Full, false);
+    let item = inbox_item("l000000000001", &room(&["a", "b"]), &r[1], &r, &lines(1), &person_line(), Tools::Full, false, &[]);
     assert_eq!(item["v"], 1);
     assert_eq!(item["type"], "room", "the key is `type`, not `kind`");
     assert!(item.get("kind").is_none());
@@ -114,7 +114,7 @@ fn inbox_item_shape() {
 fn inbox_item_caps_recent() {
     let r = roster();
     let all = lines(30);
-    let item = inbox_item("x", &room(&["a", "b"]), &r[1], &r, &all, &person_line(), Tools::Full, false);
+    let item = inbox_item("x", &room(&["a", "b"]), &r[1], &r, &all, &person_line(), Tools::Full, false, &[]);
     let recent = item["recent"].as_array().unwrap();
     assert_eq!(recent.len(), RECENT_FOR_BRAIN);
     assert_eq!(recent[0]["text"], "line 10", "the newest 20, oldest first");
@@ -124,7 +124,7 @@ fn inbox_item_caps_recent() {
 #[test]
 fn room_line_from_other_person_is_sandbox_only() {
     let r = roster();
-    let item = inbox_item("x", &room(&["a", "b"]), &r[1], &r, &[], &person_line(), Tools::NoMemory, true);
+    let item = inbox_item("x", &room(&["a", "b"]), &r[1], &r, &[], &person_line(), Tools::NoMemory, true, &[]);
     assert_eq!(item["sandboxOnly"], true);
     assert_eq!(item["tools"], "no_memory");
 }
@@ -147,12 +147,12 @@ fn a_bot_switched_off_in_the_group_hears_nothing_and_the_others_still_do() {
 fn the_item_carries_the_mode_the_instructions_and_the_folder_path() {
     let r = roster();
     let mut group = room(&["a", "b"]);
-    let plain = inbox_item("l000000000001", &group, &r[1], &r, &[], &person_line(), Tools::Full, false);
+    let plain = inbox_item("l000000000001", &group, &r[1], &r, &[], &person_line(), Tools::Full, false, &[]);
     assert_eq!((plain["mode"].clone(), plain["instructions"].clone(), plain["folder"].clone()), (json!("listen"), json!(""), json!(format!("/home/pm/groups/{ROOM}"))));
     group.mode = RoomMode::Mentions;
     group.instructions = "Answer in French.".into();
     group.folder = "trip".into();
-    let item = inbox_item("l000000000001", &group, &r[1], &r, &[], &person_line(), Tools::Full, false);
+    let item = inbox_item("l000000000001", &group, &r[1], &r, &[], &person_line(), Tools::Full, false, &[]);
     assert_eq!((item["mode"].clone(), item["instructions"].clone(), item["folder"].clone()), (json!("mentions"), json!("Answer in French."), json!("/home/pm/groups/trip")));
 }
 
@@ -165,4 +165,19 @@ fn ten_bots_all_get_the_persons_line_and_the_sender_is_still_skipped() {
     assert_eq!((go.len(), skip.len()), (10, 0));
     let (go, skip) = targets(&r, &bot_line("b3", 1), &on, &under, false);
     assert_eq!((go.len(), skip), (9, vec![("b3".to_string(), Skip::Sender)]));
+}
+
+#[test]
+fn awake_lists_who_got_the_line_and_is_left_out_when_nobody_did() {
+    let r = roster();
+    let group = room(&["a", "b"]);
+    let with = inbox_item("l000000000001", &group, &r[1], &r, &[], &person_line(), Tools::Full, false, &ids(&["b"]));
+    assert_eq!(with["awake"], json!(["b"]));
+    let without = inbox_item("l000000000001", &group, &r[1], &r, &[], &person_line(), Tools::Full, false, &[]);
+    assert!(without.get("awake").is_none());
+    // an off or muted bot is not in `go`, so it never enters `awake`
+    let mut g = room(&["a", "b"]);
+    g.off_bots = ids(&["a"]);
+    let (go, _) = targets(&g, &person_line(), &on, &under, false);
+    assert_eq!(go, ids(&["b"]));
 }

@@ -1,6 +1,7 @@
 // Settings > Potato Bot > Sandbox: "CPU limit" and "Memory limit". Two sliders that apply at once (no restart of the sandbox),
 // with what the bot's computer uses now. The defaults suit an ordinary PC: half the processors, a quarter of the memory.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { plainSandboxError, type MemoryReturn, type SandboxLimits, type SandboxTransport } from '../../../lib/potato-sandbox';
 import type { SettingsEnv } from '../model';
 import { Btn, Note, SettingRow } from '../settings-ui';
@@ -69,10 +70,10 @@ export function LimitsRow({ transport, env }: { transport: SandboxTransport; env
     >
       <div className="sbx-limits">
         <label className="sbx-limit">
-          <span className="sbx-limit-name">CPU limit</span>
+          <span className="sbx-limit-name">{t('CPU limit')}</span>
           <input
             type="range"
-            aria-label="CPU limit, percent of this PC"
+            aria-label={t('CPU limit, percent of this PC')}
             min={10}
             max={100}
             step={5}
@@ -83,13 +84,13 @@ export function LimitsRow({ transport, env }: { transport: SandboxTransport; env
               send(next, mem);
             }}
           />
-          <span className="sbx-limit-value">{cpu}% of this PC</span>
+          <span className="sbx-limit-value">{t('{percent}% of this PC', { percent: cpu })}</span>
         </label>
         <label className="sbx-limit">
-          <span className="sbx-limit-name">Memory limit</span>
+          <span className="sbx-limit-name">{t('Memory limit')}</span>
           <input
             type="range"
-            aria-label="Memory limit, gigabytes"
+            aria-label={t('Memory limit, gigabytes')}
             min={1024}
             max={memMax}
             step={256}
@@ -104,10 +105,13 @@ export function LimitsRow({ transport, env }: { transport: SandboxTransport; env
         </label>
         <p className="sbx-hint" data-testid="limits-use">
           {limits.running
-            ? `In use now: ${limits.usedCpuPercent === null ? '…' : `${limits.usedCpuPercent}%`} CPU, ${limits.usedMemoryMb === null ? '…' : `${gb(limits.usedMemoryMb)} GB`} memory.`
-            : "The bot's computer is not running, so nothing is in use. The limits apply the next time it starts."}
+            ? t('In use now: {cpu} CPU, {memory} memory.', {
+                cpu: limits.usedCpuPercent === null ? '…' : `${limits.usedCpuPercent}%`,
+                memory: limits.usedMemoryMb === null ? '…' : `${gb(limits.usedMemoryMb)} GB`,
+              })
+            : t("The bot's computer is not running, so nothing is in use. The limits apply the next time it starts.")}
         </p>
-        {limits.memoryPressure && <Note>The memory limit is reached, so the computer is being slowed down to stay inside it. Raise it if jobs feel stuck.</Note>}
+        {limits.memoryPressure && <Note>{t('The memory limit is reached, so the computer is being slowed down to stay inside it. Raise it if jobs feel stuck.')}</Note>}
         {!isDefault && (
           <Btn
             onClick={() => {
@@ -116,7 +120,7 @@ export function LimitsRow({ transport, env }: { transport: SandboxTransport; env
               send(limits.defaultCpuPercent, limits.defaultMemoryMb);
             }}
           >
-            Use the suggested limits ({limits.defaultCpuPercent}%, {gb(limits.defaultMemoryMb)} GB)
+            {t('Use the suggested limits ({limits})', { limits: `${limits.defaultCpuPercent}%, ${gb(limits.defaultMemoryMb)} GB` })}
           </Btn>
         )}
       </div>
@@ -144,7 +148,7 @@ export function MemoryReturnRow({ transport, env }: { transport: SandboxTranspor
       description="Windows Task Manager shows the bot's computer as VmmemWSL and it keeps memory it no longer needs. This asks WSL to hand unused memory back gradually. It edits only one line of your .wslconfig file (a copy is kept) and takes effect the next time WSL starts, for example after you restart Windows."
     >
       {state?.state === 'on' && <Note>On. It takes effect the next time WSL starts (restart Windows, or close all WSL programs and wait a minute).</Note>}
-      {state?.state === 'other' && <Note>Your .wslconfig already sets this to "{state.value}". It is left as you chose.</Note>}
+      {state?.state === 'other' && <Note>{t('Your .wslconfig already sets this to "{value}". It is left as you chose.', { value: state.value ?? '' })}</Note>}
       {state?.state === 'off' && (
         <Btn
           disabled={busy}

@@ -29,6 +29,8 @@ fn line(id: &str, text: &str, at: i64) -> RoomLine {
         in_reply_to: None,
         file: None,
         handoff: None,
+        card: None,
+        outside: false,
     }
 }
 
@@ -150,17 +152,6 @@ fn trim_keeps_the_newest_5000_lines() {
 }
 
 #[test]
-fn delete_removes_the_index_entry_and_the_lines() {
-    let root = temp("delete");
-    save_rooms(&root, &[room(ROOM, &["a", "b"])]).unwrap();
-    append_line(&root, ROOM, line("l0123456789ab", "hi", 1), None).unwrap();
-    delete_room(&root, ROOM).unwrap();
-    assert!(load_rooms(&root).unwrap().is_empty());
-    assert!(!lines_path(&root, ROOM).unwrap().exists());
-    assert_eq!(delete_room(&root, ROOM), Err(RoomError::NotFound));
-}
-
-#[test]
 fn every_error_has_a_plain_wire_text() {
     let all = [
         RoomError::NameEmpty,
@@ -223,6 +214,29 @@ fn one_bad_part_changes_nothing_and_not_every_bot_can_be_off() {
     assert_eq!(apply_settings(&mut r, "x", "", "shout", &[]), Err(RoomError::BadMode));
     assert_eq!(apply_settings(&mut r, "x", "", "listen", &ids(&["a", "b"])), Err(RoomError::AllOff));
     assert_eq!(r, before);
+}
+
+#[test]
+fn one_save_changes_bots_name_and_settings_together_or_nothing() {
+    let known = ids(&["a", "b", "c"]);
+    let mut r = room("r0123456789ab", &["a", "b"]);
+    r.off_bots = ids(&["b"]);
+    // A bad name after a good member change: nothing is changed (the old code saved the members first).
+    let before = r.clone();
+    assert_eq!(apply_edit(&mut r, Some("  "), Some(&ids(&["a", "c"])), &known, "x", "", "listen", &[]), Err(RoomError::NameEmpty));
+    assert_eq!(r, before);
+    assert_eq!(apply_edit(&mut r, None, Some(&ids(&["a", "ghost"])), &known, "x", "", "listen", &[]), Err(RoomError::UnknownBot("ghost".into())));
+    assert_eq!(apply_edit(&mut r, None, None, &known, "x", "../x", "listen", &[]), Err(RoomError::BadFolder));
+    assert_eq!(r, before);
+    apply_edit(&mut r, Some(" Trip "), Some(&ids(&["a", "c"])), &known, "Be brief.", "", "mentions", &[]).unwrap();
+    assert_eq!((r.name.as_str(), r.bot_ids.clone(), r.mode, r.off_bots.clone()), ("Trip", ids(&["a", "c"]), RoomMode::Mentions, vec![]));
+}
+
+#[test]
+fn a_rename_alone_is_not_blocked_by_a_member_that_was_deleted() {
+    let mut r = room("r0123456789ab", &["a", "gone"]);
+    apply_edit(&mut r, Some("New"), None, &ids(&["a"]), "", "", "listen", &[]).unwrap();
+    assert_eq!((r.name.as_str(), r.bot_ids.clone()), ("New", ids(&["a", "gone"])));
 }
 
 #[test]

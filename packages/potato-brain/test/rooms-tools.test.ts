@@ -19,6 +19,7 @@ import { JOB_TOOL_NAMES } from "../src/core/job-tools.ts";
 import { SCHEDULE_TOOL_NAMES } from "../src/core/schedule-tools.ts";
 import { HISTORY_TOOL_NAMES } from "../src/core/history-tools.ts";
 import { PLOT_TOOL_NAME } from "../src/core/plot-tools.ts";
+import { VAULT_PAYMENTS_OFFERED } from "../src/core/vault-tools.ts";
 import { SELF_SETTINGS_TOOL_NAME } from "../src/core/self-settings-tools.ts";
 import type { ChatRequest, ChatResult, Msg, Provider, ToolCall, Usage } from "../src/types.ts";
 import { startMockBridge } from "./helpers/mock-bridge.ts";
@@ -136,6 +137,7 @@ const rows: Array<[string, readonly string[], boolean]> = [
   ["add_mcp_server", ["add_mcp_server"], false],
   ["request_connector", ["request_connector"], false],
   ["request_login", ["request_login"], false],
+  ["vault tool (request_identity)", ["request_identity"], false],
   ["render_plot (chart in the DM; no card)", [PLOT_TOOL_NAME], false],
   ["settings from chat (change_my_setting)", [SELF_SETTINGS_TOOL_NAME], false],
   ["ask_helper", ["ask_helper"], false],
@@ -157,7 +159,10 @@ for (const [label, names, on] of rows) {
 test("room tools: every name in ROOM_OFF_TOOLS is off in a room and on in a DM", () => {
   for (const n of ROOM_OFF_TOOLS) {
     assert.ok(!roomNames.includes(n), n);
-    assert.ok(dmNames.includes(n), `${n} in a DM`);
+    // request_payment_fill is not offered anywhere while the hard switch is off
+    // workflow_step is only offered inside a workflow step's own chat, never in a plain DM
+    const inDm = n === "request_payment_fill" ? VAULT_PAYMENTS_OFFERED : n !== "workflow_step";
+    assert.equal(dmNames.includes(n), inDm, `${n} in a DM`);
   }
 });
 
@@ -371,4 +376,10 @@ test("DM behaviour is unchanged: ask_user still ends the turn with the question"
     const reply = await r.bridge.waitFor((e) => e["type"] === "reply");
     assert.deepEqual(reply["segments"], ["which one?"]);
   } finally { await r.done(); }
+});
+
+test("room tools: request_payment_fill is not offered to a bot while paying with a saved card is switched off", () => {
+  assert.equal(VAULT_PAYMENTS_OFFERED, false);
+  assert.ok(!dmNames.includes("request_payment_fill"));
+  assert.ok(!roomNames.includes("request_payment_fill"));
 });

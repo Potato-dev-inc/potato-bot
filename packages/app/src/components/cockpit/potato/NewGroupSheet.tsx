@@ -2,6 +2,8 @@
 // not let an invalid group through: the button stays off and the sentence says what is wrong (the same checks as the
 // engine, `roomProblem`). Escape cancels. The overlay and panel classes are the Starter picker's.
 import { useEffect, useRef, useState } from 'react';
+import { useSheetKeys } from '../Sheet';
+import '../../../styles/cockpit-potato-starters.css';
 import { roomErrorText, roomProblem, ROOM_COPY, type RoomsTransport, type RoomView } from '../../../lib/potato-rooms';
 
 export interface NewGroupSheetProps {
@@ -20,17 +22,12 @@ export function NewGroupSheet({ bots, transport, onDone, onCancel, edit }: NewGr
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  // Escape cancels, Tab stays inside, and focus goes back to the button that opened it.
+  const box = useSheetKeys(onCancel);
 
   useEffect(() => {
     nameRef.current?.focus();
   }, []);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel]);
 
   const tooFew = bots.length < 2;
   const problem = roomProblem(edit ? edit.name : name, picked);
@@ -45,14 +42,14 @@ export function NewGroupSheet({ bots, transport, onDone, onCancel, edit }: NewGr
       const room = edit ? await transport.setBots(edit.id, picked) : await transport.create(name, picked);
       onDone(room);
     } catch (e) {
-      setError(roomErrorText(e, edit ? 'Could not change the bots.' : 'Could not make the group.'));
+      setError(roomErrorText(e, edit ? 'Could not change the helpers.' : 'Could not make the team.'));
       setBusy(false);
     }
   };
 
   return (
     <div className="ck-potato-starters-overlay" role="presentation">
-      <section className="ck-potato-starters" role="dialog" aria-modal="true" aria-label={edit ? ROOM_COPY.changeBotsTitle : ROOM_COPY.sheetTitle}>
+      <section ref={box} className="ck-potato-starters ck-potato-newgroup-sheet" role="dialog" aria-modal="true" aria-label={edit ? ROOM_COPY.changeBotsTitle : ROOM_COPY.sheetTitle}>
         <header className="ck-potato-starters-head">
           <h2 className="ck-potato-starters-title">{edit ? ROOM_COPY.changeBotsTitle : ROOM_COPY.sheetTitle}</h2>
         </header>
@@ -67,7 +64,7 @@ export function NewGroupSheet({ bots, transport, onDone, onCancel, edit }: NewGr
             }}
           >
             {!edit && (
-            <label className="ck-potato-routine-field">
+            <label className="ck-potato-newgroup-field">
               <span>{ROOM_COPY.nameLabel}</span>
               <input
                 ref={nameRef}
@@ -83,22 +80,25 @@ export function NewGroupSheet({ bots, transport, onDone, onCancel, edit }: NewGr
             <fieldset className="ck-potato-newgroup-bots">
               <legend>{ROOM_COPY.botsLabel}</legend>
               <p className="ck-sub">{ROOM_COPY.botsHint}</p>
+              <div className="ck-potato-newgroup-list">
               {bots.map((bot) => (
                 <label key={bot.id} className="ck-row ck-potato-newgroup-bot">
                   <input type="checkbox" checked={picked.includes(bot.id)} onChange={() => toggle(bot.id)} />
                   <span className="ck-row-title">{bot.name}</span>
                 </label>
               ))}
+              </div>
             </fieldset>
-            {problem && <p className="ck-sub ck-potato-starters-error">{problem}</p>}
-            {error && (
-              <p role="alert" className="ck-potato-starters-error">
-                {error}
-              </p>
-            )}
           </form>
         )}
         <footer className="ck-potato-starters-foot">
+          {/* Out of the scrolling form, so what is wrong with the group is always in view next to the button. */}
+          {!tooFew && problem && <p className="ck-sub ck-potato-newgroup-note">{problem}</p>}
+          {!tooFew && error && (
+            <p role="alert" className="ck-potato-newgroup-note">
+              {error}
+            </p>
+          )}
           <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" onClick={onCancel}>
             {ROOM_COPY.cancel}
           </button>

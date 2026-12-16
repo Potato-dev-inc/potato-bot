@@ -5,7 +5,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakePotatoTransport, type PotatoMessage } from '../../../lib/potato';
-import { formatSize } from '../../../lib/potato-sandbox';
+import { fileSize } from '../../../lib/potato-files';
 import { Transcript, type TranscriptProps } from './Transcript';
 import { bot } from './test-helpers';
 
@@ -66,7 +66,7 @@ describe('Transcript: a file the bot sent', () => {
     const card = host.querySelector('[aria-label="report.pdf"]');
     expect(card).not.toBeNull();
     expect(card?.textContent).toContain('report.pdf');
-    expect(card?.textContent).toContain(formatSize(2048));
+    expect(card?.textContent).toContain(fileSize(2048));
     const buttons = Array.from(card?.querySelectorAll('button') ?? []).map((b) => b.textContent);
     expect(buttons).toEqual(['Open', 'Save']);
     // A file row has no "Save as file" in its toolbar: the card's Save is the one.

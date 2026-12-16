@@ -172,13 +172,6 @@ fn a_name_is_trimmed_and_must_be_one_to_forty_characters() {
     assert!(clean_name(&"n".repeat(40)).is_ok());
 }
 
-#[test]
-fn the_brain_names_are_the_words_of_the_settings_list() {
-    assert_eq!(brain_name(BrainKind::Deepseek), "DeepSeek");
-    assert_eq!(brain_name(BrainKind::Go), "your Go plan");
-    assert_eq!(brain_name(BrainKind::Agents), "your agents");
-}
-
 fn message(at: i64, from: FromKind, name: Option<&str>, kind: MsgKind, text: &str) -> Message {
     Message::new(at, from, name, kind, text)
 }
@@ -207,7 +200,7 @@ fn the_chat_exports_as_markdown_with_a_title_labelled_turns_and_italic_notes() {
 fn a_bot_with_its_own_brain_starts_on_that_brain_and_the_default_stays_for_the_others() {
     let rig = Rig::new("own-brain");
     rig.svc.set_talk_brain("nimbus", Some(BrainKind::Go)).unwrap();
-    assert!(rig.notes().iter().any(|n| n == "Now using your Go plan."));
+    assert!(!rig.notes().iter().any(|n| n.starts_with("Now using")), "no notice is added");
     assert!(rig.svc.send("nimbus", "hi").unwrap().delivered);
     assert_eq!(rig.launcher.spawned.lock()[0].provider, "opencode", "the bot's own brain, not the default DeepSeek");
     assert_eq!(rig.svc.bot_options("nimbus").unwrap().brain, Some(BrainKind::Go));
@@ -223,7 +216,7 @@ fn a_bot_on_through_my_agents_starts_no_process_while_the_default_is_a_brain_and
     assert_eq!((out.delivered, out.state), (false, BrainState::Agents));
     assert_eq!(rig.spawned(), 0);
     rig.svc.set_talk_brain("nimbus", None).unwrap();
-    assert!(rig.notes().iter().any(|n| n == "Now using the default brain."));
+    assert!(!rig.notes().iter().any(|n| n.starts_with("Now using")), "no notice is added");
     assert!(rig.svc.send("nimbus", "again").unwrap().delivered);
     assert_eq!(rig.spawned(), 1);
 }
@@ -307,4 +300,29 @@ fn the_chat_of_a_bot_exports_as_markdown_from_the_engine() {
     let md = rig.svc.export_markdown("nimbus").unwrap();
     assert!(md.starts_with("# Chat with Nimbus"), "{md}");
     assert!(md.contains("hello"), "{md}");
+}
+
+#[test]
+fn a_saved_chat_model_is_kept_per_bot_cleaned_and_readable_by_the_brain_work() {
+    let rig = Rig::ready("acp-model");
+    assert_eq!(saved_acp_model(&rig.root, "nimbus"), None);
+    for bad in [("", "opus"), ("claude", ""), ("claude", "two words"), ("clau de", "opus"), ("../x", "opus")] {
+        assert_eq!(AcpModel::clean(bad.0, bad.1), None, "{bad:?}");
+    }
+    let pick = AcpModel::clean(" Claude ", "claude-opus-5").unwrap();
+    assert_eq!(pick.agent, "claude");
+    rig.svc.set_acp_model("nimbus", Some(pick.clone())).unwrap();
+    assert_eq!(saved_acp_model(&rig.root, "nimbus"), Some(pick.clone()));
+    assert_eq!(rig.svc.bot_options("nimbus").unwrap().acp_model, Some(pick));
+    assert_eq!(rig.svc.set_acp_model("ghost", None).unwrap_err().code, "POTATO_BOT_NOT_FOUND");
+    rig.svc.set_acp_model("nimbus", None).unwrap();
+    assert_eq!(saved_acp_model(&rig.root, "nimbus"), None);
+}
+
+#[test]
+fn an_old_now_using_note_in_the_thread_is_not_shown() {
+    let rig = Rig::new("old-note");
+    rig.svc.note("nimbus", "Now using DeepSeek.");
+    rig.svc.note("nimbus", "Something else.");
+    assert_eq!(rig.notes(), vec!["Something else.".to_string()]);
 }

@@ -17,9 +17,13 @@
 //! - the agent runs as its own user in the sandbox (not the bot's user, not root). The script refuses to start when that user
 //!   can read the bot's home or the control secrets. The connector hub is a root process the host speaks to over a pipe; it
 //!   has no port or file this user can reach (see `sandbox/secret_hub.rs`);
-//! - a name under `[env] secret` gets the value the owner typed for that agent (kept in the OS credential store, never in the
+//! - an AI provider the owner picks for an agent (`CustomAgent::provider`, added in Settings, see `providers.rs`) never puts its key in the
+//!   sandbox: the agent gets the key relay's address and a one-turn token in `OPENAI_*` or `ANTHROPIC_*` variables (`key_relay::agent_env`),
+//!   and the key is added on the PC. Those six names are reserved: `[env] set` refuses them and `[env] secret` of that name is not passed;
+//! - any other name under `[env] secret` gets the value the owner typed for that agent (kept in the OS credential store, never in the
 //!   definition, the settings file, the thread or a log). It reaches only that agent's process, through the launch script's
-//!   standard input (a here-document read by the private launcher, never an argument and never a file);
+//!   standard input (a here-document read by the private launcher, never an argument and never a file). The provider's token travels the
+//!   same way;
 //! - the agent's files live in its own 1 GB ext4 image (`HOME_IMAGE_DIR`), loop-mounted as its home inside its private mount
 //!   namespace each turn; no other agent's image is ever mounted. Removing the agent removes the image;
 //! - nothing here reads a key, a token or a connector (the service hands over the agent's own secret values).
@@ -39,11 +43,11 @@ pub const AGENT_HOME: &str = "/var/lib/pm-agent";
 /// Where each agent's home image lives in the sandbox (root only), and its size: the cap on what the agent can keep. The file
 /// is sparse, so it takes disk only as the agent fills it; it takes no RAM.
 pub const HOME_IMAGE_DIR: &str = "/var/lib/pm-agents";
-const HOME_IMAGE_MB: &str = "1024";
+pub(super) const HOME_IMAGE_MB: &str = "1024";
 /// Caps (megabytes of RAM at most) on each of the agent's three private temp folders (tmpfs, gone when the turn ends), and the
 /// biggest single file (512-byte blocks: 256 MB).
-const TMP_TMPFS_MB: &str = "100";
-const FILE_LIMIT_BLOCKS: &str = "524288";
+pub(super) const TMP_TMPFS_MB: &str = "100";
+pub(super) const FILE_LIMIT_BLOCKS: &str = "524288";
 /// The credential-store name of one agent's secret: the bot, the agent and the environment name.
 pub const AGENT_KEY_PREFIX: &str = "potato_agent_secret_";
 pub const MAX_KEYS_PER_AGENT: usize = 8;
@@ -69,6 +73,8 @@ pub struct CustomAgent {
     pub toml: String,
     pub fingerprint: String,
     pub approved_at: i64,
+    /// The provider (`providers.rs` id) this agent calls its model through. Set by its own command, not part of the definition or its fingerprint.
+    pub provider: Option<String>,
 }
 
 /// A mistake in a definition: the line (1-based, when known) and plain words.
@@ -241,6 +247,9 @@ pub fn env_name_refused(name: &str) -> Option<&'static str> {
     if let Some(why) = env_name_reserved(name) {
         return Some(why);
     }
+    if super::key_relay::is_relay_env_name(name) {
+        return Some("is one of the variables Puppet Master sets when you pick a provider for the agent");
+    }
     const SECRETISH: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "CREDENTIAL", "AUTH", "COOKIE", "SESSION", "BEARER", "PRIVATE", "CERT", "SIGN"];
     if name.split('_').any(|part| SECRETISH.contains(&part)) || SECRETISH.iter().any(|s| s.len() > 4 && name.contains(s)) {
         return Some("looks like a key, token or password. List it under [env] secret = [...] instead, and type its value in Settings");
@@ -397,6 +406,7 @@ pub fn summary(text: &str) -> Result<Summary, DefError> {
             spec.secret_names.join(", ")
         ));
     }
+    notes.push("To use an AI provider, add it in Settings and pick it for this agent on the Advanced tab. Its key stays on this PC: the agent only gets a code that works for one turn.".to_string());
     notes.push(format!("Each turn gets the bot's instructions, a short memory excerpt and the recent chat. Time limit: {} minutes.", TURN_SECONDS / 60));
     Ok(Summary {
         id: spec.id.clone(),
@@ -423,7 +433,7 @@ pub fn approve(list: &mut Vec<CustomAgent>, text: &str, now: i64) -> Result<Cust
     if list.len() >= MAX_AGENTS_PER_BOT {
         return Err(bad("This bot has eight agents already. Remove one first."));
     }
-    let agent = CustomAgent { id: spec.id, label: spec.label, toml: text.to_string(), fingerprint: fingerprint(text), approved_at: now };
+    let agent = CustomAgent { id: spec.id, label: spec.label, toml: text.to_string(), fingerprint: fingerprint(text), approved_at: now, provider: None };
     list.push(agent.clone());
     Ok(agent)
 }
@@ -439,7 +449,7 @@ pub fn approved_spec(list: &[CustomAgent], id: &str) -> Result<Spec, DefError> {
 }
 
 /// A part of a name that goes into a file name or a credential-store name: letters, digits, `_` and `-` only.
-fn safe_part(text: &str) -> String {
+pub(super) fn safe_part(text: &str) -> String {
     text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
@@ -487,7 +497,7 @@ pub fn env_pairs(spec: &Spec) -> Vec<(String, String)> {
 /// Shell helpers shared by the launch script and the clean-up script: the processes whose real, effective or saved user is
 /// the agent's (a zombie does not count), and a loop that stops then kills them until none is left. It reads `/proc`, so a child
 /// that called `setsid` or `setpgid` (which `timeout -k` cannot reach) is found by its user, not by its group.
-const KILL_FUNCS: &str = r##"agent_pids() { for d in /proc/[0-9]*; do awk -v U=@UID@ '$1=="State:"{z=($2=="Z")} $1=="Uid:"{m=($2==U||$3==U||$4==U)} END{exit !(m&&!z)}' "$d/status" 2>/dev/null && echo "${d#/proc/}"; done; }
+pub(super) const KILL_FUNCS: &str = r##"agent_pids() { for d in /proc/[0-9]*; do awk -v U=@UID@ '$1=="State:"{z=($2=="Z")} $1=="Uid:"{m=($2==U||$3==U||$4==U)} END{exit !(m&&!z)}' "$d/status" 2>/dev/null && echo "${d#/proc/}"; done; }
 clear_agent() { n=0; while [ "$n" -lt 20 ]; do p=$(agent_pids); [ -z "$p" ] && return 0; kill -STOP $p 2>/dev/null; kill -KILL $p 2>/dev/null; n=$((n+1)); sleep 0.2; done; [ -z "$(agent_pids)" ]; }
 "##;
 
@@ -502,7 +512,7 @@ clear_agent() { n=0; while [ "$n" -lt 20 ]; do p=$(agent_pids); [ -z "$p" ] && r
 ///
 /// The agent's secrets are the lines of a here-document at the end of the launch command: the private launcher reads them from
 /// its standard input into its environment, so they are never an argument and never a file.
-const GUARDS: &str = r##"fail() { echo "$2" >&2; exit "$1"; }
+pub(super) const GUARDS: &str = r##"fail() { echo "$2" >&2; exit "$1"; }
 resolvers() { cat /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null | awk '$1=="nameserver" && NF>=2 {print $2}' | sort -u | grep -E "$1"; }
 fw_ipt() {
   c=$1
@@ -513,6 +523,7 @@ fw_ipt() {
     "$c" -A PM_SBX_AGENT -d "$ns" -p udp --dport 53 -m owner --uid-owner @UID@ -j RETURN || return 1
     "$c" -A PM_SBX_AGENT -d "$ns" -p tcp --dport 53 -m owner --uid-owner @UID@ -j RETURN || return 1
   done
+  @RELAYIPT@
   "$c" -A PM_SBX_AGENT -o lo -m owner --uid-owner @UID@ -j REJECT || return 1
   while "$c" -D OUTPUT -j PM_SBX_AGENT 2>/dev/null; do :; done
   "$c" -I OUTPUT 1 -j PM_SBX_AGENT || return 1
@@ -534,6 +545,7 @@ fw_nft() {
       echo "    meta skuid @UID@ ip6 daddr $ns udp dport 53 accept"
       echo "    meta skuid @UID@ ip6 daddr $ns tcp dport 53 accept"
     done
+    @RELAYNFT@
     echo "    meta skuid @UID@ oifname \"lo\" reject"
     echo "  }"
     echo "}"
@@ -600,15 +612,13 @@ for d in /run/WSL /run/user /tmp /var/tmp; do [ -z "$(ls -A "$d" 2>/dev/null)" ]
 for s in $(find /run /dev/shm -type s -user pm 2>/dev/null); do
   if @DROP@ test -w "$s"; then bad 71 "The agent could reach a bot socket ($s). Nothing was started."; fi
 done
-while IFS= read -r line; do [ -n "$line" ] && export "$line"; done
-cd @HOME@ || bad 70 "The sandbox could not open the home of this agent. Nothing was started."
-exec @DROP@ "$@" </dev/null
+@NSTAIL@
 PMNS
 }
 "##;
 
 /// Replaces every `@NAME@` in one pass, so a value that holds such a word (the task, an env value) is never read again.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
+pub(super) fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len() + 512);
     let mut rest = template;
     while let Some(at) = rest.find('@') {
@@ -629,8 +639,17 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// The last lines of the private-view script (what runs inside the agent's own mount namespace): read the `NAME=value` lines of the
+/// input (to the end for a one-turn run; to the first empty line for a long-lived one, so the rest of the input is the program's
+/// own), go to the home, and drop to the agent's user. A one-turn run gives the program no input.
+pub(super) fn ns_tail(drop: &str, keep_input: bool) -> String {
+    let read = if keep_input { r#"while IFS= read -r line && [ -n "$line" ]; do export "$line"; done"# } else { r#"while IFS= read -r line; do [ -n "$line" ] && export "$line"; done"# };
+    let input = if keep_input { "" } else { " </dev/null" };
+    format!("{read}\ncd {AGENT_HOME} || bad 70 \"The sandbox could not open the home of this agent. Nothing was started.\"\nexec {drop} \"$@\"{input}")
+}
+
 /// The command that drops to the agent's user: no groups, no new privileges (so a setuid program or sudo gains nothing).
-fn drop_privs() -> String {
+pub(super) fn drop_privs() -> String {
     format!("setpriv --reuid={AGENT_UID} --regid={AGENT_UID} --clear-groups --no-new-privs")
 }
 
@@ -644,12 +663,25 @@ pub fn kill_script() -> String {
     text
 }
 
+/// The one hole in the agent's loopback wall: the key relay's address and port, for this agent's user, and only when a provider is used.
+/// (iptables rule, nft rule) as shell text; both are no-ops when `on` is false.
+pub(super) fn relay_holes(on: bool, uid: &str) -> (String, String) {
+    if !on {
+        return (":".to_string(), ":".to_string());
+    }
+    let (ip, port) = (super::key_relay::RELAY_IP, super::key_relay::RELAY_PORT);
+    (
+        format!(r#"[ "$2" = 6 ] || "$c" -A PM_SBX_AGENT -d {ip} -p tcp --dport {port} -m owner --uid-owner {uid} -j RETURN || return 1"#),
+        format!(r#"echo "    meta skuid {uid} ip daddr {ip} tcp dport {port} accept""#),
+    )
+}
+
 /// The script that runs one turn (as root, over the shell's standard input). It makes the agent's home, runs the guards (the
 /// bot's files and secrets, shared temp files, the screen, the network wall, the Windows PC, the local network) and refuses to go
 /// on when one is missing, finds the program in the system folders, and starts it as the agent's user with an empty environment
 /// but the allow-list, a time limit, no input and no new privileges. When it ends, however it ended, every process of that user
 /// is killed and checked.
-pub fn launch_script(spec: &Spec, task: &str, seconds: u64, bot: &str, secrets: &[(String, String)]) -> String {
+pub fn launch_script(spec: &Spec, task: &str, seconds: u64, bot: &str, secrets: &[(String, String)], relay: &[(String, String)]) -> String {
     let uid = AGENT_UID.to_string();
     let mut words: Vec<String> = Vec::new();
     for arg in &spec.argv {
@@ -667,6 +699,8 @@ pub fn launch_script(spec: &Spec, task: &str, seconds: u64, bot: &str, secrets: 
     let env: Vec<String> = env_pairs(spec).into_iter().map(|(name, value)| if value.contains(|c: char| !(c.is_ascii_alphanumeric() || "/:._-".contains(c))) { format!("{name}={}", shell_quote(&value)) } else { format!("{name}={value}") }).collect();
     let drop = drop_privs();
     let image = home_image(bot, &spec.id);
+    // The one hole in the agent's loopback wall: the key relay's address and port, for this agent's user, and only when a provider is picked.
+    let (relay_ipt, relay_nft) = relay_holes(!relay.is_empty(), &uid);
     let (prog, env, words, seconds) = (shell_quote(&spec.program), env.join(" "), words.join(" "), seconds.to_string());
     let fixed = [
         ("UID", uid.as_str()),
@@ -681,12 +715,21 @@ pub fn launch_script(spec: &Spec, task: &str, seconds: u64, bot: &str, secrets: 
         ("FSIZE", FILE_LIMIT_BLOCKS),
         ("IMGDIR", HOME_IMAGE_DIR),
         ("IMG", image.as_str()),
+        ("RELAYIPT", relay_ipt.as_str()),
+        ("RELAYNFT", relay_nft.as_str()),
     ];
     let mut script = String::from("set -u\n");
     script.push_str(&fill(KILL_FUNCS, &fixed));
-    script.push_str(&fill(GUARDS, &fixed));
+    let tail = ns_tail(&drop, false);
+    let fixed_tail: Vec<(&str, &str)> = fixed.iter().copied().chain([("NSTAIL", tail.as_str())]).collect();
+    script.push_str(&fill(GUARDS, &fixed_tail));
     // The secrets: `NAME=value` lines of a here-document whose end marker is a line that is none of them.
-    let lines: Vec<String> = secrets.iter().filter(|(name, value)| spec.secret_names.contains(name) && secret_value_ok(value)).map(|(name, value)| format!("{name}={value}")).collect();
+    let lines: Vec<String> = secrets
+        .iter()
+        .filter(|(name, value)| spec.secret_names.contains(name) && !super::key_relay::is_relay_env_name(name) && secret_value_ok(value))
+        .chain(relay.iter().filter(|(_, value)| secret_value_ok(value)))
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
     let mut marker = String::from("PMSEC");
     while lines.iter().any(|l| *l == marker) {
         marker.push('_');

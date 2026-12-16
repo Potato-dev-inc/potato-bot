@@ -77,7 +77,7 @@ export function SkillsTab({ bot, transport = tauriSkillsTransport, onNotify }: S
   return (
     <div className="ck-skills">
       <p className="ck-sub ck-skills-intro">{SKILLS_COPY.intro}</p>
-      {skills === null && <p className="ck-sub">{SKILLS_COPY.loading}</p>}
+      {skills === null && <p className="ck-loading ck-sub">{SKILLS_COPY.loading}</p>}
       {error && (
         <p className="ck-sub ck-skills-error" role="alert">
           {error}

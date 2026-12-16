@@ -4,6 +4,7 @@
 // could not be done and offers "Try again" (sends the retry words as the person) or, after two failures in a row,
 // "Take control" (opens the computer).
 import { useId, useState } from 'react';
+import { t } from '../../../lib/i18n';
 import {
   TAKE_CONTROL_LABEL,
   THREAD_COPY,
@@ -33,10 +34,10 @@ export function ToolActivity({ steps, before = null, onSendText, onTakeControl }
   const needsYou = steps.some((s) => s.needsYou);
   const offer = failedStepOffer(steps, before);
   const action = offer?.action === 'take-control' ? onTakeControl : onSendText;
-  const actionLabel = offer?.action === 'take-control' ? TAKE_CONTROL_LABEL : TRY_AGAIN_LABEL;
+  const actionLabel = t(offer?.action === 'take-control' ? TAKE_CONTROL_LABEL : TRY_AGAIN_LABEL);
   const runAction = () => {
     if (offer?.action === 'take-control') onTakeControl?.();
-    else onSendText?.(TRY_AGAIN_TEXT);
+    else onSendText?.(t(TRY_AGAIN_TEXT));
   };
   return (
     <li className="ck-potato-activity">
@@ -58,7 +59,7 @@ export function ToolActivity({ steps, before = null, onSendText, onTakeControl }
         )}
       </div>
       {open && (
-        <ul id={listId} className="ck-potato-steps" aria-label="Steps">
+        <ul id={listId} className="ck-potato-steps" aria-label={t('Steps')}>
           {steps.map((step) => (
             <StepRow key={step.id} step={step} />
           ))}
@@ -72,7 +73,7 @@ function StepRow({ step }: { step: ToolStep }) {
   const detailsId = useId();
   return (
     <li className={`ck-potato-step${step.ok ? '' : ' is-failed'}`}>
-      <span className="ck-potato-step-mark" role="img" aria-label={step.ok ? 'Done' : THREAD_COPY.failed}>
+      <span className="ck-potato-step-mark" role="img" aria-label={step.ok ? t('Done') : THREAD_COPY.failed}>
         <ThreadIcon name={step.ok ? 'check' : 'alert'} size={13} />
       </span>
       <span className="ck-potato-step-text">

@@ -135,6 +135,12 @@
 .cockpit .ck-work-step.is-running .ck-work-mark {
   color: var(--label);
 }
+.cockpit .ck-work-lone {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+}
 .cockpit .ck-work-dot {
   width: 5px;
   height: 5px;

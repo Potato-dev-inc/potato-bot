@@ -28,7 +28,7 @@ export interface ComputerTabProps {
   onNotify: (text: string) => void;
   /** Opens Settings > Potato Bot (where the Sandbox rows are). */
   onOpenSettings?: () => void;
-  /** This bot's Computer tool switch is off (Advanced > Tools): the tab says so and links there. The screen stays. */
+  /** This bot's Computer tool switch is off (Advanced > Tools): the tab shows one calm card and links there (no screen). */
   computerOff?: boolean;
   /** Opens the Advanced tab. */
   onOpenTools?: () => void;
@@ -43,16 +43,20 @@ export function ComputerTab({ bot, avatar, screen, sandbox, files, through, onNo
   void through;
   const off = <p className="ck-sub ck-potato-panel-empty">{PANEL_COPY.noComputer(bot.name)}</p>;
   if (!screen) return off;
-  const toolOff = computerOff && (
-    <p className="ck-sub ck-potato-computer-toolsoff" role="note">
-      {PANEL_COPY.computerOff}{' '}
-      {onOpenTools && (
-        <button type="button" className="ck-potato-link" onClick={onOpenTools}>
-          {PANEL_COPY.computerOffLink}
-        </button>
-      )}
-    </p>
-  );
+  // Off for this bot: one calm card (what the computer is for + the one way to turn it on), no screen, Retry or Take control.
+  if (computerOff) {
+    return (
+      <div className="ck-sub ck-potato-computer-toolsoff" role="note">
+        <strong>{PANEL_COPY.computerOff}</strong>
+        <p>{PANEL_COPY.computerOffWhy(bot.name)}</p>
+        {onOpenTools && (
+          <button type="button" className="ck-potato-link" onClick={onOpenTools}>
+            {PANEL_COPY.computerOffLink}
+          </button>
+        )}
+      </div>
+    );
+  }
   const lendCard = lendOn ? <ComputerLentApps bot={bot} transport={lend} /> : null;
   const body = sandbox ? (
     <WithSandbox bot={bot} avatar={avatar} screen={screen} sandbox={sandbox} files={files} onNotify={onNotify} onOpenSettings={onOpenSettings} whenOff={off} lendCard={lendCard} />
@@ -63,12 +67,7 @@ export function ComputerTab({ bot, avatar, screen, sandbox, files, through, onNo
       {files && <ComputerFiles bot={bot} transport={files} awake onNotify={onNotify} />}
     </>
   );
-  return (
-    <>
-      {toolOff}
-      {body}
-    </>
-  );
+  return body;
 }
 
 function WithSandbox({

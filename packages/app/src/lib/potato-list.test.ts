@@ -1,7 +1,7 @@
 // The bot list's rules: status, sections, search, time labels, the Activity events, the row menu and the Ctrl/Cmd+K key.
 import { describe, expect, it } from 'vitest';
 import type { PotatoBotView } from './potato';
-import { activityEvents, botMenuItems, byRecent, clockLabel, isSearchShortcut, listSections, listStatus, listTime, matchesSearch, statusSentence, stripOrder } from './potato-list';
+import { activityEvents, botMenuItems, byRecent, clockLabel, holdOrder, isSearchShortcut, listSections, listStatus, listTime, matchesSearch, statusSentence, stripOrder } from './potato-list';
 
 const bot = (over: Partial<PotatoBotView> = {}): PotatoBotView => ({
   id: 'fish',
@@ -185,5 +185,15 @@ describe('isSearchShortcut', () => {
     expect(isSearchShortcut(key({ ctrlKey: true, altKey: true }))).toBe(false);
     expect(isSearchShortcut(key({ ctrlKey: true, metaKey: true }))).toBe(false);
     expect(isSearchShortcut(key({ ctrlKey: true, key: 'b' }))).toBe(false);
+  });
+});
+
+describe('holdOrder', () => {
+  const rows = [{ id: 'new' }, { id: 'a' }, { id: 'b' }];
+  it('keeps the order the person saw, and puts a row they have not seen first', () => {
+    expect(holdOrder(rows, ['b', 'a']).map((r) => r.id)).toEqual(['new', 'b', 'a']);
+  });
+  it('is the plain order when nothing is held', () => {
+    expect(holdOrder(rows, null).map((r) => r.id)).toEqual(['new', 'a', 'b']);
   });
 });

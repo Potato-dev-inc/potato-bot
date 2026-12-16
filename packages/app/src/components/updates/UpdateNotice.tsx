@@ -2,6 +2,7 @@
 // with a job running it asks once more first. A failed update says why in a plain sentence and the app keeps running.
 import type { AppUpdateState } from './useAppUpdate';
 import { runningJobWarning } from '../../lib/app-update';
+import { t } from '../../lib/i18n';
 import '../../styles/app-update.css';
 
 export function UpdateNoticeView({ state }: { state: AppUpdateState }) {
@@ -11,9 +12,9 @@ export function UpdateNoticeView({ state }: { state: AppUpdateState }) {
     <div className="app-update-notice" role="status" data-phase={phase}>
       {phase === 'available' && offer && (
         <>
-          <span>Update available: {offer.version}</span>
+          <span>{t('Update available: {version}', { version: offer.version })}</span>
           <button type="button" className="app-update-btn" onClick={() => void state.update()}>
-            Update
+            {t('Update')}
           </button>
         </>
       )}
@@ -21,20 +22,20 @@ export function UpdateNoticeView({ state }: { state: AppUpdateState }) {
         <>
           <span>{runningJobWarning(state.busyBots)}</span>
           <button type="button" className="app-update-btn" onClick={() => void state.update()}>
-            Update anyway
+            {t('Update anyway')}
           </button>
           <button type="button" className="app-update-btn app-update-btn--quiet" onClick={state.dismissWarning}>
-            Not now
+            {t('Not now')}
           </button>
         </>
       )}
-      {phase === 'installing' && <span>Updating. Potato Bot will close and open again.</span>}
+      {phase === 'installing' && <span>{t('Updating. Potato Bot will close and open again.')}</span>}
       {phase === 'error' && (
         <>
           <span>{state.error}</span>
           {offer && (
             <button type="button" className="app-update-btn" onClick={() => void state.update()}>
-              Try again
+              {t('Try again')}
             </button>
           )}
         </>

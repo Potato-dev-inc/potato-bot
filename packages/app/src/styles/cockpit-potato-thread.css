@@ -1,5 +1,6 @@
-/* A bot's thread in the middle of the Potato Bot page: the header, the "Needs you" banner, the message list and the
-   bubbles. Your bubbles are filled, the bot's are outlined. Grayscale tokens only. */
+/* A bot's thread in the middle of the Potato Bot page: the header (a pill that floats over the messages), the "Needs
+   you" banner, the message list and the bubbles. Both kinds of bubble are filled; yours sit on the right. Grayscale
+   tokens only. */
 
 /* ---------- thread ---------- */
 .cockpit .ck-potato-thread {
@@ -7,31 +8,121 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  font-size: 13px;
+  font-size: 15px;
+  container-type: inline-size;
+  container-name: potato-thread;
 }
+/* The head takes no room over the messages: they scroll under its pill. Anything else that follows it (a job bar, a
+   banner, the first message) keeps its own place under the head. */
 .cockpit .ck-potato-head {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  /* One line at every width: the pill (its name shortens with "...") on the left, the tools on the right. A wide
+     thread centres the pill instead (below); a narrow one folds the mood and voice into the "..." menu. */
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 60px;
+  padding: 12px 16px;
+  pointer-events: none;
+}
+/* The messages scroll under the head: a soft fade keeps their text from showing through the tools. */
+.cockpit .ck-potato-head::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -14px;
+  background: linear-gradient(var(--bg) 45%, transparent);
+  pointer-events: none;
+  z-index: -1;
+}
+.cockpit .ck-potato-head:has(+ .ck-potato-body-wrap) {
+  margin-bottom: -60px;
+}
+.cockpit .ck-potato-head + .ck-potato-body-wrap .ck-potato-body {
+  padding-top: 68px;
+}
+.cockpit .ck-potato-head-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 5px 14px 5px 10px;
+  border: 1px solid var(--sep);
+  border-radius: 18px;
+  background: var(--bg-float);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  pointer-events: auto;
+}
+.cockpit .ck-potato-head-tools {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--sep);
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 36px;
+  pointer-events: auto;
+}
+.cockpit .ck-potato-head-extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cockpit .ck-potato-head-more {
+  display: none;
 }
 .cockpit .ck-potato-head-main {
-  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cockpit .ck-potato-head-line {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 .cockpit .ck-potato-name {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cockpit .ck-potato-name-btn {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.cockpit .ck-potato-name-btn:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .cockpit .ck-potato-brain {
-  font-size: 11px;
+  /* The brain and its state give way before the name does. */
+  flex: 0 100 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cockpit .ck-potato-mood {
   flex: none;
@@ -65,7 +156,7 @@
   flex-direction: column;
 }
 .cockpit .ck-potato-body {
-  padding: 16px 20px 8px;
+  padding: 16px 24px 8px;
 }
 .cockpit .ck-potato-empty {
   margin: 24px 0 0;
@@ -80,6 +171,55 @@
 }
 .cockpit .ck-potato-head .ck-potato-panel-toggle {
   margin-left: 4px;
+}
+
+/* A wide thread: the pill sits in the middle and the tools at the right edge. */
+@container potato-thread (min-width: 1100px) {
+  .cockpit .ck-potato-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+  .cockpit .ck-potato-head-pill {
+    grid-column: 2;
+  }
+  .cockpit .ck-potato-head-tools {
+    grid-column: 3;
+    justify-self: end;
+  }
+}
+/* A narrow thread: the mood and the voice switch fold into the "..." button's menu. */
+@container potato-thread (max-width: 700px) {
+  .cockpit .ck-potato-head-more {
+    display: inline-grid;
+  }
+  .cockpit .ck-potato-head-extra {
+    display: none;
+  }
+  .cockpit .ck-potato-head-tools.is-open .ck-potato-head-extra {
+    display: flex;
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 4;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: max-content;
+    max-width: min(320px, calc(100cqw - 32px));
+    padding: 8px;
+    border: 1px solid var(--sep);
+    border-radius: 12px;
+    background: var(--bg-raised);
+    box-shadow: var(--float-shadow);
+  }
+}
+@container potato-thread (max-width: 480px) {
+  .cockpit .ck-potato-head {
+    padding-inline: 12px;
+    gap: 8px;
+  }
+  .cockpit .ck-potato-brain {
+    display: none;
+  }
 }
 
 /* ---------- "Needs you" banner ---------- */
@@ -109,6 +249,7 @@
 
 /* ---------- bubbles ---------- */
 .cockpit .ck-potato-line {
+  position: relative;
   display: flex;
   margin-top: 2px;
 }
@@ -128,11 +269,11 @@
   justify-content: flex-start;
 }
 .cockpit .ck-potato-bubble {
-  max-width: min(560px, 78%);
-  padding: 7px 12px;
-  border-radius: 14px;
-  font-size: 13px;
-  line-height: 1.45;
+  max-width: min(560px, 86%);
+  padding: 10px 14px;
+  border-radius: 16px;
+  font-size: 15px;
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -140,6 +281,18 @@
 .cockpit .ck-potato-bubble--you {
   background: var(--fill-active);
   color: var(--label);
+}
+/* The hover toolbar floats over the top edge of its message. In the row it took room even when hidden, which squeezed
+   the bubble to a sliver in a narrow thread. */
+.cockpit .ck-potato-line > .ck-potato-actions {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  z-index: 1;
+}
+.cockpit .ck-potato-line--you > .ck-potato-actions {
+  left: auto;
+  right: 0;
 }
 /* "Queued": a quiet label under a message the bot has not picked up yet. */
 .cockpit .ck-potato-queued {
@@ -151,11 +304,10 @@
   text-align: right;
   user-select: none;
 }
-/* The bot's: outlined, no fill. */
+/* The bot's: a dark grey fill, no outline. */
 .cockpit .ck-potato-bubble--bot {
-  background: transparent;
+  background: var(--bg-bubble);
   color: var(--label);
-  border: 1px solid var(--sep);
 }
 /* The bot's words are Markdown: block spacing is the Markdown's own, so the bubble keeps line breaks off. */
 .cockpit .ck-potato-bubble--md {
@@ -163,16 +315,34 @@
   min-width: 0;
 }
 .cockpit .ck-potato-bubble--md .ck-chat-md {
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1.5;
 }
 .cockpit .ck-potato-bubble--md .ck-chat-md-pre {
+  padding: 10px 12px;
   border: 1px solid var(--sep);
-  border-radius: 8px;
-  background: var(--bg-raised);
+  border-radius: 12px;
+  background: var(--bg-side);
+  font-size: 13px;
 }
 .cockpit .ck-potato-bubble--md .ck-chat-md-code-wrap {
   margin: 2px 0;
+}
+/* The language of a fenced block, small at its top left; the Copy button sits at the top right. */
+.cockpit .ck-potato-bubble--md .ck-chat-md-pre[data-lang] {
+  padding-top: 28px;
+}
+.cockpit .ck-chat-md-lang {
+  position: absolute;
+  top: 7px;
+  left: 12px;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 11px/1 var(--font-mono);
+  color: var(--label-3, var(--label-2));
+  pointer-events: none;
 }
 
 /* ---------- hover toolbar: Copy, Reply ---------- */
@@ -201,7 +371,7 @@
   pointer-events: auto;
 }
 .cockpit .ck-potato-action {
-  height: 22px;
+  height: 24px;
   padding: 0 8px;
   border: 0;
   border-radius: 7px;
@@ -490,6 +660,13 @@
 .cockpit .ck-potato-jump:hover {
   background: var(--fill-hover);
 }
+.cockpit .ck-potato-jump--needs,
+.cockpit .ck-potato-jump--needs:hover {
+  background: var(--label);
+  color: var(--bg);
+  border-color: var(--label);
+  font-weight: 600;
+}
 .cockpit .ck-potato-jump:focus-visible {
   outline: none;
   box-shadow: var(--focus);
@@ -568,8 +745,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-width: 220px;
-  max-width: 320px;
+  min-width: 260px;
+  max-width: 340px;
 }
 .cockpit .ck-potato-file-head {
   display: flex;
@@ -624,18 +801,58 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 1px;
-  font-size: 11px;
-  font-weight: 600;
+  margin: 0 0 4px 12px;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.3;
-  color: var(--label-2);
+  color: var(--label-3);
 }
-.cockpit .ck-potato-roomfaces {
-  flex: none;
-  display: inline-flex;
+/* A bot's name keeps one colour in a group, picked from its id (--rh is a hue). */
+.cockpit .ck-potato-roomline-name.is-tinted {
+  color: hsl(var(--rh) 60% 72%);
 }
-.cockpit .ck-potato-roomfaces > * + * {
-  margin-left: -10px;
+.cockpit[data-theme='light'] .ck-potato-roomline-name.is-tinted,
+[data-theme='light'] .cockpit .ck-potato-roomline-name.is-tinted {
+  color: hsl(var(--rh) 50% 34%);
+}
+.cockpit .ck-potato-body > .ck-potato-roomempty {
+  margin: 56px auto 0;
+  max-width: 360px;
+  text-align: center;
+}
+.cockpit .ck-potato-roomempty-faces {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+.cockpit .ck-potato-roomempty > .ck-sub {
+  white-space: normal;
+  text-wrap: balance;
+}
+.cockpit .ck-potato-roomempty-bot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 92px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.cockpit .ck-potato-roomempty-bot > .ck-potato-roomline-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+/* In a group the bots' lines leave room at the left: the face of who spoke sits at the bottom corner of the bubble. */
+.cockpit .ck-potato-thread--room .ck-potato-line--bot {
+  padding-left: 32px;
+}
+.cockpit .ck-potato-thread--room .ck-potato-roomline-from > svg {
+  position: absolute;
+  left: 0;
+  bottom: 2px;
 }
 .cockpit .ck-potato-roomrename {
   display: flex;
@@ -761,4 +978,158 @@
 }
 .cockpit .ck-potato-botcard.is-stopped {
   border-style: dashed;
+}
+
+/* ---------- the column: everything in the thread sits in one centred column ---------- */
+.cockpit .ck-potato-body > * {
+  max-width: 960px;
+  margin-inline: auto;
+}
+.cockpit .ck-potato-head .ck-btn,
+.cockpit .ck-potato-head .ck-potato-roommenu {
+  border-radius: 18px;
+  background: var(--bg-float);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+.cockpit .ck-potato-head .ck-btn {
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--sep);
+}
+/* The voice switch in the head: the chosen one is a raised fill, with no line under it. */
+.cockpit .ck-potato-head .ck-seg {
+  border-radius: 18px;
+  background: var(--bg-float);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+.cockpit .ck-potato-head .ck-seg-pill {
+  border-radius: 16px;
+}
+.cockpit .ck-potato-head .ck-seg-pill::after {
+  display: none;
+}
+
+/* A soft caret at the end of a reply that is still being written. */
+.cockpit .ck-potato-bubble--live :is(p, li):last-child:not(:has(*))::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  border-radius: 2px;
+  background: var(--label-2);
+  animation: ck-potato-caret 1.1s ease-in-out infinite;
+}
+@keyframes ck-potato-caret {
+  50% {
+    opacity: 0.2;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cockpit .ck-potato-bubble--live :is(p, li):last-child::after {
+    animation: none;
+  }
+}
+
+/* ---------- "New look" (Labs): bubbles, file card, computer banner, picker. Scoped under .ck-potato-duet. ---------- */
+.cockpit .ck-potato-duet .ck-potato-bubble {
+  border-radius: 18px;
+}
+.cockpit .ck-potato-duet .ck-potato-bubble--bot {
+  background: var(--fill);
+  border-bottom-left-radius: 6px;
+}
+.cockpit .ck-potato-duet .ck-potato-bubble--you {
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+  border-bottom-right-radius: 6px;
+}
+.cockpit .ck-potato-duet .ck-potato-banner {
+  border: 0;
+  border-radius: 18px;
+  background: var(--fill);
+  box-shadow: none;
+  padding: 10px 10px 10px 16px;
+}
+/* The file card is one row: preview tile, name and size, then the buttons. */
+.cockpit .ck-potato-duet .ck-potato-file {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  width: 100%;
+  min-width: 0;
+  max-width: 520px;
+  padding: 12px;
+  border-radius: 20px;
+  background: var(--bg-raised);
+  box-shadow: var(--lift);
+}
+.cockpit .ck-potato-duet .ck-potato-file::before {
+  content: '';
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+.cockpit .ck-potato-duet .ck-potato-file-head {
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.cockpit .ck-potato-duet .ck-potato-file-name {
+  max-width: 100%;
+  font-size: 14px;
+}
+.cockpit .ck-potato-duet .ck-potato-file-size {
+  font-size: 12.5px;
+}
+.cockpit .ck-potato-duet .ck-potato-file-actions {
+  gap: 8px;
+}
+.cockpit .ck-potato-duet .ck-potato-file-actions .ck-potato-action {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cockpit .ck-potato-duet .ck-potato-file-actions .ck-potato-action:first-child {
+  order: 1;
+  box-shadow: inset 0 0 0 1px var(--sep);
+  color: var(--label);
+}
+.cockpit .ck-potato-duet .ck-potato-file-preview {
+  flex-basis: 100%;
+  border-top: 1px solid var(--sep);
+}
+.cockpit .ck-potato-duet .ck-potato-file-image {
+  border-radius: 14px;
+}
+
+/* New look: the "worked" line and its steps (WorkSteps). */
+.cockpit .ck-potato-duet .ck-work-head {
+  padding: 3px 10px 3px 4px;
+  border-radius: 14px;
+  color: var(--label-3);
+  font-size: 12.5px;
+}
+.cockpit .ck-potato-duet .ck-work-head:hover {
+  background: var(--fill);
+  color: var(--label-2);
+}
+.cockpit .ck-potato-duet .ck-work-list {
+  margin-top: 6px;
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: var(--fill);
+}
+.cockpit .ck-potato-duet .ck-work-step {
+  font-size: 12.5px;
 }

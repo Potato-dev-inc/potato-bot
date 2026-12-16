@@ -109,9 +109,16 @@ pub fn run() {
 
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("info,puppet_master_app_lib=debug")
-            }),
+            // `ureq=warn` always, whatever RUST_LOG says: at debug it prints the prelude of every request, and the key relay's
+            // `x-api-key` is in it in clear.
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,puppet_master_app_lib=debug"))
+                .add_directive("ureq=warn".parse().expect("static directive"))
+                // A more specific target beats `ureq=warn`, so the modules that log requests and answers are named too.
+                .add_directive("ureq::unit=warn".parse().expect("static directive"))
+                .add_directive("ureq::request=warn".parse().expect("static directive"))
+                .add_directive("ureq::response=warn".parse().expect("static directive"))
+                .add_directive("ureq::stream=warn".parse().expect("static directive")),
         )
         .with_target(false)
         // Console as before, plus the last lines kept in memory for the diagnostic file.
@@ -169,6 +176,7 @@ pub fn run() {
             spaces::commands::space_remove_member,
             spaces::commands::space_leave,
             spaces::commands::space_forget,
+            spaces::commands::space_destroy,
             spaces::commands::space_block,
             spaces::commands::space_react,
             spaces::commands::space_delete,
@@ -270,15 +278,24 @@ pub fn run() {
             commands::potato_files_list,
             commands::potato_files_preview,
             commands::potato_files_upload,
+            commands::potato_computer_send_files,
             commands::potato_bot_add,
             commands::potato_bot_brain_set,
             commands::potato_bot_delete,
+            commands::potato_bot_delete_forever,
             commands::potato_bot_export_markdown,
             commands::potato_bot_instructions_restore,
             commands::potato_bot_instructions_save,
             commands::potato_bot_options_get,
             commands::potato_bot_provider_set,
             commands::potato_bot_go_model_set,
+            commands::potato_bot_claude_model_set,
+            commands::potato_claude_plan_state,
+            commands::potato_claude_plan_sign_in,
+            commands::potato_bot_acp_model_set,
+            commands::potato_bot_acp_brain_set,
+            commands::potato_acp_brain_setup,
+            commands::acp_models_list,
             commands::potato_bot_rename,
             commands::potato_bot_export_save,
             commands::potato_bot_export_name,
@@ -300,6 +317,12 @@ pub fn run() {
             commands::potato_agent_add,
             commands::potato_agent_remove,
             commands::potato_agent_pick,
+            commands::potato_bot_agent_provider_set,
+            commands::potato_providers_list,
+            commands::potato_providers_add,
+            commands::potato_providers_update,
+            commands::potato_providers_remove,
+            commands::potato_providers_test,
             commands::potato_bot_always_remove,
             commands::potato_check_key,
             commands::potato_check_go_key,
@@ -327,6 +350,8 @@ pub fn run() {
             commands::potato_open_cards,
             commands::potato_job_file_restore,
             commands::potato_job_files,
+            commands::potato_live_cards,
+            commands::potato_live_act,
             commands::potato_job_get,
             commands::potato_notify_get,
             commands::potato_notify_set,
@@ -344,11 +369,62 @@ pub fn run() {
             commands::potato_routine_runs,
             commands::potato_routine_update,
             commands::potato_routines_list,
+            commands::potato_workflows_list,
+            commands::potato_template_export_draft,
+            commands::potato_template_export_edit,
+            commands::potato_template_export_pack,
+            commands::potato_template_open,
+            commands::potato_template_adapt,
+            commands::potato_template_changes,
+            commands::potato_template_keep_original,
+            commands::potato_template_install,
+            commands::potato_template_locks_ready,
+            commands::potato_template_unlock,
+            commands::potato_template_published,
+            commands::potato_template_keys,
+            commands::potato_template_key_new,
+            commands::potato_template_key_revoke,
+            commands::potato_template_key_reset,
+            commands::potato_template_lock_status,
+            commands::potato_template_lock_check,
+            commands::potato_workflow_read,
+            commands::potato_workflow_practice,
+            commands::potato_workflow_switch,
+            commands::potato_workflow_run,
+            commands::potato_workflow_runs,
+            commands::potato_workflow_stop,
+            commands::potato_workflow_delete,
+            commands::potato_workflow_graph,
+            commands::potato_workflow_check_graph,
+            commands::potato_workflow_save_graph,
             commands::potato_wait_cancel,
             commands::potato_waits_list,
+            // life-base: Life notebooks (life-core fills the bodies in potato/life/mod.rs)
+            potato::life::potato_life_list,
+            potato::life::potato_life_get,
+            potato::life::potato_life_create,
+            potato::life::potato_life_apply,
+            potato::life::potato_life_undo,
+            potato::life::potato_facts_list,
+            potato::life::potato_facts_save,
+            potato::life::potato_facts_remove,
+            potato::life::potato_app_sites_list,
+            potato::life::potato_app_sites_remove,
+            // life-base: wake-up watches (wake-core)
+            potato::watch::potato_watch_list,
+            potato::watch::potato_watch_save,
+            potato::watch::potato_watch_remove,
+            // life-base: job handoff (handoff)
+            potato::handoff::potato_handoff_list,
+            potato::handoff::potato_handoff_connect,
+            potato::handoff::potato_handoff_set,
+            potato::handoff::potato_handoff_remove,
+            potato::handoff::potato_handoff_jobs, // handoff:
+            potato::handoff::potato_handoff_answer, // handoff:
             commands::potato_rooms_list,
             commands::potato_room_create,
             commands::potato_room_delete,
+            commands::potato_room_delete_forever,
             commands::potato_room_lines,
             commands::potato_room_mark_read,
             commands::potato_room_rename,
@@ -377,9 +453,18 @@ pub fn run() {
             commands::potato_sandbox_linux_enable,
             commands::potato_sandbox_menu,
             commands::potato_sandbox_remove,
+            commands::potato_sandbox_remove_os,
             commands::potato_sandbox_reset,
             commands::potato_sandbox_set_idle,
             commands::potato_sandbox_start,
+            potato::computer_mode::potato_computer_mode_get,
+            potato::computer_mode::potato_computer_mode_set,
+            potato::computer_autostart::potato_computer_autostart_get,
+            potato::computer_autostart::potato_computer_autostart_set,
+            potato::no_sleep::potato_no_sleep_get,
+            potato::no_sleep::potato_no_sleep_set,
+            potato::computer_agent_connect::potato_computer_connect_claude_desktop,
+            potato::computer_agent_connect::potato_computer_agent_setup_json,
             commands::potato_sandbox_status,
             commands::potato_sandbox_stop,
             commands::potato_sandbox_switch_os,
@@ -397,7 +482,14 @@ pub fn run() {
             commands::potato_screen_keep,
             commands::potato_screen_link,
             commands::potato_screen_skip,
+            commands::phone_discord_claim,
+            commands::phone_discord_owner_reset,
+            commands::phone_discord_setup,
+            commands::phone_discord_connect,
+            commands::phone_discord_connect_cancel,
+            commands::phone_discord_status,
             commands::phone_device_revoke,
+            commands::phone_enable,
             commands::phone_device_control_set,
             commands::phone_firewall_allow,
             commands::phone_pairing_start,
@@ -409,6 +501,7 @@ pub fn run() {
             commands::potato_screen_take_over,
             commands::potato_send,
             commands::potato_send_files,
+            commands::potato_read_dropped,
             commands::potato_set_persona,
             commands::potato_setting_undo,
             commands::potato_settings_get,
@@ -420,6 +513,17 @@ pub fn run() {
             commands::potato_skill_save,
             commands::potato_trash_list,
             commands::potato_trash_restore,
+            commands::potato_trash_delete_now,
+            commands::vault_list,
+            commands::vault_save,
+            commands::vault_delete,
+            commands::vault_reveal,
+            commands::vault_copy,
+            commands::vault_set_auto,
+            commands::vault_revoke,
+            commands::potato_vault_login_matches,
+            commands::potato_vault_use_login,
+            commands::potato_vault_fill_payment,
             commands::potato_usage,
             commands::profile_bridge_url,
             commands::question_answer,
@@ -526,9 +630,11 @@ pub fn run() {
             #[cfg(not(test))]
             potato::sidecar::set_bundled_node(potato::resource_dirs::installed(app.handle(), "node", "node.exe").map(|dir| dir.join("node.exe")));
             potato::sandbox_host::startup_diag();
+            potato::no_sleep::recompute(Some(app.handle()));
             commands::startup_probe(app.handle().clone());
             #[cfg(not(test))]
             settings_store::load_saved_public_settings(app.handle());
+            potato::computer_autostart::run_at_startup();
             // With the Labs switch on (known now), each conversation that came back is a chat pane in the pane list.
             // Nothing starts yet: the adapter starts when the chat is read or a message is sent.
             if acp::chat_enabled() {
@@ -613,6 +719,13 @@ pub fn run() {
                 if pane_windows::on_close_requested(app_handle, label) {
                     api.prevent_close();
                 }
+            }
+            if let tauri::RunEvent::WebviewEvent { event: tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }), .. } = &event {
+                commands::remember_drop(paths);
+            }
+            // A window made with WebviewWindowBuilder (all of ours) reports its drops as a window event, not a webview event.
+            if let tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }), .. } = &event {
+                commands::remember_drop(paths);
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 crash::record_exit(&app_paths::app_data_dir(), None, "Exit");

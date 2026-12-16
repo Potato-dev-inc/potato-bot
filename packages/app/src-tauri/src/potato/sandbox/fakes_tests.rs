@@ -54,7 +54,14 @@ pub struct State {
     pub hang_desktop: bool,
     /// How many times the agent clean-up ran, and its exit code (0: no process of the agent's user is left).
     pub agent_kills: u32,
+    pub quiet_calls: Vec<String>,
+    /// What the quiet script prints (empty: success).
+    pub quiet_reply: String,
     pub agent_kill_code: i32,
+    /// A Panacea made from an image of the sway days: the guest has no /usr/bin/labwc.
+    pub no_labwc: bool,
+    /// The guest has no Google Chrome (the sign-in card cannot fill there).
+    pub no_chrome: bool,
     pub calls: Vec<Prepared>,
     pub holders: Vec<Arc<AtomicBool>>,
     pub elevated_seen: usize,
@@ -132,7 +139,11 @@ impl FakeGuest {
                 hang_apply: false,
                 hang_desktop: false,
                 agent_kills: 0,
+                quiet_calls: Vec::new(),
+                quiet_reply: String::new(),
                 agent_kill_code: 0,
+                no_labwc: false,
+                no_chrome: false,
                 calls: Vec::new(),
                 holders: Vec::new(),
                 elevated_seen: 0,
@@ -203,6 +214,8 @@ impl FakeGuest {
             // the guest-files stamp is missing (an older build made this sandbox): the files are copied in, then updated
             ["/bin/cat", "/etc/pm-sbx/guest-version"] => ok(Vec::new()),
             ["/bin/mkdir", ..] | ["/bin/tar", ..] => ok(Vec::new()),
+            ["/usr/bin/test", "-x", "/usr/bin/labwc"] => code(i32::from(st.no_labwc)),
+            ["/usr/bin/test", "-x", "/opt/google/chrome/chrome", "-a", "-r", _] => code(i32::from(st.no_chrome)),
             // an agent's saved space is deleted by name
             ["/bin/rm", "-f", "--", _] => code(0),
             // the clean-up that kills every process of the agent's user (its script comes on stdin)
@@ -287,6 +300,11 @@ impl FakeGuest {
                 let (cpu, mb) = st.limits_applied.unwrap_or((100, 0));
                 ok(format!("{{\"ok\": true, \"ready\": true, \"cpus\": 8, \"cpu_percent\": {cpu}, \"memory_mb\": {mb}, \"memory_used_mb\": 300, \"cpu_usage_usec\": 1000, \"now_ns\": 1000000}}").into_bytes())
             }
+            // the quiet script (on stdin): `snapshot` at the start, `fill` before a fill
+            ["/usr/bin/python3", "-I", "-", what] => {
+                st.quiet_calls.push((*what).to_string());
+                ok(if st.quiet_reply.is_empty() { b"{\"ok\": true}".to_vec() } else { st.quiet_reply.clone().into_bytes() })
+            }
             ["/usr/bin/python3", "-I", script, ..] if script.ends_with("pm-sbx-page-browser") => ok(b"{\"ok\":true}".to_vec()),
             _ => panic!("the fake guest was asked for something it does not know: {joined}"),
         }
@@ -294,6 +312,19 @@ impl FakeGuest {
 }
 
 impl Runner for FakeGuest {
+    /// A file copy: the bytes are read and counted, and the reply is the path the file lands at (`dir/name`, the last three argv).
+    fn run_file(&self, call: &Prepared, src: &std::path::Path, on_sent: &mut dyn FnMut(u64)) -> Result<Output, WslError> {
+        self.st.lock().calls.push(call.clone());
+        let bytes = std::fs::read(src).map_err(|e| WslError::Start(e.to_string()))?;
+        let mut sent = 0u64;
+        for chunk in bytes.chunks(64 * 1024) {
+            sent += chunk.len() as u64;
+            on_sent(sent);
+        }
+        let tail = &call.args[call.args.len() - 3..];
+        Ok(Output { code: Some(0), stdout: format!("{}/{}\n", tail[0], tail[1]).into_bytes(), stderr: Vec::new() })
+    }
+
     fn run(&self, call: &Prepared, on_line: &mut dyn FnMut(&str)) -> Result<Output, WslError> {
         let cancelled = || call.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
         let hang = {

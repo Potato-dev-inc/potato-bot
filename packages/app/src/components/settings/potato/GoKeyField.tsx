@@ -6,12 +6,13 @@ import { useMemo, useState } from 'react';
 import { plainError, type PotatoTransport } from '../../../lib/potato';
 import { goKeyShapeProblem } from '../../../lib/potato-go-models';
 import { secretsApi, type SecretsApi } from '../../../lib/secrets';
+import { t } from '../../../lib/i18n';
 import { ApiKeyField } from '../ApiKeyField';
 import { Btn, Note } from '../settings-ui';
 
 export const GO_KEY_LABEL = 'OpenCode Go key';
 
-export function GoKeyField({ transport, api = secretsApi }: { transport: PotatoTransport; api?: SecretsApi }) {
+export function GoKeyField({ transport, api = secretsApi, onSaved, onConfirmRemove }: { transport: PotatoTransport; api?: SecretsApi; onSaved?: () => void; onConfirmRemove?: () => Promise<boolean> }) {
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -19,9 +20,9 @@ export function GoKeyField({ transport, api = secretsApi }: { transport: PotatoT
     setChecking(true);
     setResult(null);
     try {
-      setResult({ ok: true, text: await transport.checkGoKey() });
+      setResult({ ok: true, text: t(await transport.checkGoKey()) });
     } catch (error) {
-      setResult({ ok: false, text: plainError(error, 'Could not check the key.') });
+      setResult({ ok: false, text: plainError(error, t('Could not check the key.')) });
     } finally {
       setChecking(false);
     }
@@ -49,15 +50,17 @@ export function GoKeyField({ transport, api = secretsApi }: { transport: PotatoT
   return (
     <div className="st-key-go">
       <ApiKeyField
-        label={GO_KEY_LABEL}
+        label={t(GO_KEY_LABEL)}
         name="potato_go_key"
-        placeholder="Your OpenCode Go key"
+        placeholder={t('Your OpenCode Go key')}
         api={guarded}
-        onFileChange={() => Promise.reject(new Error('Potato Bot keeps its key only in the system keychain, and this computer has none.'))}
+        onSaved={onSaved}
+        onConfirmRemove={onConfirmRemove}
+        onFileChange={() => Promise.reject(new Error(t('Potato Bot keeps its key only in the system keychain, and this computer has none.')))}
       />
       <div className="st-key-check">
         <Btn disabled={checking} onClick={() => void check()}>
-          {checking ? 'Checking…' : 'Check key'}
+          {checking ? t('Checking…') : t('Check key')}
         </Btn>
         {result && <Note role={result.ok ? 'status' : 'alert'}>{result.text}</Note>}
       </div>

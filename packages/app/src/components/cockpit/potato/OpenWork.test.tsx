@@ -100,7 +100,7 @@ describe('Open work', () => {
   it('shows the helper jobs still running, read-only', async () => {
     await show(fakeOpenWorkTransport({ helpers: [{ requestId: 'r1', project: 'demo', startedMs: 1 }] }));
     expect(host.textContent).toContain('Working');
-    expect(host.textContent).toContain('A helper is working in demo.');
+    expect(host.textContent).toContain('An agent is working in demo.');
     expect(rows()).toHaveLength(0);
   });
 

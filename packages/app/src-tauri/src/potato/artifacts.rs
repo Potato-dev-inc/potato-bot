@@ -329,10 +329,18 @@ pub fn locate(root: &Path, bot: &str, id: &str) -> StoreResult<(Artifact, PathBu
         return Err(StoreError::new(INVALID, "The artifacts index is damaged."));
     }
     let path = dir.join(&artifact.file);
-    if !path.is_file() {
+    // A link (or junction) in the folder could point anywhere on the PC: only a plain file is served.
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
         return Err(StoreError::new(NOT_FOUND, "The file is missing from the folder."));
     }
     Ok((artifact, path))
+}
+
+/// The newest version of a file the bot kept under this name by `at_ms`, if any. For an old chat row that has no card of
+/// its own: a later file of the same name (sent in another chat, or saved afterwards) is never shown for it.
+pub fn latest_named(root: &Path, bot: &str, name: &str, at_ms: i64) -> Option<Artifact> {
+    let items = load_items(&bot_dir(root, bot).ok()?).ok()?;
+    items.into_iter().filter(|a| same_name(&a.name, name) && a.created <= at_ms).max_by_key(|a| a.version)
 }
 
 /// The preview of one version. Reads the file only for the kinds the page can show.

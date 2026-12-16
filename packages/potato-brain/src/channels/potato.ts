@@ -35,10 +35,16 @@ import { scratchpadTools, type ScratchpadToolName } from "../core/scratchpad-too
 import { jobTools, type JobToolName } from "../core/job-tools.ts";
 import { scheduleTools, type ScheduleToolName } from "../core/schedule-tools.ts";
 import { waitTools, type WaitToolName } from "../core/wait-tools.ts";
+import { workflowTools, type WorkflowToolName } from "../core/workflow-tools.ts";
+import { WF_COMPUTER_TOOLS } from "../core/loop.ts";
+import type { LifeToolName } from "../core/life-tools.ts";
+import { lifeTools } from "../core/life-tools.ts"; // life-base: Life notebook tools (life-core)
+import { WAKE_ONLY_TOOLS, wakeTools, type WakeToolName } from "../core/wake-tools.ts"; // life-base: wake-up turn tools (wake-core)
 import { historyTools, type HistoryToolName } from "../core/history-tools.ts";
 import { selfSettingsTool, type SELF_SETTINGS_TOOL_NAME } from "../core/self-settings-tools.ts";
 import { plotTool, PLOT_TOOL_NAME } from "../core/plot-tools.ts";
 import { requestLoginTool, REQUEST_LOGIN_NAME } from "../core/login-tools.ts";
+import { requestPaymentFillTool, requestIdentityTool, REQUEST_PAYMENT_NAME, REQUEST_IDENTITY_NAME, VAULT_PAYMENTS_OFFERED } from "../core/vault-tools.ts";
 import { addMcpServerTool, requestConnectorTool, ADD_MCP_SERVER_NAME, REQUEST_CONNECTOR_NAME } from "../core/mcp-tools.ts";
 import { ASK_USER_NAME, REQUEST_APPROVAL_NAME, askUserTool, requestApprovalTool } from "../core/question-tools.ts";
 import { messageUserTool } from "../core/message-user-tools.ts";
@@ -46,11 +52,11 @@ import { HAND_OFF_NAME, MESSAGE_BOT_NAME, handOffTool, messageBotTool } from "..
 import type { HelperRequest } from "../core/helper-tool.ts";
 import type { Agent, ExtraTool, StepEvent, ToolLevel, TurnResult } from "../core/loop.ts";
 import type { SteerItem } from "../core/steer.ts";
-import { redactSecrets } from "../lifted/redact-secrets.ts";
+import { redactPartial, redactSecrets } from "../lifted/redact-secrets.ts";
 import { DETAIL_MAX, FULL_MAX, TAIL_LINES, TAIL_MAX, WHY_MAX, scrubText } from "../core/step-label.ts";
 import { readReply, sandboxTools, CALL_TIMEOUT_MS } from "../core/sandbox-tools.ts";
 import type { SandboxReply, SandboxToolName } from "../core/sandbox-tools.ts";
-import { PotatoRoomTransport, PotatoSpaceTransport, RoomRunner, ROOM_ID, SpaceRunner, appSpaceOf, parseRoomItem, parseSpaceItem } from "../rooms/index.ts";
+import { HANDOFF_CUT_NOTE, HANDOFF_MAX_TOKENS, PotatoRoomTransport, PotatoSpaceTransport, RoomRunner, ROOM_ID, SpaceRunner, appSpaceOf, parseRoomItem, parseSpaceItem } from "../rooms/index.ts";
 import type { RoomTurnInput, SpaceTurnInput, TurnOut } from "../rooms/index.ts";
 
 export const PROTOCOL_VERSION = 1;
@@ -71,8 +77,17 @@ interface SteerWaiting {
   sandbox?: boolean;
   /** the app said this owner has lent apps on this turn */
   lend?: boolean;
+  life?: boolean;
   /** a routine's own run (its sender is the routine, not a person) */
   routine?: boolean;
+  /** wake-core: the app said this owner has Watch on this turn */
+  watch?: boolean;
+  /** the app said this turn is one step of a workflow run */
+  workflow?: boolean;
+  /** the app said this turn has read text that came from a phone notification */
+  outside?: boolean;
+  /** wake-core: a phone-notification turn (conversation `app:wake:`); `life` and `orders` are its capabilities */
+  wake?: { life: boolean; orders: boolean; workflow?: boolean; computer?: boolean };
   text: string;
   /** pictures the person attached (checked: at most 4, known types, base64) */
   images?: Array<{ mimeType: string; data: string }>;
@@ -82,8 +97,17 @@ interface SteerWaiting {
   note?: string;
 }
 
+/** wake-core: a notification turn's conversation, and the only app calls it may make */
+const WAKE_PREFIX = "app:wake:";
+/** A workflow step that needs the computer (or sends an approved text): no history, the computer tools and workflow_step only. */
+const WF_PREFIX = "app:wf:";
+const WF_CALLS: ReadonlySet<string> = new Set(["workflow_step", ...WF_COMPUTER_TOOLS]);
+const WAKE_CALLS: ReadonlySet<string> = new Set(["life_list", "life_open", "life_write", "workflow_step", ...WAKE_ONLY_TOOLS]);
 const NEWLINE = /\r?\n/;
-const DROPPABLE = new Set<string>(["typing", "progress"]);
+const DROPPABLE = new Set<string>(["typing", "progress", "partial"]);
+/** The reply so far goes to the app at most this often (ms), and never more than this many characters. */
+const PARTIAL_EVERY_MS = 200;
+const PARTIAL_MAX = 4000;
 
 /** Size limits of the wire format. */
 export const LIMITS = {
@@ -110,6 +134,15 @@ export type PauseReason = "daily_limit" | "stopped_by_you" | "key_missing";
 export type HelperStatus = "started" | "declined" | "finished" | "failed" | "stopped" | "refused";
 
 type Json = Record<string, unknown>;
+
+/** What the person waited: reported beside the usage of a turn. */
+interface Timing {
+  firstTokenMs?: number;
+  totalMs: number;
+  temperature?: number;
+  /** Set when the backup model wrote the reply instead of the main one. */
+  backupModel?: string;
+}
 
 export interface PotatoChannelOptions {
   /** the bridge, e.g. http://127.0.0.1:PORT */
@@ -143,6 +176,7 @@ export interface PotatoChannelOptions {
 }
 
 interface PendingCall {
+  conversationId: string;
   resolve: (reply: SandboxReply) => void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -190,13 +224,29 @@ export function safeId(raw: string): string {
   return cleaned.slice(0, 64) || "unknown";
 }
 
-/** Reply segments: at most 6, each at most 2000 characters, none empty. */
+/** Where to cut `text` (longer than `max`): after a paragraph, a line, a sentence or a space (the last one in the window, in that order); a hard cut only as the last resort. */
+function cutPoint(text: string, max: number): number {
+  const window = text.slice(0, max);
+  const floor = Math.floor(max / 2);
+  const ends = [window.lastIndexOf("\n\n") + 2, window.lastIndexOf("\n") + 1, lastSentenceEnd(window), window.lastIndexOf(" ") + 1];
+  return ends.find((at) => at >= floor) ?? max;
+}
+
+function lastSentenceEnd(window: string): number {
+  let at = 0;
+  for (const m of window.matchAll(/[.!?。！？…]+(?=\s|$)/g)) at = m.index + m[0].length;
+  return at;
+}
+
+/** Reply segments: at most 6, each at most 2000 characters, none empty. A long text is cut on a paragraph or sentence, not mid-word. */
 export function capSegments(segments: string[]): string[] {
   const out: string[] = [];
   for (const segment of segments) {
-    const text = segment.trim();
-    for (let at = 0; at < text.length && out.length < LIMITS.segments; at += LIMITS.segmentChars) {
-      out.push(text.slice(at, at + LIMITS.segmentChars));
+    let text = segment.trim();
+    while (text.length > 0 && out.length < LIMITS.segments) {
+      const at = text.length <= LIMITS.segmentChars ? text.length : cutPoint(text, LIMITS.segmentChars);
+      out.push(text.slice(0, at).trim());
+      text = text.slice(at).trim();
     }
     if (out.length >= LIMITS.segments) break;
   }
@@ -243,6 +293,14 @@ export class PotatoChannel {
   private computer = new Map<string, boolean>();
   /** conversation id -> the app said lent apps are usable (capabilities.lend of the last send) */
   private lendCaps = new Map<string, boolean>();
+  /** conversation id -> the app said the Life notebook tools are usable (capabilities.life of the last send) */
+  private lifeCaps = new Map<string, boolean>();
+  /** conversations whose work has read text from a phone notification (the app says so on a send and on a tool's answer) */
+  private outside = new Set<string>();
+  /** wake-core: conversation id -> capabilities.watch of the last send */
+  private watchCaps = new Map<string, boolean>();
+  /** conversation id -> capabilities.workflow of the last send (the turn is one step of a workflow run) */
+  private workflowCaps = new Map<string, boolean>();
   private handled: string[] = [];
   /** one runner (gate state, silence budget) per room id */
   private rooms = new Map<string, RoomRunner>();
@@ -508,6 +566,18 @@ export class PotatoChannel {
       case "sandbox_result":
         this.onSandboxResult(raw);
         return;
+      case "history": {
+        // The app hands the last turns of the chat to a brain that just started (it has lost its memory of them).
+        const id = str(raw["conversationId"], 200);
+        const list = Array.isArray(raw["turns"]) ? (raw["turns"] as unknown[]) : [];
+        const turns: Array<{ role: "user" | "assistant"; text: string }> = [];
+        for (const t of list.slice(-40)) {
+          if (!isRecord(t) || (t["role"] !== "user" && t["role"] !== "assistant") || typeof t["text"] !== "string") continue;
+          turns.push({ role: t["role"], text: t["text"] });
+        }
+        if (id && turns.length > 0 && id.startsWith("app:dm:")) this.agentFor(id).seedHistory(turns);
+        return;
+      }
       case "persona": {
         const pack = str(raw["pack"], 64);
         if (pack && this.opts.info.packs.includes(pack)) this.opts.setPack?.(pack);
@@ -585,6 +655,13 @@ export class PotatoChannel {
     });
     // wait_until / wait_cancel: the owner's own private chat only (the app keeps the waits and looks on a timer with no model).
     const waits = inRoom ? [] : waitTools({ call: (name, args) => this.callSandbox(conversationId, name, args, false) });
+    // workflow_step (inside a workflow step only) and workflow_save (the owner's own message turn only); the app checks both again.
+    const workflows = inRoom ? [] : workflowTools({ call: (name, args) => this.callSandbox(conversationId, name, args, false) });
+    // life-base: the one place the Life and wake-up tools are registered (both empty until built; the app checks the Labs switches).
+    const life = inRoom ? [] : lifeTools({ call: (name, args) => this.callSandbox(conversationId, name, args, false) });
+    // wake-core: the decisions only in a wake conversation, watch_propose only in the private chat
+    const inWake = conversationId.startsWith(WAKE_PREFIX) || conversationId.startsWith(WF_PREFIX);
+    const wake = inRoom ? [] : wakeTools({ call: (name, args) => this.callSandbox(conversationId, name, args, false), where: inWake ? "wake" : conversationId.startsWith("app:dm:") ? "dm" : "other" });
     // ask_user ends the turn with its question; message_user posts a note to the owner mid-turn (the turn's own chat).
     // In the app private chat a question with choices is a card (the app keeps it); elsewhere it stays text.
     const ask = askUserTool({
@@ -616,6 +693,9 @@ export class PotatoChannel {
     const signIn = requestLoginTool({
       call: (name, args) => this.callSandbox(conversationId, name, args, false),
     });
+    // The owner's Vault: a saved card the app fills into a payment page, and a saved identity as text. Neither carries a secret.
+    const payment = requestPaymentFillTool({ call: (name, args) => this.callSandbox(conversationId, name, args, false) });
+    const identity = requestIdentityTool({ call: (name, args) => this.callSandbox(conversationId, name, args, false) });
     // Settings from chat: the owner's own private chat only (a group never gets it; the app checks the chat, the trust and the turn).
     const selfSettings = conversationId.startsWith("app:dm:")
       ? [selfSettingsTool({ call: (name, args) => this.callSandbox(conversationId, name, args, false) })]
@@ -628,7 +708,7 @@ export class PotatoChannel {
       : conversationId.startsWith("app:dm:")
         ? [messageBotTool({ call: (name, args) => this.callSandbox(conversationId, name, args, false) })]
         : [];
-    const agent = this.opts.agentFor(conversationId, [tool, ...computer, ...todo, ...jobs, ...schedule, ...waits, ...history, plot, mcpAdd, connector, signIn, ask, approval, note, ...selfSettings, ...talk]);
+    const agent = this.opts.agentFor(conversationId, inWake ? [...life, ...wake, ...workflows, ...computer] : [tool, ...computer, ...todo, ...jobs, ...schedule, ...waits, ...workflows, ...life, ...wake, ...history, plot, mcpAdd, connector, signIn, ...(VAULT_PAYMENTS_OFFERED ? [payment] : []), identity, ask, approval, note, ...selfSettings, ...talk]);
     this.agents.set(conversationId, agent);
     return agent;
   }
@@ -673,6 +753,24 @@ export class PotatoChannel {
     });
   }
 
+  private partialAt = 0;
+
+  /**
+   * The reply text so far, for the app's live bubble: the whole text each time (a dropped event costs nothing), redacted like
+   * a reply, capped, and sent at most every PARTIAL_EVERY_MS. "" clears it at once. Replaced in the queue, never piled up.
+   */
+  private sendPartial(conversationId: string, soFar: string): void {
+    if (this.stopped) return;
+    const nowMs = Date.now();
+    if (soFar !== "" && nowMs - this.partialAt < PARTIAL_EVERY_MS) return;
+    this.partialAt = nowMs;
+    const text = soFar === "" ? "" : redactPartial(soFar, this.opts.secrets?.() ?? []).slice(0, PARTIAL_MAX);
+    // A backed-up queue keeps only the newest text: the last event (never in the batch being posted) is replaced.
+    const tail = this.queue[this.queue.length - 1];
+    if (this.queue.length > LIMITS.eventsPerPost && tail?.["type"] === "partial" && tail["conversationId"] === conversationId) this.queue.pop();
+    this.emit({ type: "partial", conversationId, text });
+  }
+
   /** A message_user note: a reply event for the turn in progress. False when no turn is running. */
   private sendMidTurn(text: string): boolean {
     const turn = this.current;
@@ -686,7 +784,7 @@ export class PotatoChannel {
   /** Sends one sandbox_call and waits for the app's answer. Never rejects: every failure is an error reply. */
   private callSandbox(
     conversationId: string,
-    tool: typeof HAND_OFF_NAME | typeof MESSAGE_BOT_NAME | SandboxToolName | ScratchpadToolName | JobToolName | ScheduleToolName | WaitToolName | HistoryToolName | typeof SELF_SETTINGS_TOOL_NAME | typeof PLOT_TOOL_NAME | typeof ADD_MCP_SERVER_NAME | typeof REQUEST_CONNECTOR_NAME | typeof REQUEST_LOGIN_NAME | typeof ASK_USER_NAME | typeof REQUEST_APPROVAL_NAME,
+    tool: typeof HAND_OFF_NAME | typeof MESSAGE_BOT_NAME | SandboxToolName | ScratchpadToolName | JobToolName | ScheduleToolName | WaitToolName | WorkflowToolName | LifeToolName | WakeToolName | HistoryToolName | typeof SELF_SETTINGS_TOOL_NAME | typeof PLOT_TOOL_NAME | typeof ADD_MCP_SERVER_NAME | typeof REQUEST_CONNECTOR_NAME | typeof REQUEST_LOGIN_NAME | typeof REQUEST_PAYMENT_NAME | typeof REQUEST_IDENTITY_NAME | typeof ASK_USER_NAME | typeof REQUEST_APPROVAL_NAME,
     args: Record<string, unknown>,
     image: boolean,
   ): Promise<SandboxReply> {
@@ -696,6 +794,9 @@ export class PotatoChannel {
     if (conversationId.startsWith("app:space:") && !(appSpaceOf(conversationId) && this.current?.conversationId === conversationId && this.current.space === "owner")) {
       return Promise.resolve(fail("REFUSED", "Do this in your private chat with me."));
     }
+    // wake-core: a wake conversation may only ask the app for the wake allow list (the loop checks too; this is the second lock).
+    if (conversationId.startsWith(WF_PREFIX) && !WF_CALLS.has(tool)) return Promise.resolve(fail("REFUSED", "That is not open in a workflow step."));
+    if (conversationId.startsWith(WAKE_PREFIX) && !WAKE_CALLS.has(tool)) return Promise.resolve(fail("REFUSED", "That is not open on a phone notification."));
     if (this.calls.size >= LIMITS.pendingCalls) return Promise.resolve(fail("SANDBOX_BUSY", "Too many computer calls are waiting."));
     if (Buffer.byteLength(JSON.stringify(args)) > LIMITS.callArgsBytes) {
       return Promise.resolve(fail("BAD_ARGS", "That is too much to send in one call. Split it into smaller calls."));
@@ -706,7 +807,7 @@ export class PotatoChannel {
         this.calls.delete(callId);
         resolve(fail("SANDBOX_TIMEOUT", "The computer did not answer in time."));
       }, this.callTimeoutMs);
-      this.calls.set(callId, { resolve, timer });
+      this.calls.set(callId, { conversationId, resolve, timer });
       this.emit({ type: "sandbox_call", callId, conversationId, tool, args, image });
     });
   }
@@ -718,7 +819,13 @@ export class PotatoChannel {
     if (!call) return;
     clearTimeout(call.timer);
     this.calls.delete(callId);
+    if (m["outside"] === true) this.markOutside(call.conversationId);
     call.resolve(readReply(m));
+  }
+
+  private markOutside(conversationId: string): void {
+    this.outside.add(conversationId);
+    this.agents.get(conversationId)?.markOutside();
   }
 
   private failCalls(code: string, message: string): void {
@@ -731,7 +838,7 @@ export class PotatoChannel {
 
   private onHelperRequest(req: HelperRequest): void {
     // No helper starts from a space turn (the tool is not offered there; this is the second lock).
-    if (req.conversationId.startsWith("app:space:")) return;
+    if (req.conversationId.startsWith("app:space:") || req.conversationId.startsWith(WAKE_PREFIX) || req.conversationId.startsWith(WF_PREFIX)) return;
     const turn = this.current;
     if (this.pending.size >= LIMITS.pendingHelpers) {
       const oldest = this.pending.keys().next().value;
@@ -770,17 +877,27 @@ export class PotatoChannel {
       return;
     }
 
-    const trust = trustOf(from["trust"]);
+    // wake-core: a phone notification turn, whatever else the item says: never the owner, no computer, no pictures, never steered.
+    const wfItem = conversationId.startsWith(WF_PREFIX);
+    const wakeItem = conversationId.startsWith(WAKE_PREFIX) || wfItem;
+    const trust = wakeItem ? "others" : trustOf(from["trust"]);
     const name = (str(from["name"], 64) ?? "").replace(/[\r\n]+/g, " ").trim() || "someone";
     const tools: ToolLevel = m["tools"] === "full" ? "full" : "no_memory";
     const context = str(m["context"], LIMITS.context) ?? "";
     if (trust !== "others") this.ownerName = name;
     // Missing or false: no computer on this turn (an older app says nothing).
     const caps = m["capabilities"];
-    const sandbox = isRecord(caps) && caps["sandbox"] === true;
+    const sandbox = (!wakeItem || wfItem) && isRecord(caps) && caps["sandbox"] === true;
     this.computer.set(conversationId, sandbox);
-    const lend = isRecord(caps) && caps["lend"] === true;
+    const lend = !wakeItem && isRecord(caps) && caps["lend"] === true;
     this.lendCaps.set(conversationId, lend);
+    const life = isRecord(caps) && caps["life"] === true;
+    this.lifeCaps.set(conversationId, life);
+    const watch = !wakeItem && isRecord(caps) && caps["watch"] === true;
+    this.watchCaps.set(conversationId, watch);
+    const workflow = isRecord(caps) && caps["workflow"] === true;
+    this.workflowCaps.set(conversationId, workflow);
+    const wakeLife = wakeItem && isRecord(caps) && caps["life"] === true;
     // Pictures only ever come from the owner's own message; a stranger's turn gets none.
     const images = trust === "others" ? [] : parseImages(m["images"]);
 
@@ -790,18 +907,25 @@ export class PotatoChannel {
       trust,
       sandbox,
       lend,
+      life,
       tools,
-      routine: fromId === "routine",
+      ...(watch ? { watch } : {}),
+      ...(workflow ? { workflow } : {}),
+      ...(m["outside"] === true ? { outside: true } : {}),
+      ...(wakeItem ? { wake: { life: wakeLife, orders: isRecord(caps) && caps["orders"] === true, ...(workflow ? { workflow } : {}), ...(wfItem && sandbox ? { computer: true } : {}) } } : {}),
+      routine: !wakeItem && fromId === "routine",
       text,
       ...(images.length > 0 ? { images } : {}),
-      speaker: { id: safeId(fromId), name },
+      ...(wakeItem ? {} : { speaker: { id: safeId(fromId), name } }),
       context,
     };
+    if (turn.outside) this.markOutside(conversationId);
+    else if ((this.busy.get(conversationId) ?? 0) === 0) this.outside.delete(conversationId);
     // The person writes while a turn for this chat is running or about to run: no second turn is started. The
     // running turn reads the message between its tool rounds; if it ends first, this one runs right after it, in order.
     // Only the owner's own plain message qualifies (not a routine, a stranger, a job's own turn, or a group).
     const steerable =
-      trust !== "others" && fromId !== "routine" && context === "" && !conversationId.startsWith("app:room:") && !conversationId.startsWith("app:space:") && (this.busy.get(conversationId) ?? 0) > 0;
+      !wakeItem && trust !== "others" && fromId !== "routine" && context === "" && !conversationId.startsWith("app:room:") && !conversationId.startsWith("app:space:") && (this.busy.get(conversationId) ?? 0) > 0;
     if (steerable) {
       const box = this.steerBox.get(conversationId) ?? [];
       box.push(turn);
@@ -868,6 +992,10 @@ export class PotatoChannel {
     // As for a send: the app says whether this bot has its computer on this turn.
     this.computer.set(item.conversationId, item.meta.sandbox);
     if (item.facts.line.from.kind === "person" && !item.meta.sandboxOnly) this.ownerName = item.facts.line.from.name;
+
+    // wake-core: the app keeps the mark of work that comes from a notification, so its word for this line is the whole truth.
+    if (item.meta.outside) this.markOutside(item.conversationId);
+    else this.outside.delete(item.conversationId);
 
     const roomId = item.facts.roomId;
     let runner = this.rooms.get(roomId);
@@ -948,6 +1076,10 @@ export class PotatoChannel {
       trust: ask.trust,
       sandbox: this.computer.get(ask.conversationId) ?? false,
       lend: this.lendCaps.get(ask.conversationId) ?? false,
+      life: this.lifeCaps.get(ask.conversationId) ?? false,
+      ...(this.watchCaps.get(ask.conversationId) ? { watch: true } : {}),
+      ...(this.workflowCaps.get(ask.conversationId) ? { workflow: true } : {}),
+      ...(this.outside.has(ask.conversationId) ? { outside: true } : {}),
       tools: ask.tools,
       text: "",
       reason: `helper ${status}`,
@@ -977,12 +1109,20 @@ export class PotatoChannel {
     this.current = { conversationId: t.conversationId, replyTo: t.replyTo, tools: t.tools, trust: t.trust, stop };
     try {
       const agent = this.agentFor(t.conversationId);
+      // How long the person waited: to the first text, and to the end of the turn (reported with the usage).
+      const startedAt = Date.now();
+      let firstAt: number | undefined;
       const result = await agent.turn(t.text, {
         where: t.conversationId,
         tools: t.tools,
         ...(t.images ? { images: t.images } : {}),
         ...(t.sandbox ? { sandbox: true } : {}),
         ...(t.lend ? { lend: true } : {}),
+        ...(t.life ? { life: true } : {}),
+        ...(t.watch ? { watch: true } : {}),
+        ...(t.workflow ? { workflow: true } : {}),
+        ...(t.outside ? { outside: true } : {}),
+        ...(t.wake ? { wake: t.wake } : {}),
         owner: t.trust !== "others",
         ...(t.routine ? { routine: true } : {}),
         group: t.conversationId.includes(":ch:"),
@@ -992,12 +1132,22 @@ export class PotatoChannel {
         ...(t.note ? { note: t.note } : {}),
         signal: stop.signal,
         halted: () => this.paused !== null,
-        onNote: (text) => this.sendMidTurn(text),
+        // wake-core: a wake turn says nothing mid-turn and sends no text so far
+        ...(t.wake ? {} : { onNote: (text: string) => this.sendMidTurn(text), onText: (soFar: string) => {
+          if (soFar !== "") firstAt ??= Date.now();
+          this.sendPartial(t.conversationId, soFar);
+        } }),
         onStep: (step) => this.sendStep(t.conversationId, step),
         // Only the owner's own turn in a private chat reads the person's later messages (a routine's run does not).
         ...(t.trust !== "others" && !t.routine && !t.conversationId.startsWith("app:room:") && !t.conversationId.startsWith("app:space:") ? { steer: () => this.takeSteer(t.conversationId) } : {}),
       });
-      this.report(t.conversationId, t.replyTo, result);
+      const doneAt = Date.now();
+      this.report(t.conversationId, t.replyTo, result, t.wake !== undefined, {
+        totalMs: doneAt - startedAt,
+        ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - startedAt }),
+        ...(agent.chatTemperature === undefined ? {} : { temperature: agent.chatTemperature }),
+        ...(agent.mainModel !== "" && result.model !== "" && !sameModel(result.model, agent.mainModel) ? { backupModel: result.model } : {}),
+      });
     } catch (err) {
       const code = codeOf(err);
       // A turn ended by a pause or Stop is not a failure to report; the limit is told as the limit.
@@ -1052,6 +1202,7 @@ export class PotatoChannel {
         // Said outright: potato.ts looks for ":ch:" in a send, and a room id has none.
         group: true,
         room: true,
+        ...(this.outside.has(t.conversationId) ? { outside: true } : {}),
         ...(t.context ? { context: t.context } : {}),
         signal: stop.signal,
         halted: () => this.paused !== null,
@@ -1113,6 +1264,7 @@ export class PotatoChannel {
         group: true,
         room: true,
         space: { id: t.spaceId, turn: t.turn },
+        ...(t.handoff ? { maxTokens: HANDOFF_MAX_TOKENS, withoutOwnerText: true } : {}),
         context: t.context,
         signal: stop.signal,
         halted: () => this.paused !== null,
@@ -1127,6 +1279,9 @@ export class PotatoChannel {
       });
       const segments = result.segments.map((x) => x.trim()).filter((x) => x !== "");
       if (segments.length === 0) return null;
+      // A handed-over job's result longer than the wire carries says that it was cut.
+      const room = LIMITS.segments * LIMITS.segmentChars;
+      if (t.handoff && segments[0] && segments[0].length > room) segments[0] = segments[0].slice(0, room - HANDOFF_CUT_NOTE.length) + HANDOFF_CUT_NOTE;
       return { segments: capSegments(segments), kaomoji: result.kaomoji, tone: result.tone };
     } catch (err) {
       const code = codeOf(err);
@@ -1153,7 +1308,7 @@ export class PotatoChannel {
     }
   }
 
-  private report(conversationId: string, inReplyTo: string, r: TurnResult): void {
+  private report(conversationId: string, inReplyTo: string, r: TurnResult, wake = false, timing?: Timing): void {
     this.emit({
       type: "reply",
       conversationId,
@@ -1162,11 +1317,13 @@ export class PotatoChannel {
       ...(r.kaomoji ? { kaomoji: r.kaomoji } : {}),
       tone: r.tone,
     });
-    this.reportMood(r);
+    // wake-core: a wake turn moves no mood; only the usage (money) is told
+    if (wake) this.reportUsage(r, timing);
+    else this.reportMood(r, timing);
   }
 
   /** The mood and usage events that follow every finished turn. */
-  private reportMood(r: TurnResult): void {
+  private reportMood(r: TurnResult, timing?: Timing): void {
     this.emit({
       type: "mood",
       mood: r.mood.mood,
@@ -1174,6 +1331,10 @@ export class PotatoChannel {
       energy: Math.round(r.mood.energy),
       hunger: Math.round(r.mood.hunger),
     });
+    this.reportUsage(r, timing);
+  }
+
+  private reportUsage(r: TurnResult, timing?: Timing): void {
     this.emit({
       type: "usage",
       model: r.model,
@@ -1181,6 +1342,13 @@ export class PotatoChannel {
       completionTokens: r.usage.completionTokens,
       cacheHitTokens: r.usage.cacheHitTokens,
       cacheMissTokens: r.usage.cacheMissTokens,
+      ...(timing ?? {}),
     });
   }
+}
+
+/** The model that answered is the main one: equal, or the main one is a tier word of it ("sonnet (Claude plan)" and "claude-sonnet-5-5"). */
+export function sameModel(answered: string, main: string): boolean {
+  const word = main.replace(/\s*\(.*\)\s*$/, "").trim().toLowerCase();
+  return answered === main || (word !== main.toLowerCase() && word !== "" && answered.toLowerCase().includes(word));
 }

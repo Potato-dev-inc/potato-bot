@@ -7,11 +7,13 @@
 // text), it is read once when the button is pressed, and the box is emptied before the call starts. A failed try leaves it
 // empty on purpose. Text from the bot or a page is shown as text only and never fills a box or presses a button.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { localized, t } from '../../../lib/i18n';
 import { plainError, type PotatoDecisionCard, type PotatoLoginOrigin } from '../../../lib/potato';
+import type { SavedLogin } from '../../../lib/vault';
 import '../../../styles/cockpit-potato-cards.css';
 import { choiceIndex } from './DecisionCard';
 
-export const LOGIN_COPY = {
+export const LOGIN_COPY = localized({
   warning: 'The bot can act as you on this site while signed in.',
   privacy: 'Your password goes from this box to the page. The bot never sees it, and it is not saved.',
   userName: 'User name or email',
@@ -25,14 +27,25 @@ export const LOGIN_COPY = {
   checking: 'Checking which page is in front…',
   noPage: 'No page could be read in the bot\'s browser. Open the sign-in page first, then check again.',
   checkAgain: 'Check again',
-  inFront: (site: string) => `Page in front: ${site}`,
-  mismatch: (asked: string, actual: string) => `The page in front is ${actual}, not ${asked}. Sign in is off.`,
-  signedIn: (site: string) => `Signed in to ${site}.`,
+  inFront: (site: string) => t('Page in front: {site}', { site }),
+  mismatch: (asked: string, actual: string) => t('The page in front is {actual}, not {asked}. Sign in is off.', { actual, asked }),
+  signedIn: (site: string) => t('Signed in to {site}.', { site }),
   signOut: 'Sign out of this site',
-  signedOut: (cookies: number) => `Signed out of this site. ${cookies} saved ${cookies === 1 ? 'login was' : 'logins were'} cleared.`,
+  signedOut: (cookies: number) => (cookies === 1 ? t('Signed out of this site. 1 saved login was cleared.') : t('Signed out of this site. {cookies} saved logins were cleared.', { cookies })),
   problem: 'That did not work. Try again.',
-  choices: ['Sign in', 'Take over', 'Not now'],
-};
+  useSaved: (who: string) => t('Use saved login ({who})', { who }),
+  savedNote: 'The app signs in for you from your Vault. The bot never sees the password.',
+  get choices() {
+    return [t('Sign in'), t('Take over'), t('Not now')];
+  },
+});
+
+/** A user name as the saved-login button shows it: `pat@…` for an email, a short name as it is. */
+export function shortUser(name: string): string {
+  const at = name.indexOf('@');
+  if (at > 0) return `${name.slice(0, Math.min(at, 12))}@…`;
+  return name.length > 14 ? `${name.slice(0, 12)}…` : name;
+}
 
 /** `https://github.com` as a person reads it. */
 const plainSite = (origin: string) => origin.replace(/^https:\/\//, '');
@@ -55,9 +68,13 @@ export interface LoginCardProps {
   onNotNow: () => Promise<void>;
   /** Sign out of the site. Resolves with how many saved logins were cleared. */
   onForget: () => Promise<number>;
+  /** Logins saved in the Vault for exactly this site. No secret in them. Optional: none are offered without it. */
+  loadSaved?: () => Promise<SavedLogin[]>;
+  /** One click: the app signs in with that saved login. Takes the item's id only. */
+  onUseSaved?: (id: string) => Promise<void>;
 }
 
-export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, onConfirm, onTakeOver, onNotNow, onForget }: LoginCardProps) {
+export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, onConfirm, onTakeOver, onNotNow, onForget, loadSaved, onUseSaved }: LoginCardProps) {
   const site = card.login ?? '';
   const askedSite = plainSite(site);
   const [front, setFront] = useState<PotatoLoginOrigin | 'checking'>('checking');
@@ -71,6 +88,7 @@ export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, o
   const [unclear, setUnclear] = useState(false);
   const [signedOut, setSignedOut] = useState<number | null>(null);
   const open = answer == null;
+  const [saved, setSaved] = useState<SavedLogin[]>([]);
 
   const check = useCallback(() => {
     setFront('checking');
@@ -83,6 +101,11 @@ export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, o
   useEffect(() => {
     if (open) check();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per card; Check again is the person's button
+  }, [open]);
+
+  useEffect(() => {
+    if (open && loadSaved) loadSaved().then(setSaved, () => setSaved([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per card
   }, [open]);
 
   const run = async (work: () => Promise<void>) => {
@@ -121,9 +144,9 @@ export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, o
   if (answer != null) {
     const picked = choiceIndex(answer) ?? -1;
     const signedIn = picked === 0;
-    const line = signedIn ? LOGIN_COPY.signedIn(askedSite) : answer === 'cancelled' ? 'Cancelled.' : picked >= 0 ? `You chose: ${LOGIN_COPY.choices[picked] ?? 'Answered'}.` : 'Answered.';
+    const line = signedIn ? LOGIN_COPY.signedIn(askedSite) : answer === 'cancelled' ? t('Cancelled.') : picked >= 0 ? t('You chose: {label}.', { label: LOGIN_COPY.choices[picked] ?? t('Answered') }) : t('Answered.');
     return (
-      <section className="ck-potato-card ck-potato-decision ck-potato-login is-closed" aria-label={`Sign-in from ${botName}`}>
+      <section className="ck-potato-card ck-potato-decision ck-potato-login is-closed" aria-label={t('Sign-in from {name}', { name: botName })}>
         <p className="ck-potato-card-title">{text}</p>
         <p className="ck-sub ck-potato-decision-result">{line}</p>
         {signedIn && <p className="ck-sub ck-potato-card-fact">{LOGIN_COPY.warning}</p>}
@@ -152,7 +175,8 @@ export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, o
   // ---- open ---------------------------------------------------------------------------------------------------------
   const seen = front === 'checking' ? null : front.origin;
   return (
-    <section className="ck-potato-card ck-potato-decision ck-potato-login" aria-label={`Sign-in from ${botName}`}>
+    <section className="ck-potato-card ck-potato-decision ck-potato-login" data-kind={t('Sign-in')} data-status={t('Needs your OK')} aria-label={t('Sign-in from {name}', { name: botName })}>
+      <span className="ck-potato-card-ic" data-icon="signin" aria-hidden="true" />
       <p className="ck-potato-card-title">{text}</p>
       {card.why && <p className="ck-sub ck-potato-card-fact">{card.why}</p>}
       <p className="ck-sub ck-potato-login-front" role="status">
@@ -169,6 +193,16 @@ export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, o
           </button>
         )}
       </p>
+      {matches && onUseSaved && saved.length > 0 && (
+        <div className="ck-potato-card-actions ck-potato-login-saved">
+          {saved.slice(0, 3).map((login) => (
+            <button key={login.id} type="button" className="ck-btn ck-btn--primary" disabled={busy} title={login.title} onClick={() => void run(() => onUseSaved(login.id))}>
+              {LOGIN_COPY.useSaved(shortUser(login.username))}
+            </button>
+          ))}
+          <p className="ck-sub ck-potato-card-fact">{LOGIN_COPY.savedNote}</p>
+        </div>
+      )}
       <div className="ck-potato-login-fields">
         <label className="ck-potato-login-field">
           <span className="ck-sub">{LOGIN_COPY.userName}</span>
@@ -202,8 +236,10 @@ export function LoginCard({ botName, card, text, answer, loadOrigin, onSignIn, o
           <span className="ck-sub ck-potato-card-fact">{LOGIN_COPY.passwordWarning}</span>
         </label>
       </div>
-      <p className="ck-sub ck-potato-card-fact">{LOGIN_COPY.warning}</p>
-      <p className="ck-sub ck-potato-card-fact">{LOGIN_COPY.privacy}</p>
+      <div className="ck-potato-card-facts">
+        <p className="ck-sub ck-potato-card-fact">{LOGIN_COPY.warning}</p>
+        <p className="ck-sub ck-potato-card-fact">{LOGIN_COPY.privacy}</p>
+      </div>
       {busy && (
         <p className="ck-sub ck-potato-card-fact" role="status">
           {LOGIN_COPY.signingIn}

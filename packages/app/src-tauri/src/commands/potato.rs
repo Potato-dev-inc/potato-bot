@@ -138,7 +138,7 @@ pub async fn potato_helper_decline(bot_id: String, request_id: String) -> Result
 /// card id that does not exist is an error. This command is the only way a card is answered.
 #[tauri::command]
 pub async fn potato_answer_card(bot_id: String, card_id: String, answer: String) -> Result<AnswerOutcome, String> {
-    run(move |s| s.answer_card(&bot_id, &card_id, &answer)).await
+    run(move |s| s.answer_card_from(&bot_id, &card_id, &answer, "desktop")).await
 }
 
 /// "Always allow" on an approval card. The one command that saves a rule: this bot may run commands of the card's one class
@@ -222,6 +222,18 @@ pub fn potato_install_node(_state: State<'_, AppState>, _app: AppHandle) -> Resu
     {
         Err("NODE_INSTALL_UNSUPPORTED: install Node.js 20 or newer with your package manager.".to_string())
     }
+}
+
+/// The live cards of a watch in the bot's chat (`potato::watch::live`), as the phone gets them.
+#[tauri::command]
+pub async fn potato_live_cards(bot_id: String) -> Result<Vec<serde_json::Value>, String> {
+    run(move |s| Ok(s.live_cards(&bot_id))).await
+}
+
+/// A button of a live card: the same fixed set and the same engine call as the phone's.
+#[tauri::command]
+pub async fn potato_live_act(bot_id: String, card_id: String, act: String) -> Result<(), String> {
+    run(move |s| s.live_act(&bot_id, &card_id, &act).map(|_| ())).await
 }
 
 /// The files the bot's job changed with its file tools, each with Restore. `null` when the bot has no job.

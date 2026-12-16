@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     },
     onExit: (code) => process.exit(code),
     // What the computer's pages and programs print is hidden from the model if it holds one of these.
-    secrets: () => [token, env("DEEPSEEK_API_KEY"), env("OPENCODE_API_KEY")].filter((v) => v.length >= 8),
+    secrets: () => [token, env("DEEPSEEK_API_KEY"), env("OPENCODE_API_KEY"), env("ANTHROPIC_API_KEY"), env("POTATO_PROVIDER_API_KEY")].filter((v) => v.length >= 8),
     log: (line) => console.error(`potato-brain: ${line}`),
   });
 

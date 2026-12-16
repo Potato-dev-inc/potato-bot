@@ -649,7 +649,7 @@ fn the_state_the_page_reads_never_holds_the_key_only_the_last_four() {
     let mut names: Vec<&str> = settings.as_object().unwrap().keys().map(String::as_str).collect();
     names.sort_unstable();
     // `voice` holds the voice's name, the speed and the bot ids that read aloud: no key.
-    assert_eq!(names, vec!["brain", "custom", "dailyLimitCents", "dailyLimitOff", "defaultPersona", "fallbacks", "goModel", "sandboxActionsPerDay", "v", "voice"], "no field of the settings can hold a key");
+    assert_eq!(names, vec!["anthropicModel", "brain", "custom", "dailyLimitCents", "dailyLimitOff", "defaultPersona", "fallbacks", "goModel", "sandboxActionsPerDay", "v", "voice"], "no field of the settings can hold a key");
 }
 
 #[test]
@@ -663,4 +663,16 @@ fn the_settings_are_saved_in_the_potato_folder_and_clamped() {
     s.daily_limit_cents = 999_999;
     assert_eq!(w.rig.svc.set_settings(s).unwrap().daily_limit_cents, 2_000, "$20 is the highest");
     assert!(w.rig.root.join("settings.json").is_file());
+}
+
+#[test]
+fn an_open_card_stays_answerable_after_many_later_rows() {
+    let w = world("h-old-card");
+    w.ask("h-1", "add a readme", Some("demo-a"));
+    for i in 0..600 {
+        let row = super::store::Message::new(10 + i, FromKind::Note, None, MsgKind::Note, &format!("more {i}"));
+        super::store::append_message(&w.rig.root, "app:dm:nimbus", row, None).unwrap();
+    }
+    assert_eq!(w.rig.svc.state().unwrap().bots[0].open_cards, 1, "still counted as needing you");
+    w.rig.svc.helper_decline("nimbus", "h-1").unwrap();
 }

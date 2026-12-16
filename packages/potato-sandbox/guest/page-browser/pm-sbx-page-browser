@@ -867,7 +867,7 @@ EVAL_HELPERS = r"""
       const entryFor = (el) => ({
         role: roleOf(el),
         name: String(nameOf(el)).slice(0, 200),
-        value: el.type === "password" || loginFilled.has(el) ? undefined
+        value: el.type === "password" || loginFilled.has(el) || (window.__pmSbxPayBoxes || []).includes(el) ? undefined
           : isFileInput(el) ? Array.from(el.files || [], (file) => file.name).join(", ")
           : ["checkbox", "radio"].includes(el.type) ? (el.checked ? "checked" : "unchecked")
           : "value" in el ? String(el.value ?? "").slice(0, 2000) : undefined,
@@ -2390,6 +2390,31 @@ def login_failure(code: str, error: str, password: str = "", **more: Any) -> dic
     return {"ok": False, "code": code, "error": error[:300], **more}
 
 
+def fresh_page(client: CdpClient, session_id: str, origin: str) -> None:
+    """Before a secret goes in: the bot's programs are stopped by now, but code they put into this page or into another tab of
+    the site earlier would still run. Every other tab is closed, the site's service workers and caches are dropped, and the
+    page is loaded again from the network, so only the site's own code is in it when the boxes are filled."""
+    me = (client.call("Target.getTargetInfo", session_id=session_id).get("targetInfo") or {}).get("targetId")
+    pages = [t for t in client.call("Target.getTargets").get("targetInfos") or [] if isinstance(t, dict) and t.get("type") == "page"]
+    if pages and not me:
+        raise RuntimeError("The front tab could not be named, so no other tab was closed.")
+    for target in pages:
+        if target.get("targetId") not in (None, me):
+            client.call("Target.closeTarget", {"targetId": target["targetId"]})
+    client.call("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "service_workers,cache_storage"})
+    client.call("Network.clearBrowserCache", session_id=session_id)
+    def loader() -> Any:
+        return ((client.call("Page.getFrameTree", session_id=session_id).get("frameTree") or {}).get("frame") or {}).get("loaderId")
+    before = loader()
+    client.call("Page.reload", {"ignoreCache": True}, session_id=session_id)
+    deadline = time.monotonic() + 10.0
+    while before is not None and loader() == before:
+        if time.monotonic() > deadline:
+            raise RuntimeError("The page did not load again.")
+        time.sleep(0.1)
+    wait_for_settle(client, session_id, SETTLE_SECONDS)
+
+
 def login(client: CdpClient, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     """Fills the username and the password of the front tab's sign-in form and presses Enter."""
     username, password = args.get("username"), args.get("password")
@@ -2448,6 +2473,142 @@ def login(client: CdpClient, session_id: str, args: dict[str, Any]) -> dict[str,
         args["password"] = ""
 
 
+# ---- a saved card, by the owner's card ----------------------------------------------------------------
+# `pay` is the only place a card number reaches a page. Like `login` it reads its arguments from stdin (never argv), fills the
+# card boxes of the front tab's OWN document (a card form inside a frame from a payment company is not filled: that is
+# PAY_NO_FORM and the owner fills it themselves), presses Enter, waits for the page, then empties every box that still holds the
+# number or the code. The answer holds no text the page wrote and nothing of the card.
+
+PAY_FILL = r"""((origin, v) => {
+  if (location.protocol !== "https:") return { code: "PAY_NOT_HTTPS" };
+  if (location.origin !== origin) return { code: "PAY_WRONG_SITE", origin: location.origin };
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  const usable = (e) => {
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && !e.disabled && !e.readOnly
+      && ["text", "tel", "number", "password", ""].includes(e.type);
+  };
+  const boxes = Array.from(document.querySelectorAll("input")).filter(usable);
+  const hint = (e) => [e.name, e.id, e.placeholder, e.getAttribute("aria-label") || ""].join(" ");
+  const find = (auto, re) => boxes.find((e) => (e.autocomplete || "").toLowerCase() === auto) || boxes.find((e) => re.test(hint(e)));
+  const put = (e, text) => {
+    e.focus();
+    set.call(e, text);
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const number = find("cc-number", /card.?(number|num)|cc.?num|cardnumber/i);
+  if (!number) return { code: "PAY_NO_FORM" };
+  // Enter submits to the form's action (or its submit button's formaction): another site gets nothing. Read through the
+  // prototype, since a box named "action" would hide form.action. Only stops injected markup; the site's own script sees the boxes.
+  if (number.form) {
+    const attr = (e, name) => e && Element.prototype.getAttribute.call(e, name);
+    const submit = Element.prototype.querySelector.call(number.form, 'button:not([type]), button[type="submit"], input[type="submit"]');
+    for (const raw of [attr(number.form, "action"), attr(submit, "formaction")]) {
+      let to = null;
+      try { to = raw ? new URL(raw, document.baseURI).origin : origin; } catch { /* a broken address goes nowhere */ }
+      if (to !== origin) return { code: "PAY_OFFSITE", origin: to };
+    }
+  }
+  const filled = [number];
+  // Kept in this helper world only (the page cannot see it): snapshots never show these boxes, and the clear empties them.
+  window.__pmSbxPayBoxes = filled;
+  put(number, v.number);
+  const month = find("cc-exp-month", /exp.*month|month/i), year = find("cc-exp-year", /exp.*year|year/i);
+  const single = find("cc-exp", /expir|exp.?date|mm.?\/?.?yy/i);
+  if (month && year && month !== single) {
+    put(month, v.exp.slice(0, 2)); put(year, v.exp.slice(3)); filled.push(month, year);
+  } else if (single) { put(single, v.exp); filled.push(single); }
+  const holder = v.holder ? find("cc-name", /card.?holder|name.?on.?card|cc.?name/i) : null;
+  if (holder) { put(holder, v.holder); filled.push(holder); }
+  const code = v.cvc ? find("cc-csc", /cvc|cvv|csc|security.?code/i) : null;
+  if (code) { put(code, v.cvc); filled.push(code); }
+  (code || number).focus();
+  return { ok: true, count: filled.length };
+})"""
+
+# After the submit: empties the boxes the fill used and any box that still holds the number or the code.
+PAY_CLEAR = r"""((number, cvc) => {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  const hint = (e) => [e.name, e.id, e.placeholder, e.getAttribute("aria-label") || "", e.autocomplete || ""].join(" ");
+  const ours = new Set(window.__pmSbxPayBoxes || []);
+  let held = 0, still = 0;
+  for (const e of document.querySelectorAll("input")) {
+    const text = e.value || "", digits = text.replace(/\D/g, "");
+    if (text && (ours.has(e) || digits === number || (cvc && text === cvc && /cvc|cvv|csc|security/i.test(hint(e))))) {
+      held++;
+      set.call(e, "");
+      e.dispatchEvent(new Event("input", { bubbles: true }));
+      if ((e.value || "") !== "") still++;
+    }
+  }
+  return { held, still, origin: location.origin };
+})"""
+
+
+def pay_scrub(client: CdpClient, session_id: str, number: str, cvc: str) -> dict[str, Any] | None:
+    """Empties the card boxes. None when that did not work: then the tab is sent to a blank page so the card leaves it."""
+    try:
+        ensure_helpers(client, session_id)
+        after = eval_json(client, session_id, "(" + PAY_CLEAR + ")(" + json.dumps(number) + ", " + json.dumps(cvc) + ")")
+        if isinstance(after, dict) and int(after.get("still") or 0) == 0:
+            return after
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        client.call("Page.navigate", {"url": "about:blank"}, session_id=session_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def pay(client: CdpClient, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Fills the card boxes of the front tab's payment form, presses Enter, and clears the boxes."""
+    number, cvc = args.get("number"), args.get("cvc") or ""
+    exp, holder = args.get("exp"), args.get("holder") or ""
+    origin = https_origin(args.get("origin"))
+    secrets = [x for x in (number, cvc) if isinstance(x, str) and x]
+    def failure(code: str, error: str) -> dict[str, Any]:
+        for secret in secrets:
+            error = error.replace(secret, "***")
+        return {"ok": False, "code": code, "error": error[:300]}
+    if origin is None:
+        return failure("PAY_NOT_HTTPS", "Paying is only for a plain https site address.")
+    if not isinstance(number, str) or not number.isdigit() or not 12 <= len(number) <= 19 \
+            or not isinstance(exp, str) or len(exp) != 5 or not isinstance(cvc, str) or not isinstance(holder, str):
+        return failure("PAY_FAILED", "A card number and an expiry are needed.")
+    # filled: the card may be in the page, so it is cleared on every way out. pressed: Enter may have gone, so the form may
+    # have been sent (PAY_UNSURE / PAY_LEFT): the app then closes the card instead of offering a second click.
+    filled = pressed = False
+    try:
+        fresh_page(client, session_id, origin)
+        ensure_helpers(client, session_id)
+        values = {"number": number, "exp": exp, "cvc": cvc, "holder": holder}
+        filled = True
+        seen = eval_json(client, session_id, "(" + PAY_FILL + ")(" + json.dumps(origin) + ", " + json.dumps(values) + ")")
+        if not isinstance(seen, dict) or not seen.get("ok"):
+            filled = False  # every refusal comes before the first box is touched
+            code = seen.get("code") if isinstance(seen, dict) else None
+            return failure(code if code in ("PAY_NOT_HTTPS", "PAY_WRONG_SITE", "PAY_NO_FORM", "PAY_OFFSITE") else "PAY_FAILED", "The card was not filled.")
+        pressed = True
+        press_key(client, session_id, ENTER)
+        wait_for_settle(client, session_id, SETTLE_SECONDS)
+        after = pay_scrub(client, session_id, number, cvc)
+        filled = False
+        if after is None:
+            return failure("PAY_LEFT", "The card could not be cleared from the page, so the tab was sent to a blank page.")
+        return {"ok": True, "submitted": True, "clearedFromPage": int(after.get("held") or 0) > 0}
+    except Refused as exc:
+        return failure("PAY_UNSURE" if pressed else "PAY_FAILED", str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return failure("PAY_UNSURE" if pressed else "PAY_FAILED", f"The page tool could not fill the card: {exc}")
+    finally:
+        if filled:
+            pay_scrub(client, session_id, number, cvc)
+        number = cvc = ""
+        args["number"] = args["cvc"] = ""
+
+
 def front_origin(client: CdpClient, session_id: str) -> dict[str, Any]:
     """The origin of the front tab, read from the browser. Nothing the page wrote (no title, no address path)."""
     ensure_world(client, session_id)
@@ -2499,10 +2660,10 @@ def read_stdin_line() -> str:
 
 
 def run(argv: list[str]) -> int:
-    # `login` carries a password: its arguments come from stdin and never from argv, whatever else is set.
+    # `login` and `pay` carry a secret: their arguments come from stdin and never from argv, whatever else is set.
     stdin_args = (
         read_stdin_line()
-        if os.environ.get("PM_SBX_BROWSER_ARGS_STDIN") == "1" or (len(argv) >= 2 and argv[1] == "login")
+        if os.environ.get("PM_SBX_BROWSER_ARGS_STDIN") == "1" or (len(argv) >= 2 and argv[1] in ("login", "pay"))
         else None
     )
     if os.environ.get("PM_SBX_BROWSER_WATCH_STDIN") == "1":
@@ -2540,6 +2701,8 @@ def run(argv: list[str]) -> int:
                 result = snapshot(client, session_id)
             elif command == "login":
                 result = login(client, session_id, args)
+            elif command == "pay":
+                result = pay(client, session_id, args)
             elif command == "origin":
                 result = front_origin(client, session_id)
             elif command == "forget":

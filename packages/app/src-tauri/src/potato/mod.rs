@@ -51,9 +51,15 @@ pub mod artifacts;
 pub mod checks;
 pub mod waits;
 pub mod files_browser;
+pub mod computer_send;
 pub mod auth;
+pub mod acp_brain;
+pub mod acp_launch;
 pub mod bot_settings;
+pub mod anthropic_cli;
 pub mod custom_agents;
+pub mod key_relay;
+pub mod providers;
 pub mod cost;
 pub mod reply_cost;
 pub mod reactions;
@@ -64,6 +70,7 @@ pub mod history;
 pub mod search;
 pub mod self_settings;
 pub mod skills;
+pub mod erase;
 pub mod trash;
 pub mod usage;
 pub mod keeper;
@@ -80,6 +87,8 @@ pub mod cards;
 pub mod risk;
 pub mod open_work;
 pub mod wire_names;
+pub mod workflow;
+pub mod template;
 pub mod protocol;
 pub mod resource_dirs;
 pub mod routines;
@@ -94,8 +103,23 @@ pub mod remote_mcp;
 pub mod mcp_oauth;
 pub mod login;
 pub mod login_calls;
+pub mod pay;
+pub mod vault;
 pub mod sandbox_host;
+pub mod computer_agent;
+pub mod computer_agent_connect;
+pub mod computer_mode;
+pub mod computer_autostart;
+pub mod no_sleep;
 pub mod service;
+// life-base: the Life, wake-up and handoff features (each module is filled by its own session).
+pub mod labs;
+pub mod today_desk;
+#[cfg(test)]
+mod today_desk_tests;
+pub mod life;
+pub mod watch;
+pub mod handoff;
 pub mod sidecar;
 pub mod steer;
 pub mod store;
@@ -114,6 +138,8 @@ mod artifacts_tests;
 #[cfg(test)]
 mod files_browser_tests;
 #[cfg(test)]
+mod computer_send_tests;
+#[cfg(test)]
 mod site_limit_tests;
 #[cfg(test)]
 mod waits_tests;
@@ -126,11 +152,21 @@ mod auth_tests;
 #[cfg(test)]
 mod bot_settings_tests;
 #[cfg(test)]
+mod acp_brain_tests;
+#[cfg(test)]
+mod acp_launch_tests;
+#[cfg(test)]
 mod custom_agents_tests;
+#[cfg(test)]
+mod key_relay_tests;
+#[cfg(test)]
+mod providers_tests;
 #[cfg(test)]
 mod service_agent_tests;
 #[cfg(test)]
 mod cost_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod reply_cost_tests;
 #[cfg(test)]
@@ -199,6 +235,10 @@ mod mcp_oauth_tests;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]
+mod vault_tests;
+#[cfg(test)]
+mod service_vault_tests;
+#[cfg(test)]
 mod login_calls_tests;
 #[cfg(test)]
 mod service_login_tests;
@@ -213,6 +253,8 @@ mod service_room_tests;
 #[cfg(test)]
 mod service_space_tests;
 #[cfg(test)]
+mod service_wake_tests; // wake-core
+#[cfg(test)]
 mod space_link_tests;
 #[cfg(test)]
 mod service_peer_tests;
@@ -222,6 +264,12 @@ mod service_job_tests;
 mod service_steer_tests;
 #[cfg(test)]
 mod service_card_tests;
+#[cfg(test)]
+mod service_workflow_tests;
+#[cfg(test)]
+mod service_template_tests;
+#[cfg(test)]
+mod service_template_lock_tests;
 #[cfg(test)]
 mod service_always_tests;
 #[cfg(test)]
@@ -237,4 +285,16 @@ mod live_tests;
 #[cfg(test)]
 mod trash_tests;
 #[cfg(test)]
+mod erase_tests;
+#[cfg(test)]
 mod window_guard_tests;
+#[cfg(test)]
+mod computer_mode_tests;
+#[cfg(test)]
+mod no_sleep_tests;
+#[cfg(test)]
+mod computer_autostart_tests;
+#[cfg(test)]
+mod computer_agent_tests;
+#[cfg(test)]
+mod service_handoff_tests; // handoff:

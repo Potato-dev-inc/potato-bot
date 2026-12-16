@@ -28,7 +28,7 @@ afterEach(() => {
 
 const BOT = { id: 'fish', name: 'Fish' };
 const overlay = () => document.querySelector<HTMLElement>('.ck-potato-overlay');
-const frame = () => document.querySelector('iframe')!;
+const frame = () => (document.querySelector('.ck-potato-overlay') ?? document).querySelector('iframe')!;
 const names = (within: ParentNode) => [...within.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim());
 const button = (label: string) => [...(overlay() ?? host).querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label);
 const press = async (label: string) => {

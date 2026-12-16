@@ -2,6 +2,7 @@
 // (32 px a press) or Home / End (the smallest and the largest). Double-click goes back to the default width.
 // `grows` says which way the region gets bigger: the bot list grows to the right, the panel grows to the left.
 import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
+import { t } from '../../../lib/i18n';
 import { KEY_STEP } from '../../../lib/potato-layout';
 
 export interface ResizeHandleProps {
@@ -60,7 +61,7 @@ export function ResizeHandle({ label, grows, value, min, max, onChange, onReset 
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={Math.round(value)}
-      title="Drag to resize. Double-click to reset."
+      title={t('Drag to resize. Double-click to reset.')}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

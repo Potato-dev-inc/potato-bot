@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+# Puppet Master: the bridge between the host and the bot's tool server, one unix socket in the Linux VM. Written for this repo.
+"""Started by the Windows host as root inside the VM and spoken to over its stdin and stdout, one JSON object per line.
+
+First line from the host: {"start":{"bot","token","tools"}}. The bridge then listens on <dir>/<bot>.sock (dir /run/pm-acp, or
+$PM_ACP_SOCK_DIR) with mode 0666, so the bot's user can reach it; the token is the lock. A client sends {"token"} first,
+then request lines:
+  {"op":"list"}                          -> {"tools":[...]}
+  {"op":"call","id","tool","args"}       -> {"id","ok":true,"result"} or {"id","ok":false,"error":{"code","message"}}
+A call is written to the host as {"call":{"id":"n<seq>","tool","args"}}; the host answers on its stdin with
+{"result":{"id":"n<seq>","ok":true,"result"}} or {"result":{"id":"n<seq>","ok":false,"error":{...}}}.
+When stdin closes the sockets are shut, the socket file is removed and the process exits 0. It writes only protocol lines.
+"""
+
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import threading
+
+DEFAULT_SOCK_DIR = "/run/pm-acp"
+BOT_RE = re.compile(r"[a-z0-9_-]{1,64}")
+TOKEN_RE = re.compile(r"[0-9a-f]{32,128}")
+TOOL_RE = re.compile(r"[a-z0-9_]{1,64}")
+MAX_TOOLS = 64
+MAX_START_BYTES = 262144
+MAX_LINE_BYTES = 1024 * 1024
+MAX_PENDING = 8
+MAX_ARGS_BYTES = 24576
+CALL_TIMEOUT = 300.0
+AUTH_TIMEOUT = 10.0
+
+
+def _load_object(raw):
+    """A JSON object from one line of bytes; ValueError for anything else."""
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise ValueError("not a JSON object")
+    if not isinstance(obj, dict):
+        raise ValueError("not a JSON object")
+    return obj
+
+
+def _encode(obj):
+    return (json.dumps(obj) + "\n").encode("utf-8")
+
+
+def _fail(rid, code, message):
+    return {"id": rid, "ok": False, "error": {"code": code, "message": message}}
+
+
+def parse_start(raw):
+    """The host's first line -> {"bot","token","tools"}. ValueError when it is not a valid start."""
+    if len(raw) > MAX_START_BYTES:
+        raise ValueError("start line too big")
+    spec = _load_object(raw).get("start")
+    if not isinstance(spec, dict):
+        raise ValueError("no start")
+    bot, token, tools = spec.get("bot"), spec.get("token"), spec.get("tools")
+    if not (isinstance(bot, str) and BOT_RE.fullmatch(bot)):
+        raise ValueError("bad bot")
+    if not (isinstance(token, str) and TOKEN_RE.fullmatch(token)):
+        raise ValueError("bad token")
+    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
+        raise ValueError("bad tools")
+    for tool in tools:
+        if not (isinstance(tool, dict) and isinstance(tool.get("name"), str) and TOOL_RE.fullmatch(tool["name"])):
+            raise ValueError("bad tool name")
+    return {"bot": bot, "token": token, "tools": tools}
+
+
+def _answer_reply(cid, answer):
+    """The host's answer for one call, shaped as the client's reply."""
+    if answer.get("ok") is True:
+        return {"id": cid, "ok": True, "result": answer.get("result")}
+    error = answer.get("error")
+    if not isinstance(error, dict):
+        error = {}
+    return _fail(cid, str(error.get("code", "ERROR")), str(error.get("message", "The tool failed.")))
+
+
+class Bridge:
+    """The state shared by the host pipe and the client threads. Every method is safe to call from any thread."""
+
+    def __init__(self, start, out):
+        self.token = start["token"]
+        self.tools = start["tools"]
+        self.names = {tool["name"] for tool in self.tools}
+        self.out = out
+        self.out_lock = threading.Lock()
+        self.state_lock = threading.Lock()
+        self.seq = 0
+        # A new bridge starts for every brain run: this prefix keeps its call ids apart from every other run's.
+        self.prefix = secrets.token_hex(4)
+        self.waiting = {}
+
+    def send_host(self, obj):
+        with self.out_lock:
+            self.out.write(_encode(obj))
+            self.out.flush()
+
+    def is_authorized(self, line):
+        try:
+            token = _load_object(line).get("token")
+        except ValueError:
+            return False
+        return isinstance(token, str) and hmac.compare_digest(token.encode("utf-8"), self.token.encode("utf-8"))
+
+    def handle_request(self, line):
+        """One client request line -> the reply object, or None for a line that is not a JSON object."""
+        try:
+            req = _load_object(line)
+        except ValueError:
+            return None
+        if req.get("op") == "list":
+            return {"tools": self.tools}
+        if req.get("op") == "call":
+            return self.call(req)
+        return _fail(req.get("id"), "BAD_OP", "That is not a known request.")
+
+    def call(self, req):
+        cid, tool, args = req.get("id"), req.get("tool"), req.get("args", {})
+        if not (isinstance(tool, str) and tool in self.names):
+            return _fail(cid, "TOOL_NOT_ALLOWED", "This tool is not available to the bot.")
+        if not isinstance(args, dict):
+            return _fail(cid, "BAD_ARGS", "The arguments must be an object.")
+        if len(json.dumps(args).encode("utf-8")) > MAX_ARGS_BYTES:
+            return _fail(cid, "ARGS_TOO_BIG", "The arguments are too large.")
+        slot = {"done": threading.Event(), "answer": None}
+        with self.state_lock:
+            if len(self.waiting) >= MAX_PENDING:
+                return _fail(cid, "SANDBOX_BUSY", "Too many tool calls are waiting. Wait for one to finish.")
+            self.seq += 1
+            rid = "%sn%d" % (self.prefix, self.seq)
+            self.waiting[rid] = slot
+        try:
+            self.send_host({"call": {"id": rid, "tool": tool, "args": args}})
+            done = slot["done"].wait(CALL_TIMEOUT)
+        except OSError:
+            return _fail(cid, "HOST_GONE", "The computer is not answering.")
+        finally:
+            with self.state_lock:
+                self.waiting.pop(rid, None)
+        if not done:
+            return _fail(cid, "TIMEOUT", "The computer did not answer in time.")
+        return _answer_reply(cid, slot["answer"])
+
+    def deliver(self, host_line):
+        """One line from the host. Only an answer to a waiting call does anything; other lines are ignored."""
+        try:
+            result = _load_object(host_line).get("result")
+        except ValueError:
+            return
+        if not isinstance(result, dict) or not isinstance(result.get("id"), str):
+            return
+        with self.state_lock:
+            slot = self.waiting.get(result["id"])
+        if slot is not None:
+            slot["answer"] = result
+            slot["done"].set()
+
+
+def _close_socket(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _serve_client(bridge, conn, clients):
+    rf = None
+    try:
+        conn.settimeout(AUTH_TIMEOUT)
+        rf = conn.makefile("rb")
+        if not bridge.is_authorized(rf.readline(MAX_LINE_BYTES + 1)):
+            return
+        conn.settimeout(None)
+        while True:
+            line = rf.readline(MAX_LINE_BYTES + 1)
+            if not line or len(line) > MAX_LINE_BYTES:
+                return
+            reply = bridge.handle_request(line)
+            if reply is not None:
+                conn.sendall(_encode(reply))
+    except OSError:
+        return
+    finally:
+        clients.discard(conn)
+        if rf is not None:
+            rf.close()
+        _close_socket(conn)
+
+
+def _accept_loop(bridge, srv, clients):
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            return
+        clients.add(conn)
+        threading.Thread(target=_serve_client, args=(bridge, conn, clients), daemon=True).start()
+
+
+def run(inp, out, sock_dir=None):
+    """The whole bridge over the given binary streams. Returns the exit code."""
+    try:
+        start = parse_start(inp.readline(MAX_START_BYTES + 1))
+    except ValueError:
+        out.write(_encode({"error": "bad_start"}))
+        out.flush()
+        return 2
+    sock_dir = sock_dir or os.environ.get("PM_ACP_SOCK_DIR") or DEFAULT_SOCK_DIR
+    path = os.path.join(sock_dir, start["bot"] + ".sock")
+    bridge = Bridge(start, out)
+    clients = set()
+    srv = None
+    mine = None
+    try:
+        os.makedirs(sock_dir, mode=0o755, exist_ok=True)
+        if os.path.lexists(path):
+            os.unlink(path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        mine = os.stat(path).st_ino
+        os.chmod(path, 0o666)
+        srv.listen(16)
+        bridge.send_host({"ready": True})
+        threading.Thread(target=_accept_loop, args=(bridge, srv, clients), daemon=True).start()
+        while True:
+            line = inp.readline(MAX_LINE_BYTES + 1)
+            if not line:
+                return 0
+            bridge.deliver(line)
+    except OSError:
+        return 1
+    finally:
+        if srv is not None:
+            _close_socket(srv)
+            for conn in list(clients):
+                _close_socket(conn)
+            # Only the socket this bridge made: a newer bridge for the same bot may own the path by now.
+            try:
+                if mine is not None and os.stat(path).st_ino == mine:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+
+def main():
+    sys.exit(run(sys.stdin.buffer, sys.stdout.buffer))
+
+
+if __name__ == "__main__":
+    main()

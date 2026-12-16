@@ -124,6 +124,36 @@ fn only_the_card_s_own_https_origin_passes_the_front_check() {
     assert_eq!(check_front("https://github.com", None).unwrap_err().code, "LOGIN_NO_PAGE");
 }
 
+#[test]
+fn pay_stays_exact_and_the_twin_helper_adds_or_drops_one_www() {
+    assert!(check_front_exact("https://shop.com", Some("https://SHOP.com")).is_ok());
+    assert_eq!(check_front_exact("https://shop.com", Some("https://www.shop.com")).unwrap_err().code, "LOGIN_WRONG_SITE");
+    assert_eq!(check_front_exact("https://www.shop.com", Some("https://shop.com")).unwrap_err().code, "LOGIN_WRONG_SITE");
+    assert_eq!(www_twin("https://x.com").as_deref(), Some("https://www.x.com"));
+    assert_eq!(www_twin("https://www.x.com").as_deref(), Some("https://x.com"));
+    assert_eq!(www_twin("https://www."), None);
+}
+
+#[test]
+fn a_host_and_its_exact_www_twin_are_one_site_and_nothing_else_is() {
+    let (a, w) = ("https://instagram.com", "https://www.instagram.com");
+    assert!(same_site(a, w) && same_site(w, a) && same_site(a, a));
+    assert!(same_site("https://INSTAGRAM.com", "https://WWW.Instagram.COM"));
+    assert!(check_front(a, Some(w)).is_ok() && check_front(w, Some(a)).is_ok());
+    assert!(same_site("https://instagram.com:8443", "https://www.instagram.com:8443"));
+    for other in [
+        "https://www.www.instagram.com", "https://evilinstagram.com", "https://instagram.com.evil.com", "https://www.instagram.com.evil.com",
+        "https://wwwinstagram.com", "https://m.instagram.com", "https://login.instagram.com", "http://instagram.com", "http://www.instagram.com",
+        "https://instagram.com:8443", "https://www.instagram.com:8443", "https://xn--instagram-9ya.com", "https://www.xn--nstagram-kxb.com",
+        "https://www.", "www.instagram.com", "",
+    ] {
+        assert!(!same_site(a, other) && !same_site(other, a), "{other}");
+    }
+    assert!(!same_site("https://www.www.instagram.com", "https://www.instagram.com"));
+    assert!(!same_site("https://www.", "https://"));
+    assert_eq!(check_front(a, Some("https://m.instagram.com")).unwrap_err().code, "LOGIN_WRONG_SITE");
+}
+
 // ---- the answers ------------------------------------------------------------------------------------------------
 
 #[test]

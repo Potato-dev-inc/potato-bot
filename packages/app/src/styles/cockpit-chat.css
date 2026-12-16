@@ -672,7 +672,7 @@
   cursor: pointer;
 }
 .ck-chat-remember:hover {
-  background: var(--fill-2, rgba(128, 128, 128, 0.18));
+  background: var(--fill-hover);
 }
 .ck-chat-remember:focus-visible,
 .ck-chat-remember-action:focus-visible {
@@ -703,7 +703,7 @@
 .ck-chat-remember-action {
   border: 0;
   background: transparent;
-  color: var(--label-1, inherit);
+  color: var(--label);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -711,7 +711,7 @@
   border-radius: 6px;
 }
 .ck-chat-remember-action:hover {
-  background: var(--fill-2, rgba(128, 128, 128, 0.18));
+  background: var(--fill-hover);
 }
 
 /* Side question: a small box over the top of the chat. Grayscale; the answer scrolls inside the box. */

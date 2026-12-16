@@ -88,7 +88,7 @@ impl ScreenSource for Source {
 
     fn target(&self) -> SbxResult<ScreenTarget> {
         let passwords = self.running.load(Ordering::SeqCst).then(|| self.secrets.clone());
-        Ok(ScreenTarget { view_port: self.port, generation: self.generation.load(Ordering::SeqCst), passwords })
+        Ok(ScreenTarget { view_port: self.port, generation: self.generation.load(Ordering::SeqCst), passwords, view_only_port: None })
     }
 }
 
@@ -402,6 +402,15 @@ fn the_viewer_page_is_served_with_the_phone_pages_own_origin_and_the_hardening_h
     let tunneled = s.get(path.split('?').next().unwrap(), &["Host: quiet-lake.trycloudflare.com", "X-Forwarded-Proto: https", "Cf-Connecting-Ip: 203.0.113.9"]);
     assert_eq!(tunneled.status, 200, "{}", tunneled.head);
     assert!(tunneled.body.contains(r#"content="https://quiet-lake.trycloudflare.com""#), "{}", tunneled.body.lines().find(|l| l.contains("parent-origins")).unwrap_or(""));
+    // a named tunnel to a custom domain that rewrites Host to loopback: the page is the domain (X-Forwarded-Host)
+    s.k.env.hosts.lock().custom = Some("v7ren.xyz".into());
+    let fwd = ["X-Forwarded-Host: v7ren.xyz", "X-Forwarded-Proto: https", "Referer: https://v7ren.xyz/"];
+    let named = s.get(path.split('?').next().unwrap(), &fwd);
+    assert_eq!(named.status, 200, "{}", named.head);
+    assert!(named.head.to_ascii_lowercase().contains("frame-ancestors 'self' https://v7ren.xyz"), "{}", named.head);
+    // a forwarded name that is not this person's own never becomes a parent
+    let forged = s.get(path.split('?').next().unwrap(), &["X-Forwarded-Host: evil.test", "X-Forwarded-Proto: https"]);
+    assert!(!forged.head.contains("evil.test") && !forged.body.contains("evil.test"), "{}", forged.head);
     // a viewer script and nothing outside the viewer
     let sealed_dir = path.rsplit_once('/').unwrap().0.to_string();
     assert_eq!(s.get(&format!("{sealed_dir}/mobile-keyboard.js"), &[]).status, 200);

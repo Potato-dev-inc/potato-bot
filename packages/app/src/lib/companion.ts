@@ -3,6 +3,7 @@
 // the same split as paneOutbox.ts / paneOutbox-bridge.ts. Nothing here draws: the UI reads these values.
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { t } from './i18n';
 
 /** The eight faces (components/companion/avatars.ts). */
 export type AvatarId = 'mochi' | 'bit' | 'nib' | 'tofu' | 'lumen' | 'hoot' | 'sprout' | 'kit';
@@ -270,7 +271,7 @@ const STATE_WORD: Record<CompanionState, string> = {
 
 /** The short state word for the sidebar and the face's label (SPEC section 8). */
 export function stateWord(state: CompanionState): string {
-  return STATE_WORD[state];
+  return t(STATE_WORD[state]);
 }
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];

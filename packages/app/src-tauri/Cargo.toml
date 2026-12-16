@@ -1,6 +1,6 @@
 [package]
 name = "puppet_master_app"
-version = "1.0.20"
+version = "1.0.21"
 description = "Potato Bot desktop app"
 authors = ["Potato-dev-inc"]
 license = "MIT"
@@ -85,7 +85,7 @@ iana-time-zone = "0.1"
 chacha20poly1305 = "0.10"
 # AES-256-GCM seals Live Room frames (live_room/seal.rs). Same RustCrypto `aead` family as above.
 aes-gcm = "0.10"
-hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519"] }
+hpke = { version = "0.12", default-features = false, features = ["alloc", "x25519", "p256"] }
 hmac = "0.12"
 subtle = "2"
 # The shared PC link (`p2p/`, DL-5 / Spaces D-0): QUIC connections dialed by public key, hole punching, optional relay.

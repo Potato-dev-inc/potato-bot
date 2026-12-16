@@ -85,7 +85,7 @@
 }
 .settings .sbx-os-chip:disabled {
   cursor: default;
-  opacity: 0.6;
+  opacity: 0.4;
 }
 .settings .sbx-os-chip small {
   color: var(--label-3);

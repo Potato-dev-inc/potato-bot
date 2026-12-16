@@ -37,8 +37,12 @@ pub mod screen;
 pub mod screen_live;
 pub mod screen_serve;
 pub mod manager;
+pub mod acp_open;
+pub mod relay_pipe;
 pub mod secret_hub;
 pub mod secrets;
+pub mod switch;
+pub mod send_script;
 pub mod wsl;
 
 /// The guest CLI a TUI agent drives inside the sandbox (the companion brief names it).
@@ -159,6 +163,10 @@ pub struct ScreenTarget {
     /// The two VNC passwords of this run, only while the sandbox is running. The one way later code (the screen
     /// links) gets them; the type prints nothing and cannot be copied or saved.
     pub passwords: Option<Arc<ScreenSecrets>>,
+    /// `Some` for a computer whose screen servers have no password of their own (Panacea): `view_port` is the CONTROL websocket and this is
+    /// the VIEW-ONLY one, and the relay names the run's password for the mode as the token in the websocket address.
+    /// `None` (Mint and the others): one port, and the password typed into the page decides.
+    pub view_only_port: Option<u16>,
 }
 
 /// One public web page as the sandbox fetched it: the content type of its last response, and its bytes.
@@ -193,6 +201,10 @@ pub trait Sandbox: Send + Sync {
     fn remove(&self) -> SbxResult<()>;
     fn observe(&self) -> SbxResult<Observation>;
     fn act(&self, actions: &[Action]) -> SbxResult<Observation>;
+    /// Computer mode: the screen runs fast (`true`) or at its normal pace. Default: unsupported.
+    fn screen_speed(&self, _fast: bool) -> SbxResult<()> {
+        Err(SandboxError::new("SANDBOX_SCREEN_UNSUPPORTED", "This computer cannot change its screen speed."))
+    }
     /// Runs the page-browser tool inside the sandbox with `args` and returns what it printed.
     fn browser(&self, args: &[String]) -> SbxResult<String>;
     /// Runs the page tool's `login` command with `stdin` as its only input (a user name and a password as one JSON line)
@@ -200,6 +212,25 @@ pub trait Sandbox: Send + Sync {
     /// this, with the screen held and the bot's tools blocked; the bot has no tool that reaches it.
     fn browser_login(&self, _stdin: Vec<u8>) -> SbxResult<String> {
         Err(SandboxError::new("SANDBOX_LOGIN_UNSUPPORTED", "This sandbox cannot sign in."))
+    }
+    /// Can the sign-in card fill a page on this computer at all (Chrome and the page tool are there)? Never starts the computer:
+    /// one that is not running answers yes. `request_login` refuses when this is no, so no card is raised that cannot work.
+    fn can_sign_in(&self) -> bool {
+        true
+    }
+    /// Runs the page tool's `pay` command with `stdin` as its only input (a card number, expiry and code as one JSON line):
+    /// it fills the card boxes of the front tab's payment form, submits it and clears the boxes. Like `browser_login`: the
+    /// secret travels on stdin only, and only the Vault's payment card calls this, with the screen held.
+    fn browser_pay(&self, _stdin: Vec<u8>) -> SbxResult<String> {
+        Err(SandboxError::new("SANDBOX_PAY_UNSUPPORTED", "This sandbox cannot fill a payment form."))
+    }
+    /// Stops every program of the sandbox's user that is not Chrome or the desktop's own, and checks that nothing else holds a
+    /// connection to the browser's control port. Run, with the bot's tools blocked, before a password or card is typed into
+    /// the page: bot shell commands run as the same user as Chrome, so a program the bot started earlier could otherwise
+    /// read the page or attach to the control port while the app fills. Default: refuses (a sandbox that cannot do this must
+    /// not be filled).
+    fn quiet_for_fill(&self) -> SbxResult<()> {
+        Err(SandboxError::new("VAULT_NOT_ISOLATED", "This sandbox cannot stop the bot's other programs, so nothing was filled."))
     }
     /// The MCP tools the guest offers (its answer, as the guest sent it). Default: this sandbox has none.
     fn mcp_tools(&self) -> SbxResult<serde_json::Value> {
@@ -224,6 +255,11 @@ pub trait Sandbox: Send + Sync {
     fn secret_config(&self, _servers: &serde_json::Value) -> SbxResult<()> {
         Err(SandboxError::new("SANDBOX_MCP_UNSUPPORTED", "This sandbox cannot keep tool server secrets."))
     }
+    /// Makes sure the key relay is running in the computer and answering requests with `forward` (see `relay_pipe`). It stops with the
+    /// computer. Default: nothing to start.
+    fn relay_ensure(&self, _forward: Arc<dyn relay_pipe::Forward>) -> SbxResult<()> {
+        Ok(())
+    }
     /// Runs a shell command as the sandbox user (a terminal). `cwd` is an absolute path inside the sandbox.
     fn shell(&self, _command: &str, _cwd: Option<&str>, _timeout: std::time::Duration) -> SbxResult<ShellOutput> {
         Err(SandboxError::new("SANDBOX_SHELL_UNSUPPORTED", "This sandbox cannot run commands."))
@@ -233,6 +269,14 @@ pub trait Sandbox: Send + Sync {
     /// is the error `AGENT_STOPPED`. A run past `timeout` is `timed_out`. Never the bot's shell: the bot's tools do not reach this.
     fn agent_run(&self, _script: &str, _timeout: std::time::Duration, _cancel: &Arc<std::sync::atomic::AtomicBool>) -> SbxResult<ShellOutput> {
         Err(SandboxError::new("SANDBOX_SHELL_UNSUPPORTED", "This sandbox cannot run an agent."))
+    }
+    /// Opens the two pipes of an agent brain (`acp_open.rs`). Default: unsupported.
+    fn acp_open(&self, _start: &acp_open::Start) -> SbxResult<acp_open::Pipes> {
+        Err(SandboxError::new("SANDBOX_SHELL_UNSUPPORTED", "This sandbox cannot run an agent brain."))
+    }
+    /// Stops every process of the agent's user, as root, and checks none is left (after a brain ended however it ended).
+    fn acp_clear(&self) -> SbxResult<()> {
+        Ok(())
     }
     /// Deletes one agent's saved space (its home image, `custom_agents::home_image`) when the owner removes the agent. A sandbox
     /// that is not installed has none, so that is fine. The path must be a home image; anything else is refused.
@@ -290,6 +334,12 @@ pub trait Sandbox: Send + Sync {
     fn files_run(&self, _args: &[String], _stdin: Option<Vec<u8>>) -> SbxResult<files_script::FilesOutput> {
         Err(SandboxError::new("SANDBOX_FILES_UNSUPPORTED", "This sandbox cannot browse files."))
     }
+    /// Copies a file from Windows into the computer's Uploads folder, streamed (never held whole in memory). `name` is the cleaned
+    /// name; a name already there gets ` (2)`, ` (3)`... before the extension. Answers the path it landed at.
+    /// `on_sent` gets the bytes sent so far. Never starts a stopped computer.
+    fn copy_in(&self, _src: &std::path::Path, _name: &str, _size: u64, _on_sent: &mut dyn FnMut(u64)) -> SbxResult<String> {
+        Err(SandboxError::new("SANDBOX_FILES_UNSUPPORTED", "This sandbox cannot take files."))
+    }
     fn screen_target(&self) -> SbxResult<ScreenTarget>;
     /// The person holds the screen (a link or a lease) until `until_ms`: the sandbox counts as in use until then.
     fn person_holds(&self, _until_ms: i64) {}
@@ -313,6 +363,10 @@ pub trait Sandbox: Send + Sync {
     /// Makes an already installed desktop the one the sandbox starts in.
     fn switch_desktop(&self, _word: &str) -> SbxResult<()> {
         Err(SandboxError::new("SANDBOX_OS_UNSUPPORTED", "This sandbox cannot switch OS."))
+    }
+    /// Removes one OS that lives in a computer of its own (Panacea) and nothing else.
+    fn remove_desktop(&self, _word: &str) -> SbxResult<()> {
+        Err(SandboxError::new("SANDBOX_OS_UNSUPPORTED", "This sandbox cannot remove an OS."))
     }
 
     // ---- what the settings page needs (each has a default so a sandbox that cannot do it just does not) ----
@@ -353,6 +407,20 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The guest script that stops the bot's other programs before a fill (and takes the desktop's own programs once, at start). It
+/// goes to the guest on stdin and runs as root, so nothing the bot can write is ever run as root.
+const QUIET_SCRIPT: &str = include_str!("../../../../../potato-sandbox/guest/page-browser/pm-sbx-quiet");
+
+/// What the quiet script printed, as a sentence for the owner: the fill is refused unless it said `ok`.
+fn quiet_result(stdout: &str) -> SbxResult<()> {
+    let reply = stdout.lines().rev().find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+    match reply {
+        Some(r) if r["ok"] == serde_json::json!(true) => Ok(()),
+        Some(r) => Err(SandboxError::new("VAULT_NOT_ISOLATED", &format!("{} Nothing was filled.", r["message"].as_str().unwrap_or("The bot's other programs could not be stopped.")))),
+        None => Err(SandboxError::new("VAULT_NOT_ISOLATED", "The bot's other programs could not be stopped, so nothing was filled.")),
+    }
 }
 
 const BROWSER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -440,6 +508,8 @@ pub struct WslSandbox {
     legacy_desktop: parking_lot::Mutex<Option<Option<Desktop>>>,
     /// The connectors' servers and the pipe to the root process that runs them (see `secret_hub`).
     secret: parking_lot::Mutex<SecretState>,
+    /// The key relay's pipe, started when an agent turn needs a provider and stopped with the computer (see `relay_pipe`).
+    relay: parking_lot::Mutex<Option<relay_pipe::Relay>>,
 }
 
 #[derive(Default)]
@@ -462,6 +532,7 @@ impl WslSandbox {
             legacy: parking_lot::Mutex::new(None),
             legacy_desktop: parking_lot::Mutex::new(None),
             secret: parking_lot::Mutex::new(SecretState::default()),
+            relay: parking_lot::Mutex::new(None),
         }
     }
 
@@ -469,6 +540,12 @@ impl WslSandbox {
     fn stop_secret_hub(&self) {
         let hub = self.secret.lock().hub.take();
         drop(hub);
+    }
+
+    /// Stops the key relay's program (its stdin closes and it exits). Safe when there is none.
+    fn stop_relay(&self) {
+        let relay = self.relay.lock().take();
+        drop(relay);
     }
 
     /// Runs `f` on a live hub, starting one (and giving it the last list) when there is none or it died: the pipe closed,
@@ -480,7 +557,7 @@ impl WslSandbox {
         }
         if state.hub.as_mut().map_or(true, |h| !h.alive()) {
             state.hub = None;
-            let pipe = self.wsl.spawn_piped_root(&self.name, &["/usr/bin/python3", "-I", secret_hub::HUB_PATH])?;
+            let pipe = self.wsl.spawn_piped_root(&self.name, &["/usr/bin/python3", "-I", secret_hub::HUB_PATH], wsl::PipeLimits::HUB)?;
             let mut hub = secret_hub::SecretHub::new(pipe);
             hub.config(&serde_json::Value::Array(state.servers.clone()))?;
             state.hub = Some(hub);
@@ -650,6 +727,7 @@ impl Sandbox for WslSandbox {
 
     fn stop(&self) -> SbxResult<()> {
         self.stop_secret_hub();
+        self.stop_relay();
         self.lifecycle.stop()?;
         Ok(())
     }
@@ -657,6 +735,7 @@ impl Sandbox for WslSandbox {
     fn snapshot(&self, snapshot: &str) -> SbxResult<()> {
         let tar = self.snapshot_path(snapshot)?;
         self.stop_secret_hub();
+        self.stop_relay();
         self.lifecycle.stop()?;
         if let Some(dir) = tar.parent() {
             std::fs::create_dir_all(dir).map_err(|_| SandboxError::new("SANDBOX_SNAPSHOT_FAILED", "The reset point folder could not be made."))?;
@@ -671,6 +750,7 @@ impl Sandbox for WslSandbox {
             return Err(SandboxError::new("SANDBOX_NO_SNAPSHOT", "There is no saved reset point to go back to."));
         }
         self.stop_secret_hub();
+        self.stop_relay();
         self.lifecycle.stop()?;
         if self.wsl.is_installed(&self.name)? {
             self.wsl.unregister(&self.name)?;
@@ -697,6 +777,7 @@ impl Sandbox for WslSandbox {
 
     fn remove(&self) -> SbxResult<()> {
         self.stop_secret_hub();
+        self.stop_relay();
         self.lifecycle.stop()?;
         if self.wsl.is_installed(&self.name)? {
             self.wsl.unregister(&self.name)?;
@@ -735,6 +816,15 @@ impl Sandbox for WslSandbox {
         result.observation.ok_or_else(|| SandboxError::new("SANDBOX_BAD_REPLY", "The sandbox sent an answer the app could not read."))
     }
 
+    fn screen_speed(&self, fast: bool) -> SbxResult<()> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        let ready = self.lifecycle.ensure_ready(now_ms())?;
+        ready.client.screen_speed(fast)?;
+        self.lifecycle.touch(now_ms());
+        Ok(())
+    }
+
     fn browser(&self, args: &[String]) -> SbxResult<String> {
         self.ensure_finished()?;
         let _busy = self.lifecycle.begin_use();
@@ -754,6 +844,36 @@ impl Sandbox for WslSandbox {
         self.lifecycle.ensure_ready(now_ms())?;
         let tool = format!("{}/page-browser/pm-sbx-page-browser", lifecycle::GUEST_SHARE);
         let argv: Vec<&str> = vec!["/usr/bin/python3", "-I", &tool, "login"];
+        let out = self.wsl.exec(&self.name, GuestUser::Pm, &argv, Some(stdin), BROWSER_TIMEOUT)?;
+        self.lifecycle.touch(now_ms());
+        Ok(out.stdout_text().chars().take(BROWSER_OUTPUT_CHARS).collect())
+    }
+
+    fn can_sign_in(&self) -> bool {
+        if self.lifecycle.running_client().is_none() {
+            return true;
+        }
+        let tool = format!("{}/page-browser/pm-sbx-page-browser", lifecycle::GUEST_SHARE);
+        let argv = ["/usr/bin/test", "-x", "/opt/google/chrome/chrome", "-a", "-r", &tool];
+        // A call that could not run says nothing about Chrome: only a test that ran and failed is a no.
+        self.wsl.exec(&self.name, GuestUser::Pm, &argv, None, std::time::Duration::from_secs(10)).map_or(true, |out| out.success())
+    }
+
+    fn quiet_for_fill(&self) -> SbxResult<()> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        let out = self.wsl.exec(&self.name, GuestUser::Root, &["/usr/bin/python3", "-I", "-", "fill"], Some(QUIET_SCRIPT.as_bytes().to_vec()), std::time::Duration::from_secs(30))?;
+        self.lifecycle.touch(now_ms());
+        quiet_result(&out.stdout_text())
+    }
+
+    fn browser_pay(&self, stdin: Vec<u8>) -> SbxResult<String> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        let tool = format!("{}/page-browser/pm-sbx-page-browser", lifecycle::GUEST_SHARE);
+        let argv: Vec<&str> = vec!["/usr/bin/python3", "-I", &tool, "pay"];
         let out = self.wsl.exec(&self.name, GuestUser::Pm, &argv, Some(stdin), BROWSER_TIMEOUT)?;
         self.lifecycle.touch(now_ms());
         Ok(out.stdout_text().chars().take(BROWSER_OUTPUT_CHARS).collect())
@@ -864,6 +984,25 @@ impl Sandbox for WslSandbox {
         Ok(ShellOutput { code: out.code, stdout: cut_chars(out.stdout_text(), SHELL_OUTPUT_CHARS), stderr: cut_chars(out.stderr_text(), SHELL_OUTPUT_CHARS), timed_out: false })
     }
 
+    fn relay_ensure(&self, forward: Arc<dyn relay_pipe::Forward>) -> SbxResult<()> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        let mut relay = self.relay.lock();
+        if relay.as_ref().is_some_and(|r| r.alive()) {
+            return Ok(());
+        }
+        *relay = None;
+        let pipe = self.wsl.spawn_piped_root(&self.name, &["/usr/bin/python3", "-I", relay_pipe::RELAY_PATH], wsl::PipeLimits::RELAY)?;
+        let started = relay_pipe::Relay::start(pipe, forward);
+        if !started.wait_ready(std::time::Duration::from_secs(10)) {
+            return Err(SandboxError::new("SANDBOX_RELAY_FAILED", "The computer's link to your AI provider did not start."));
+        }
+        *relay = Some(started);
+        self.lifecycle.touch(now_ms());
+        Ok(())
+    }
+
     fn agent_run(&self, script: &str, timeout: std::time::Duration, cancel: &Arc<std::sync::atomic::AtomicBool>) -> SbxResult<ShellOutput> {
         self.ensure_finished()?;
         let _busy = self.lifecycle.begin_use();
@@ -896,6 +1035,25 @@ impl Sandbox for WslSandbox {
             return Err(SandboxError::new("AGENT_LEFTOVER", "Some of the agent's processes could not be stopped in the sandbox."));
         }
         Ok(ShellOutput { code: out.code, stdout: cut_chars(out.stdout_text(), SHELL_OUTPUT_CHARS), stderr: cut_chars(out.stderr_text(), SHELL_OUTPUT_CHARS), timed_out: false })
+    }
+
+    fn acp_open(&self, start: &acp_open::Start) -> SbxResult<acp_open::Pipes> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        let pipes = acp_open::open(&self.wsl, &self.name, start)?;
+        self.lifecycle.touch(now_ms());
+        Ok(pipes)
+    }
+
+    fn acp_clear(&self) -> SbxResult<()> {
+        let kill = crate::potato::custom_agents::kill_script();
+        let out = self.wsl.exec(&self.name, GuestUser::Root, &["/bin/sh", "-s"], Some(kill.into_bytes()), std::time::Duration::from_secs(30))?;
+        if out.success() {
+            Ok(())
+        } else {
+            Err(SandboxError::new("AGENT_LEFTOVER", "Some of the agent's processes could not be stopped in the sandbox."))
+        }
     }
 
     fn agent_home_remove(&self, image: &str) -> SbxResult<()> {
@@ -1176,6 +1334,32 @@ impl Sandbox for WslSandbox {
         Ok(files_script::FilesOutput { code: out.code, stdout: out.stdout })
     }
 
+    fn copy_in(&self, src: &std::path::Path, name: &str, size: u64, on_sent: &mut dyn FnMut(u64)) -> SbxResult<String> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        // Only a computer that is already running takes a file: this never starts one.
+        if self.status()?.state != State::Running {
+            return Err(SandboxError::new("SANDBOX_NOT_RUNNING", "Start the bot's computer first."));
+        }
+        let argv = send_script::argv(name, size);
+        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let out = self.wsl.exec_file(&self.name, GuestUser::Pm, &refs, src, wsl::LONG, on_sent)?;
+        self.lifecycle.touch(now_ms());
+        match out.code {
+            Some(0) => {
+                let path = out.stdout_text().trim_end_matches(['\r', '\n']).to_string();
+                if path.starts_with(&format!("{}/", send_script::UPLOADS)) {
+                    Ok(path)
+                } else {
+                    Err(SandboxError::new("SANDBOX_FILE_WRITE_FAILED", "The file could not be put in the bot's computer."))
+                }
+            }
+            Some(3) => Err(SandboxError::new("SANDBOX_UPLOADS_UNUSABLE", "The bot's Uploads folder could not be used.")),
+            Some(5) => Err(SandboxError::new("SANDBOX_FILE_SIZE", "The copy did not match the file's size.")),
+            _ => Err(SandboxError::new("SANDBOX_FILE_WRITE_FAILED", "The file could not be put in the bot's computer.")),
+        }
+    }
+
     fn person_holds(&self, until_ms: i64) {
         self.lifecycle.hold_for_person(until_ms);
     }
@@ -1258,6 +1442,7 @@ impl Sandbox for WslSandbox {
             view_port: self.lifecycle.view_port(),
             generation: self.lifecycle.generation(),
             passwords: self.lifecycle.screen_secrets(),
+            view_only_port: self.lifecycle.view_only_port(),
         })
     }
 
@@ -1318,9 +1503,15 @@ pub enum Recorded {
     Remove,
     Observe,
     Act(Vec<Action>),
+    /// Computer mode: `true` for the fast screen.
+    ScreenSpeed(bool),
     Browser(Vec<String>),
     /// A `login` call: how many bytes went on its stdin (the bytes themselves are only in `FakeSandbox::login_stdin`).
     BrowserLogin(usize),
+    /// A `pay` call: how many bytes went on its stdin (the bytes are only in `FakeSandbox::pay_stdin`).
+    BrowserPay(usize),
+    /// The bot's other programs were stopped before a fill.
+    Quiet,
     Shell(String),
     /// The script of an `agent_run`.
     AgentRun(String),
@@ -1341,21 +1532,27 @@ pub enum Recorded {
 #[cfg(any(test, feature = "dev-fake-tui"))]
 #[derive(Default)]
 struct FakeState {
+    status_fails: bool,
     installed: bool,
     running: bool,
     calls: Vec<Recorded>,
     generation: u64,
     fail_next: Option<SandboxError>,
     browser_reply: String,
+    /// The fake computer has no Chrome for the sign-in card to fill (`can_sign_in` says no).
+    cannot_sign_in: bool,
     /// Answers to the next `browser` calls, first in first out; then `browser_reply`.
     browser_queue: Vec<String>,
     /// What each `browser_login` got on its stdin, and a hook that runs while one is in progress.
     login_seen: Vec<Vec<u8>>,
+    pay_seen: Vec<Vec<u8>>,
     on_login: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// `None`: the default. Set by `set_idle_minutes`.
     idle_minutes: Option<u32>,
     no_linux_feature: bool,
     restart_pending: bool,
+    /// A set up that did not finish (its record is not done): `resume_options` answers.
+    unfinished: bool,
     limits: Option<limits::Limits>,
     cancelled: bool,
     desktops: Vec<String>,
@@ -1410,6 +1607,11 @@ impl FakeSandbox {
 
     pub fn not_installed() -> Self {
         Self { state: parking_lot::Mutex::new(FakeState::default()), name: SandboxName::main() }
+    }
+
+    /// While on, `status` fails (a restart or a switch in the middle).
+    pub fn fail_status(&self, on: bool) {
+        self.state.lock().status_fails = on;
     }
 
     /// The next call fails with this error (once).
@@ -1485,6 +1687,10 @@ impl FakeSandbox {
         self.state.lock().task_replies.push(reply);
     }
 
+    pub fn set_cannot_sign_in(&self, on: bool) {
+        self.state.lock().cannot_sign_in = on;
+    }
+
     pub fn set_browser_reply(&self, reply: &str) {
         self.state.lock().browser_reply = reply.to_string();
     }
@@ -1497,6 +1703,11 @@ impl FakeSandbox {
     /// What each `browser_login` got on its stdin (the only place a fake password may be).
     pub fn login_stdin(&self) -> Vec<Vec<u8>> {
         self.state.lock().login_seen.clone()
+    }
+
+    /// What each `browser_pay` got on its stdin (the only place a fake card number may be).
+    pub fn pay_stdin(&self) -> Vec<Vec<u8>> {
+        self.state.lock().pay_seen.clone()
     }
 
     /// Runs `hook` while a `browser_login` is in progress (the fill and submit moment).
@@ -1515,6 +1726,11 @@ impl FakeSandbox {
     pub fn without_linux_feature(self) -> Self {
         self.state.lock().no_linux_feature = true;
         self
+    }
+
+    /// Makes the fake look like a set up that was cut off: `resume_options` answers with its options.
+    pub fn set_unfinished(&self, on: bool) {
+        self.state.lock().unfinished = on;
     }
 
     /// True after `cancel_install` was called.
@@ -1598,6 +1814,9 @@ impl Sandbox for FakeSandbox {
 
     fn status(&self) -> SbxResult<Status> {
         let state = self.state.lock();
+        if state.status_fails {
+            return Err(SandboxError::new("SANDBOX_BUSY", "The computer is changing."));
+        }
         let which = match (state.installed, state.running) {
             (false, _) => State::NotInstalled,
             (true, false) => State::Stopped,
@@ -1636,6 +1855,15 @@ impl Sandbox for FakeSandbox {
 
     fn installed_desktops(&self) -> Vec<String> {
         self.state.lock().desktops.clone()
+    }
+
+    fn resume_options(&self) -> Option<InstallOptions> {
+        let state = self.state.lock();
+        if !state.unfinished {
+            return None;
+        }
+        let desktop = Desktop::parse(state.desktops.first()?)?;
+        Some(InstallOptions::new(self.name.clone(), desktop))
     }
 
     fn active_desktop(&self) -> Option<String> {
@@ -1723,8 +1951,13 @@ impl Sandbox for FakeSandbox {
         Ok(Self::picture())
     }
 
+    fn screen_speed(&self, fast: bool) -> SbxResult<()> {
+        self.use_screen(Recorded::ScreenSpeed(fast))?;
+        Ok(())
+    }
+
     fn act(&self, actions: &[Action]) -> SbxResult<Observation> {
-        control::plan(actions)?;
+        control::check(actions)?;
         self.use_screen(Recorded::Act(actions.to_vec()))?;
         Ok(Self::picture())
     }
@@ -1746,6 +1979,21 @@ impl Sandbox for FakeSandbox {
             hook();
         }
         let mut state = self.state.lock();
+        Ok(if state.browser_queue.is_empty() { state.browser_reply.clone() } else { state.browser_queue.remove(0) })
+    }
+
+    fn can_sign_in(&self) -> bool {
+        !self.state.lock().cannot_sign_in
+    }
+
+    fn quiet_for_fill(&self) -> SbxResult<()> {
+        self.use_screen(Recorded::Quiet)
+    }
+
+    fn browser_pay(&self, stdin: Vec<u8>) -> SbxResult<String> {
+        self.use_screen(Recorded::BrowserPay(stdin.len()))?;
+        let mut state = self.state.lock();
+        state.pay_seen.push(stdin);
         Ok(if state.browser_queue.is_empty() { state.browser_reply.clone() } else { state.browser_queue.remove(0) })
     }
 
@@ -1892,6 +2140,20 @@ impl Sandbox for FakeSandbox {
         }
     }
 
+    fn copy_in(&self, src: &std::path::Path, name: &str, _size: u64, on_sent: &mut dyn FnMut(u64)) -> SbxResult<String> {
+        let mut state = self.state.lock();
+        if !state.running {
+            return Err(SandboxError::new("SANDBOX_NOT_RUNNING", "Start the bot's computer first."));
+        }
+        let bytes = std::fs::read(src).map_err(|_| SandboxError::new("SANDBOX_FILE_WRITE_FAILED", "The file could not be read."))?;
+        on_sent(bytes.len() as u64);
+        let path = format!("{}/{name}", send_script::UPLOADS);
+        if state.file_system {
+            state.files.insert(path.clone(), bytes);
+        }
+        Ok(path)
+    }
+
     fn write_file(&self, path: &str, bytes: &[u8], append: bool) -> SbxResult<()> {
         self.use_screen(Recorded::WriteFile(path.to_string(), bytes.len()))?;
         let mut state = self.state.lock();
@@ -1906,7 +2168,7 @@ impl Sandbox for FakeSandbox {
     }
 
     fn screen_target(&self) -> SbxResult<ScreenTarget> {
-        Ok(ScreenTarget { view_port: lifecycle::DEFAULT_VIEW_PORT, generation: self.state.lock().generation, passwords: None })
+        Ok(ScreenTarget { view_port: lifecycle::DEFAULT_VIEW_PORT, generation: self.state.lock().generation, passwords: None, view_only_port: None })
     }
 
     fn cancel_install(&self) {
@@ -1965,11 +2227,17 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod manager_tests;
 #[cfg(test)]
+mod relay_pipe_tests;
+#[cfg(test)]
 mod sandbox_tests;
 #[cfg(test)]
 mod screen_tests;
 #[cfg(test)]
 mod secret_hub_tests;
+#[cfg(test)]
+mod acp_open_tests;
+#[cfg(test)]
+mod switch_tests;
 #[cfg(test)]
 mod wsl_tests;
 

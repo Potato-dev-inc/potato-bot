@@ -1,6 +1,7 @@
 // Spaces feed: small pieces of the Discord-like message row (avatar, mentions, day labels). Grayscale only; no colours.
 import type { ReactNode } from 'react';
 import type { SpaceMessage } from '../../lib/spaces';
+import { t } from '../../lib/i18n';
 
 /** A stable number from a member or bot id (FNV-1a), so one sender keeps one shade. */
 export function hashOf(key: string): number {
@@ -55,8 +56,8 @@ const dayStart = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0
 export const sameDay = (a: number, b: number) => dayStart(a) === dayStart(b);
 export function dayLabel(ms: number, now = Date.now()): string {
   const diff = Math.round((dayStart(now) - dayStart(ms)) / 86_400_000);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
+  if (diff === 0) return t('Today');
+  if (diff === 1) return t('Yesterday');
   const d = new Date(ms);
   return d.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...(d.getFullYear() !== new Date(now).getFullYear() && { year: 'numeric' }) });
 }

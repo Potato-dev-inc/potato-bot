@@ -86,6 +86,10 @@ export interface ChatRequest {
   maxTokens?: number;
   signal?: AbortSignal;
   tools?: ToolSpec[];
+  /** Called with the reply text so far (the whole text, not a piece) as it streams in; "" when a new try starts. */
+  onDelta?: (textSoFar: string) => void;
+  /** A plain chat turn: switch the model's "thinking" off where the provider is known to take the field. */
+  noThinking?: boolean;
   /** harness-only metadata; providers may ignore it */
   meta?: { prefixHash?: string; session?: string };
 }
@@ -106,4 +110,6 @@ export interface Provider {
   /** the model a request uses when it names none (so the agent can tell whether it can see pictures) */
   readonly modelName?: string;
   chat(req: ChatRequest): Promise<ChatResult>;
+  /** A new turn starts: a provider that fell back to a backup model tries its main model first again. */
+  startTurn?(): void;
 }

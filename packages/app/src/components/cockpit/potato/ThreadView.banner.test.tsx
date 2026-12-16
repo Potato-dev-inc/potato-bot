@@ -62,13 +62,13 @@ describe('the computer in the thread', () => {
     const onToggle = vi.fn();
     await render(props({ panel: panel({ onToggle }) }));
     const button = host.querySelector<HTMLButtonElement>('header .ck-potato-panel-toggle')!;
-    expect(button.getAttribute('aria-label')).toBe('Show bot panel');
+    expect(button.getAttribute('aria-label')).toBe('Show helper panel');
     expect(button.getAttribute('aria-pressed')).toBe('false');
     await act(async () => button.click());
     expect(onToggle).toHaveBeenCalled();
     await render(props({ panel: panel({ open: true, onToggle }) }));
     const open = host.querySelector('header .ck-potato-panel-toggle')!;
-    expect(open.getAttribute('aria-label')).toBe('Hide bot panel');
+    expect(open.getAttribute('aria-label')).toBe('Hide helper panel');
     expect(open.getAttribute('aria-pressed')).toBe('true');
   });
 
@@ -89,7 +89,7 @@ describe('the "Needs you" banner', () => {
     // it sits between the header and the messages
     const order = [...host.querySelectorAll('header.ck-potato-head, .ck-potato-banner, ol[aria-label="Messages"]')].map((el) => el.className.split(' ')[0] || el.tagName);
     expect(order).toEqual(['ck-potato-head', 'ck-potato-banner', 'ck-potato-rows']);
-    const button = [...banner()!.querySelectorAll('button')].find((b) => b.textContent === 'Open computer')!;
+    const button = [...banner()!.querySelectorAll('button')].find((b) => b.textContent === 'Open its computer')!;
     await act(async () => button.click());
     expect(onOpenComputer).toHaveBeenCalled();
   });

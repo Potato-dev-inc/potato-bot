@@ -4,7 +4,7 @@
 
 use super::companion_replies::{self, Message};
 use super::store::{Subscription, SubscriptionStore};
-use super::triggers::{coalesced_copy_view, copy_for_view, is_apple_endpoint, shown_in_full, Gate, Kind, PromptInfo, Verdict, View, Words};
+use super::triggers::{truncate_chars, MAX_BODY_CHARS, MAX_TITLE_CHARS, coalesced_copy_view, copy_for_view, is_apple_endpoint, shown_in_full, Gate, Kind, PromptInfo, Verdict, View, Words};
 use super::vapid::VapidKeys;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -114,7 +114,29 @@ pub struct PushHub {
     outbox: Mutex<Vec<Delivery>>,
     /// One message per companion per minute (`companion_replies`).
     replies: Mutex<companion_replies::Gate>,
+    /// The latest alerts, for phones that read them instead of receiving a push (the Android app).
+    inbox: Mutex<Inbox>,
     directory: Box<dyn DeviceDirectory>,
+}
+
+/// How many alerts the inbox keeps. An app that was closed for a long time sees at most this many.
+const INBOX_KEEP: usize = 64;
+
+/// One alert as the Android app shows it. `bot` / `room` are ids only: a tap opens that chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxItem {
+    pub seq: u64,
+    pub title: String,
+    pub body: String,
+    pub bot: String,
+    pub room: Option<String>,
+}
+
+/// Numbers go up for ever, also across a restart of the PC (they start at the clock), so a phone's saved
+/// place never points past the end.
+struct Inbox {
+    next: u64,
+    items: std::collections::VecDeque<InboxItem>,
 }
 
 impl PushHub {
@@ -129,6 +151,10 @@ impl PushHub {
             suppressed: Mutex::new(HashMap::new()),
             outbox: Mutex::new(Vec::new()),
             replies: Mutex::new(companion_replies::Gate::default()),
+            inbox: Mutex::new(Inbox {
+                next: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64).max(1),
+                items: Default::default(),
+            }),
             directory,
         }
     }
@@ -194,7 +220,8 @@ impl PushHub {
 
     /// A message from a bot's chat for every phone that may watch, is paired and is not looking at the app now.
     /// `bot_id` rides along so a tap opens that chat. Not urgent: the phone may show it when it next wakes.
-    pub fn alert_deliveries(&self, title: &str, body: &str, tag: &str, bot_id: &str, now_ms: u64) -> Vec<Delivery> {
+    pub fn alert_deliveries(&self, title: &str, body: &str, tag: &str, bot_id: &str, room_id: Option<&str>, now_ms: u64) -> Vec<Delivery> {
+        self.note_alert(title, body, bot_id, room_id);
         let mut deliveries = Vec::new();
         for (device_id, subscription, hide_details) in self.store.lock().all_with_preferences() {
             if !self.directory.device_exists(&device_id) || !self.directory.device_can_watch(&device_id) || self.is_visible(&device_id, now_ms) {
@@ -206,10 +233,44 @@ impl PushHub {
             extra.insert("kind".into(), json!(Kind::CompanionReply.as_str()));
             extra.insert("tag".into(), json!(tag));
             extra.insert("companion_id".into(), json!(bot_id));
+            if let Some(room) = room_id {
+                extra.insert("room_id".into(), json!(room)); // an id only: the tap opens that group
+            }
             let payload = super::sender::PushPayload::new(&crate::redact::text(title), &crate::redact::text(&body_text), extra);
             deliveries.push(Delivery { device_id, subscription, payload, urgent: false, pane_id: None, kind: Kind::CompanionReply });
         }
         deliveries
+    }
+
+    /// Keep an alert for the phones that read the inbox. Redacted like a push; the body is cut to one line.
+    pub fn note_alert(&self, title: &str, body: &str, bot_id: &str, room_id: Option<&str>) {
+        let line = body.lines().next().unwrap_or("");
+        let mut inbox = self.inbox.lock();
+        let seq = inbox.next;
+        inbox.next += 1;
+        inbox.items.push_back(InboxItem {
+            seq,
+            title: truncate_chars(&crate::redact::text(title).to_string(), MAX_TITLE_CHARS),
+            body: truncate_chars(&crate::redact::text(line).to_string(), MAX_BODY_CHARS),
+            bot: bot_id.to_string(),
+            room: room_id.map(str::to_string),
+        });
+        while inbox.items.len() > INBOX_KEEP {
+            inbox.items.pop_front();
+        }
+    }
+
+    /// The alerts after `since` and the newest number. `hide`: this phone hides message text, so the bodies are empty.
+    pub fn inbox_since(&self, since: u64, hide: bool) -> (Vec<InboxItem>, u64) {
+        let inbox = self.inbox.lock();
+        let head = inbox.next - 1;
+        let items = inbox.items.iter().filter(|i| i.seq > since).cloned().map(|mut i| {
+            if hide {
+                i.body.clear();
+            }
+            i
+        });
+        (items.collect(), head)
     }
 
     pub fn is_visible(&self, device_id: &str, now_ms: u64) -> bool {
@@ -551,4 +612,20 @@ mod tests {
         serde_json::from_slice(&d.payload).unwrap()
     }
 
+    #[test]
+    fn an_alert_in_a_group_carries_the_room_id_and_no_message_text_when_details_are_hidden() {
+        let hub = hub_with("room-alert", Arc::new(FakeDirectory::new(&[("tok", "dev1")])));
+        hub.store.lock().upsert("dev1", test_subscription("https://fcm.googleapis.com/fcm/send/x").0).unwrap();
+        let none = payload_of(&hub.alert_deliveries("A needs you", "Deploy", "pm-card-a", "a", None, 1), "dev1");
+        assert!(none.get("room_id").is_none() && none["companion_id"] == "a");
+        let room = payload_of(&hub.alert_deliveries("A needs you", "Deploy", "pm-card-a", "a", Some("r0123456789ab"), 1), "dev1");
+        assert_eq!(room["room_id"], "r0123456789ab");
+        assert_eq!(room["companion_id"], "a");
+        assert_eq!(room["body"], "Deploy", "the body shows while details are not hidden");
+        hub.store.lock().set_hide_details("dev1", true).unwrap();
+        let hidden = payload_of(&hub.alert_deliveries("A needs you", "Deploy", "pm-card-a", "a", Some("r0123456789ab"), 1), "dev1");
+        assert_eq!(hidden["body"], "", "with hide details on, no message text is sent");
+        assert_eq!(hidden["title"], "A needs you");
+        assert_eq!(hidden["room_id"], "r0123456789ab");
+    }
 }

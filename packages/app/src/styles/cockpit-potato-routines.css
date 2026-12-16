@@ -21,6 +21,14 @@
   margin: 8px 0;
   line-height: 1.5;
 }
+.cockpit .ck-potato-routines-examples-title {
+  margin: 12px 0 6px;
+}
+.cockpit .ck-potato-routines-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .cockpit .ck-potato-routines-notice {
   margin: 0;
   color: var(--label-2);
@@ -35,8 +43,9 @@
 }
 .cockpit .ck-potato-routine {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 10px;
+  /* One column: in the ~300 px panel the buttons sit under the text instead of crushing it to a word a line. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--sep);
   border-radius: 10px;
@@ -50,8 +59,21 @@
 .cockpit .ck-potato-routine-name {
   font-weight: 600;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.cockpit .ck-potato-routine[data-paused='true'] .ck-potato-routine-main {
+  opacity: 0.6;
+}
+.cockpit .ck-potato-routine-when,
+.cockpit .ck-potato-routine-line {
+  overflow-wrap: anywhere;
+}
+.cockpit .ck-potato-routines-count {
+  font-weight: 400;
+  color: var(--label-3);
 }
 .cockpit .ck-potato-routine-when,
 .cockpit .ck-potato-routine-line {
@@ -61,8 +83,10 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  justify-content: flex-end;
   gap: 6px;
+}
+.cockpit .ck-potato-routine-switch + .ck-potato-routine-btn {
+  margin-left: auto;
 }
 .cockpit .ck-potato-routine-ask {
   color: var(--label-2);
@@ -83,7 +107,7 @@
   background: var(--fill-hover);
 }
 .cockpit .ck-potato-routine-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: default;
 }
 .cockpit .ck-potato-routine-btn-primary {
@@ -109,7 +133,7 @@
   background: var(--label);
 }
 .cockpit .ck-potato-routine-switch:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: default;
 }
 .cockpit .ck-potato-routine-knob {
@@ -230,4 +254,21 @@
   align-items: center;
   gap: 8px;
   cursor: pointer;
+}
+/* The field rule makes every input full width; a checkbox stays its own size, next to its words. */
+.cockpit .ck-potato-routine-field .ck-potato-routine-check input {
+  width: auto;
+  flex: none;
+  padding: 0;
+}
+
+.cockpit .ck-potato-routine-chip {
+  font-weight: 600;
+  color: var(--label);
+}
+.cockpit .ck-potato-routine-chip[data-result='failed'] {
+  text-decoration: underline;
+}
+.cockpit .ck-potato-routine-failed {
+  color: var(--label-2);
 }

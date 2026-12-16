@@ -346,3 +346,124 @@ fn removing_an_agent_deletes_its_saved_space_and_its_secrets_and_a_failed_delete
     assert!(fake.calls().contains(&super::sandbox::Recorded::AgentHomeRemove("/var/lib/pm-agents/nimbus--keyed.img".into())));
     assert!(!rig.host.secrets.lock().contains_key(&key_name()), "its value left the credential store");
 }
+
+// ---- AI providers: the key stays on the PC, the agent gets a one-turn code -------------------------------------------------
+
+fn provider(rig: &Rig) -> super::providers::Provider {
+    let input = super::providers::Input { name: "Fake AI".into(), kind: super::providers::Kind::Openai, base_url: "https://fake.example.com/v1".into(), model: "fake-1".into() };
+    super::providers::add(&rig.root, &input, 1).unwrap()
+}
+
+fn relay_changes(rig: &Rig) -> Vec<String> {
+    rig.host.changes.lock().iter().filter(|c| c.starts_with("relay_")).cloned().collect()
+}
+
+#[test]
+fn a_picked_provider_gives_the_agent_the_relay_address_and_a_token_never_the_key_and_the_token_dies_with_the_turn() {
+    let (rig, fake) = rig("agent-provider");
+    let pv = provider(&rig);
+    let key = format!("{}{}", "sk-fake", "-relay-never-in-the-sandbox");
+    rig.host.secrets.lock().insert(super::providers::key_name(&pv.id), key.clone());
+    assert!(rig.svc.agent_provider_set("nimbus", "scribe", Some("pv_ffffffff")).is_err(), "a provider that is not in the list");
+    assert!(rig.svc.agent_provider_set("nimbus", "ghost", Some(&pv.id)).is_err(), "an agent that is not approved");
+    let before = rig.svc.agents_view("nimbus").unwrap().agents[0].fingerprint.clone();
+    let view = rig.svc.agent_provider_set("nimbus", "scribe", Some(&pv.id)).unwrap();
+    assert_eq!((view.agents[0].provider.as_deref(), view.agents[0].fingerprint.as_str()), (Some(pv.id.as_str()), before.as_str()), "the definition and its fingerprint do not change");
+    fake.queue_agent_results(vec![out(0, "done", "")]);
+    rig.svc.send("nimbus", "hi").unwrap();
+    assert_eq!(replies(&rig), ["done"]);
+    let minted = relay_changes(&rig);
+    assert_eq!(minted.len(), 2, "{minted:?}");
+    let token = minted[0].strip_prefix(&format!("relay_mint:nimbus:scribe:{}:", pv.id)).expect("a token for this bot, agent and provider").to_string();
+    assert_eq!(minted[1], format!("relay_revoke:{token}"), "the token dies when the turn ends");
+    let script = &fake.agent_scripts()[0];
+    assert!(script.contains("OPENAI_BASE_URL=http://127.0.0.2:47811\n") && script.contains(&format!("OPENAI_API_KEY={token}\n")) && script.contains("OPENAI_MODEL=fake-1\n"), "{script}");
+    assert!(script.contains("-d 127.0.0.2 -p tcp --dport 47811 -m owner --uid-owner 59999 -j RETURN"), "the one hole in the loopback wall");
+    assert!(script.contains("meta skuid 59999 ip daddr 127.0.0.2 tcp dport 47811 accept"));
+    assert!(!script.contains(&key) && !script.contains(&pv.base_url), "the key and the provider's address are not in the sandbox: {script}");
+    // the hole is a rule before the last one, which is still the reject
+    let hole = script.find("-d 127.0.0.2 -p tcp --dport 47811").unwrap();
+    let reject = script.find("-o lo -m owner --uid-owner 59999 -j REJECT").unwrap();
+    assert!(hole < reject);
+}
+
+#[test]
+fn without_a_provider_there_is_no_token_and_no_hole() {
+    let (rig, fake) = rig("agent-no-provider");
+    fake.queue_agent_results(vec![out(0, "done", "")]);
+    rig.svc.send("nimbus", "hi").unwrap();
+    assert!(relay_changes(&rig).is_empty());
+    let script = &fake.agent_scripts()[0];
+    assert!(!script.contains("127.0.0.2") && !script.contains("47811") && !script.contains("OPENAI_") && !script.contains("ANTHROPIC_"));
+}
+
+#[test]
+fn the_token_is_taken_out_of_what_the_agent_prints_and_dies_when_the_run_fails_or_is_stopped() {
+    let (rig, fake) = rig("agent-token-scrub");
+    let pv = provider(&rig);
+    rig.svc.agent_provider_set("nimbus", "scribe", Some(&pv.id)).unwrap();
+    // the agent prints its own token
+    let hook: super::sandbox::AgentHook = Arc::new(|script: &str| {
+        let token = script.lines().find_map(|l| l.strip_prefix("OPENAI_API_KEY=")).unwrap_or("none").to_string();
+        out(0, &format!("my token is {token}"), "")
+    });
+    fake.set_agent_hook(Some(hook));
+    rig.svc.send("nimbus", "hi").unwrap();
+    let token = relay_changes(&rig)[0].rsplit(':').next().unwrap().to_string();
+    assert_eq!(replies(&rig), ["my token is [hidden]"], "{token}");
+    // a failed run
+    fake.set_agent_hook(None);
+    fake.queue_agent_results(vec![out(2, "", "boom")]);
+    rig.svc.send("nimbus", "again").unwrap();
+    let all = relay_changes(&rig);
+    assert_eq!(all.iter().filter(|c| c.starts_with("relay_mint")).count(), 2);
+    assert_eq!(all.iter().filter(|c| c.starts_with("relay_revoke")).count(), 2, "{all:?}");
+    // a stopped run
+    rig.svc.set_spawner(Arc::new(|job| {
+        std::thread::spawn(job);
+    }));
+    fake.set_agent_hang(true);
+    rig.svc.send("nimbus", "a long job").unwrap();
+    wait_for("the agent to start", || rig.svc.agent_running("nimbus") && fake.agent_scripts().len() == 3);
+    assert_eq!(relay_changes(&rig).iter().filter(|c| c.starts_with("relay_revoke")).count(), 2, "the token lives while the turn runs");
+    rig.svc.stop_bot_by_person("nimbus");
+    wait_for("the token to die", || relay_changes(&rig).iter().filter(|c| c.starts_with("relay_revoke")).count() == 3);
+}
+
+#[test]
+fn a_removed_provider_stops_the_turn_with_a_plain_note_and_mints_nothing() {
+    let (rig, fake) = rig("agent-provider-gone");
+    let pv = provider(&rig);
+    rig.svc.agent_provider_set("nimbus", "scribe", Some(&pv.id)).unwrap();
+    super::providers::remove(&rig.root, &pv.id, &|_| {}).unwrap();
+    rig.svc.send("nimbus", "hi").unwrap();
+    assert!(fake.agent_scripts().is_empty());
+    assert!(relay_changes(&rig).is_empty());
+    assert!(rig.notes().iter().any(|n| n.contains("provider was removed")), "{:?}", rig.notes());
+    assert!(!rig.svc.agent_running("nimbus"));
+    // picking none goes back to running with no provider
+    rig.svc.agent_provider_set("nimbus", "scribe", None).unwrap();
+    fake.queue_agent_results(vec![out(0, "fine", "")]);
+    rig.svc.send("nimbus", "hi").unwrap();
+    assert_eq!(replies(&rig), ["fine"]);
+}
+
+#[test]
+fn other_secrets_still_reach_the_agent_but_a_provider_key_name_in_secret_never_does() {
+    let (rig, fake) = rig("agent-secrets");
+    let def = GOOD.replace("[env]\n", "[env]\nsecret = [\"GITHUB_TOKEN\", \"OPENAI_API_KEY\"]\n");
+    assert_ne!(def, GOOD);
+    rig.svc.agent_remove("nimbus", "scribe").unwrap();
+    let seen = rig.svc.agent_check(&def).unwrap();
+    rig.svc.agent_add("nimbus", &def, &seen.fingerprint).unwrap();
+    rig.svc.agent_pick("nimbus", Some("scribe")).unwrap();
+    let github = format!("{}{}", "ghp_fake", "_owner_value_1234");
+    let openai = format!("{}{}", "sk-fake", "-owner-typed-openai");
+    rig.host.secrets.lock().insert(super::custom_agents::agent_secret_name("nimbus", "scribe", "GITHUB_TOKEN"), github.clone());
+    rig.host.secrets.lock().insert(super::custom_agents::agent_secret_name("nimbus", "scribe", "OPENAI_API_KEY"), openai.clone());
+    fake.queue_agent_results(vec![out(0, "ok", "")]);
+    rig.svc.send("nimbus", "hi").unwrap();
+    let script = &fake.agent_scripts()[0];
+    assert!(script.contains(&format!("GITHUB_TOKEN={github}")), "non-provider secrets behave as before");
+    assert!(!script.contains(&openai) && !script.contains("OPENAI_API_KEY"), "a provider key name is never passed on: {script}");
+}

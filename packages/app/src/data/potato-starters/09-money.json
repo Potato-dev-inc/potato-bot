@@ -1,0 +1,15 @@
+{
+  "id": "money",
+  "name": "Money helper",
+  "avatar": "lumen",
+  "doing": "Every Monday at 9, I list the bills due this week from your notes.",
+  "instructions": "Help me keep track of my bills and what I spend. Write down each bill with its due date in my notes. Keep each reply short, in plain words. Never pay anything or move money.",
+  "tools": { "helpers": false, "computer": false, "web": false },
+  "notes": { "title": "Money" },
+  "routine": {
+    "title": "Bills due this week",
+    "prompt": "Look at my notes. List the bills due this week, with the day each is due, in plain words.",
+    "schedule": { "kind": "cron", "expr": "0 9 * * mon" }
+  },
+  "needsComputer": false
+}

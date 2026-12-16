@@ -1,0 +1,643 @@
+/* Potato Bot "New look" (Labs `potato_duet_enabled`): warm paper, solid cards, soft lift, face avatars, ring + word status.
+   Everything sits under `.ck-potato-duet` (a class on the page root), so with the switch off nothing here applies.
+   The existing token names are re-pointed here (light and dark) and read by every cockpit-potato*.css rule inside the page.
+   The colours live in this one file; the cockpit-potato*.css files keep to tokens. No glass, no left stripes. */
+
+/* ---------- tokens: dark (the cockpit default) ---------- */
+.cockpit .ck-potato-duet {
+  --bg: #131313;
+  --bg-side: #131313;
+  --bg-raised: #1e1e1e;
+  --bg-bubble: #272727;
+  --bg-float: #1e1e1e;
+  --fill: #272727;
+  --fill-hover: #313131;
+  --fill-active: #313131;
+  --sep: rgba(255, 255, 255, 0.09);
+  --label: #f2f0ec;
+  --label-2: #bdbab4;
+  --label-3: #928f89;
+  --primary-bg: #f2f0ec;
+  --primary-fg: #141414;
+  --st-working: #8db4ec;
+  --st-ready: #7fc594;
+  --st-needs: #f0a44e;
+  --lift: 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --lift-sm: 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --float-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.45);
+  background: var(--bg);
+  color: var(--label);
+}
+/* ---------- tokens: light ---------- */
+.cockpit[data-theme='light'] .ck-potato-duet,
+[data-theme='light'] .cockpit .ck-potato-duet {
+  --bg: #f3f1ec;
+  --bg-side: #f3f1ec;
+  --bg-raised: #ffffff;
+  --bg-bubble: #eae7e0;
+  --bg-float: #ffffff;
+  --fill: #eae7e0;
+  --fill-hover: #e2dfd7;
+  --fill-active: #e2dfd7;
+  --sep: rgba(45, 35, 20, 0.1);
+  --label: #1f1d1a;
+  --label-2: #55514a;
+  --label-3: #716d65;
+  --primary-bg: #1a1917;
+  --primary-fg: #ffffff;
+  --st-working: #2f62a8;
+  --st-ready: #2e7044;
+  --st-needs: #9a5a06;
+  --lift: 0 1px 2px rgba(60, 40, 20, 0.05), 0 8px 24px rgba(60, 40, 20, 0.07);
+  --lift-sm: 0 1px 2px rgba(60, 40, 20, 0.07);
+  --float-shadow: 0 1px 2px rgba(60, 40, 20, 0.08), 0 12px 32px rgba(60, 40, 20, 0.14);
+}
+
+/* ---------- avatars ---------- */
+.cockpit .ck-potato-duet .ck-potato-ava {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+/* ---------- status: ring + one coloured word ---------- */
+.cockpit .ck-potato-duet .ck-potato-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--label-3);
+}
+.cockpit .ck-potato-duet .ck-potato-st.is-working {
+  color: var(--st-working);
+}
+.cockpit .ck-potato-duet .ck-potato-st.is-needs,
+.cockpit .ck-potato-duet .ck-potato-st.is-error {
+  color: var(--st-needs);
+}
+.cockpit .ck-potato-duet .ck-potato-st.is-ready {
+  color: var(--st-ready);
+}
+.cockpit .ck-potato-duet .ck-potato-ring {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.8px solid currentColor;
+  border-radius: 50%;
+}
+.cockpit .ck-potato-duet .is-working > .ck-potato-ring {
+  border-style: dashed;
+  animation: ck-potato-duet-spin 3s linear infinite;
+}
+.cockpit .ck-potato-duet .is-needs > .ck-potato-ring {
+  background: radial-gradient(currentColor 0 2px, transparent 2.6px);
+}
+@keyframes ck-potato-duet-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cockpit .ck-potato-duet .is-working > .ck-potato-ring {
+    animation: none;
+  }
+}
+
+/* ---------- sidebar ---------- */
+.cockpit .ck-potato-duet .ck-potato-list {
+  background: var(--bg-side);
+}
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-list-head {
+  flex-wrap: wrap;
+  height: auto;
+  gap: 10px;
+  padding: 14px 12px 6px;
+}
+.cockpit .ck-potato-duet .ck-potato-duet-top {
+  order: 1;
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cockpit .ck-potato-duet .ck-potato-duet-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.cockpit .ck-potato-duet .ck-potato-duet-mark {
+  color: var(--accent);
+}
+.cockpit .ck-potato-duet .ck-potato-headbtn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+  color: var(--label-2);
+}
+.cockpit .ck-potato-duet .ck-potato-duet-hide {
+  background: none;
+  box-shadow: none;
+}
+/* The search is a full-width pill (not a round button that opens). */
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-search,
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-search:focus-within,
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-search:has(.ck-potato-search-input:not(:placeholder-shown)) {
+  order: 2;
+  position: static;
+  flex: 1 1 100%;
+  width: auto;
+  margin: 0;
+  background: var(--fill);
+  box-shadow: none;
+  color: var(--label-3);
+}
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-search-input {
+  font-size: 13px;
+}
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-views {
+  order: 3;
+  flex: 1 1 100%;
+  display: flex;
+  padding: 4px;
+  gap: 2px;
+  border-radius: 22px;
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+}
+.cockpit .ck-potato-duet .ck-potato-views .ck-seg-btn {
+  flex: 1;
+  height: 32px;
+  border-radius: 16px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+.cockpit .ck-potato-duet .ck-potato-views .ck-seg-btn[aria-pressed='true'] {
+  background: var(--fill-active);
+  box-shadow: none;
+  color: var(--label);
+}
+/* The hide button moved to the top of the list; the old one in the foot goes. */
+.cockpit .ck-potato-duet .ck-potato-list:not(.is-mini) .ck-potato-list-toggle {
+  display: none;
+}
+.cockpit .ck-potato-duet .ck-potato-section-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+.cockpit .ck-potato-duet .ck-potato-conv {
+  min-height: 52px;
+  padding: 8px;
+  gap: 10px;
+  border-radius: 14px;
+}
+.cockpit .ck-potato-duet .ck-potato-conv:hover {
+  background: var(--fill);
+}
+/* The open row: a raised card with a small check on the right. No stripe, no orange edge. */
+.cockpit .ck-potato-duet .ck-potato-conv.is-active {
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+}
+.cockpit .ck-potato-duet .ck-potato-conv .ck-row-title {
+  font-size: 13.5px;
+}
+.cockpit .ck-potato-duet .ck-potato-conv-face {
+  width: 32px;
+  height: 32px;
+}
+.cockpit .ck-potato-duet .ck-potato-open-check {
+  flex: none;
+  margin-left: auto;
+  display: grid;
+  color: var(--label-3);
+}
+.cockpit .ck-potato-duet .ck-potato-last {
+  font-size: 12.5px;
+}
+.cockpit .ck-potato-duet .ck-potato-conv-status {
+  margin-top: 0;
+}
+.cockpit .ck-potato-duet .ck-potato-tile {
+  gap: 4px;
+  border-radius: 14px;
+}
+.cockpit .ck-potato-duet .ck-potato-tile.is-active {
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+}
+.cockpit .ck-potato-duet .ck-potato-tile-face {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: none;
+}
+.cockpit .ck-potato-duet .ck-potato-tile-face--plus,
+.cockpit .ck-potato-duet .ck-potato-tile-face--group {
+  background: var(--fill);
+}
+.cockpit .ck-potato-duet .ck-potato-tile-name {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--label-2);
+}
+.cockpit .ck-potato-duet .ck-potato-list-foot {
+  border-top: 1px solid var(--sep);
+  margin: 0 12px;
+  padding: 8px 0 10px;
+}
+.cockpit .ck-potato-duet .ck-potato-me-settings {
+  height: 36px;
+  border-radius: 18px;
+  background: var(--fill);
+  font-size: 13px;
+  font-weight: 600;
+}
+.cockpit .ck-potato-duet .ck-potato-more {
+  background: var(--bg-raised);
+}
+.cockpit .ck-potato-duet .ck-potato-menu {
+  background: var(--bg-raised);
+  border-radius: 14px;
+  box-shadow: var(--float-shadow);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ---------- thread header ---------- */
+.cockpit .ck-potato-duet .ck-potato-head {
+  display: grid;
+  /* The pill is centred while there is room; when the right group (mood, voice, Stop) needs the space it shrinks and its
+     brain label ends in "...", so the groups never overlap. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(max-content, 1fr);
+  align-items: center;
+  height: 64px;
+  min-height: 64px;
+  padding: 0 16px;
+  gap: 12px;
+}
+.cockpit .ck-potato-duet .ck-potato-head-left {
+  grid-column: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--label-3);
+  pointer-events: auto;
+}
+.cockpit .ck-potato-duet .ck-potato-head-left .ck-sub {
+  margin: 0;
+}
+.cockpit .ck-potato-duet .ck-potato-head-pill {
+  grid-column: 2;
+  min-height: 44px;
+  padding: 0 16px 0 8px;
+  gap: 10px;
+  border: 0;
+  border-radius: 22px;
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.cockpit .ck-potato-duet .ck-potato-name {
+  font-size: 14px;
+  font-weight: 650;
+}
+.cockpit .ck-potato-duet .ck-potato-brain {
+  display: block;
+}
+.cockpit .ck-potato-duet .ck-potato-brain .ck-potato-st {
+  vertical-align: bottom;
+}
+.cockpit .ck-potato-duet .ck-potato-head-tools {
+  grid-column: 3;
+  justify-self: end;
+}
+/* Every head button is a solid pill or a round button: no glass. */
+.cockpit .ck-potato-duet .ck-potato-head .ck-btn,
+.cockpit .ck-potato-duet .ck-potato-head .ck-potato-roommenu,
+.cockpit .ck-potato-duet .ck-potato-head .ck-seg {
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.cockpit .ck-potato-duet .ck-potato-head .ck-btn {
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--sep);
+  font-weight: 600;
+}
+.cockpit .ck-potato-duet .ck-potato-head .ck-potato-panel-toggle,
+.cockpit .ck-potato-duet .ck-potato-head .ck-potato-head-more {
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+  color: var(--label-2);
+}
+.cockpit .ck-potato-duet .ck-potato-head .ck-potato-panel-toggle[aria-pressed='true'] {
+  background: var(--fill-active);
+  box-shadow: none;
+  color: var(--label);
+}
+@container potato-thread (max-width: 700px) {
+  .cockpit .ck-potato-duet .ck-potato-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .cockpit .ck-potato-duet .ck-potato-head-left {
+    display: none;
+  }
+  .cockpit .ck-potato-duet .ck-potato-head-pill {
+    grid-column: 1;
+  }
+  .cockpit .ck-potato-duet .ck-potato-head-tools {
+    grid-column: 2;
+  }
+}
+
+/* ---------- computer panel: one floating card ---------- */
+.cockpit .ck-potato-duet .ck-potato-panel {
+  margin: 12px 12px 12px 0;
+  border: 0;
+  border-radius: 20px;
+  background: var(--bg-raised);
+  box-shadow: var(--lift);
+  overflow: hidden;
+}
+.cockpit .ck-potato-duet.is-floating .ck-potato-panel {
+  box-shadow: var(--float-shadow);
+}
+.cockpit .ck-potato-duet .ck-potato-panel-head {
+  flex-direction: row;
+  justify-content: center;
+  padding: 14px 16px 6px;
+  gap: 10px;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-title {
+  flex: none;
+  font-size: 14px;
+  font-weight: 650;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-face {
+  width: 32px;
+  height: 32px;
+  border-radius: 0;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-face .ck-potato-ava {
+  width: 32px;
+  height: 32px;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-head > .ck-icon-btn {
+  top: 10px;
+  left: auto;
+  right: 12px;
+  background: none;
+}
+/* Tabs are plain words; the open one has an underline. */
+.cockpit .ck-potato-duet .ck-potato-panel-tabs {
+  padding: 0 12px;
+  justify-content: flex-start;
+  border-bottom: 1px solid var(--sep);
+}
+.cockpit .ck-potato-duet .ck-potato-panel-tabs .ck-seg-pill {
+  display: none;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-tabs .ck-seg-btn {
+  height: 32px;
+  border-radius: 0;
+  font-size: 13px;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-tabs .ck-seg-btn[aria-selected='true'] {
+  color: var(--label);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--label);
+}
+.cockpit .ck-potato-duet .ck-potato-computer-frame,
+.cockpit .ck-potato-duet .ck-potato-computer-view {
+  border-radius: 14px;
+}
+
+/* ---------- strip: the ring replaces the corner dot ---------- */
+.cockpit .ck-potato-duet .ck-potato-ring--corner {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 1.8px solid var(--st-needs);
+  border-radius: 50%;
+  background: var(--bg-side) radial-gradient(var(--st-needs) 0 2px, transparent 2.6px);
+  color: var(--st-needs);
+}
+.cockpit .ck-potato-duet .ck-potato-ring--corner.is-working {
+  border-style: dashed;
+  border-color: var(--st-working);
+  background: var(--bg-side);
+  color: var(--st-working);
+}
+
+/* ---------- floating panel (narrow window): a card inset 12px from every edge ---------- */
+.cockpit .ck-potato-page.ck-potato-duet.is-floating .ck-potato-panel {
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  margin: 0;
+  max-width: calc(100% - 24px);
+  width: min(var(--potato-panel-w, 320px), calc(100% - 24px));
+  box-shadow: var(--float-shadow);
+}
+
+/* ---------- Computer tab order: preview and switch, files, then the upkeep ---------- */
+.cockpit .ck-potato-duet #ck-potato-panel-computer:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.cockpit .ck-potato-duet #ck-potato-panel-computer .ck-potato-computer-wrap {
+  display: contents;
+}
+.cockpit .ck-potato-duet #ck-potato-panel-computer .ck-potato-computer {
+  order: 1;
+}
+.cockpit .ck-potato-duet #ck-potato-panel-computer .ck-potato-files {
+  order: 3;
+}
+.cockpit .ck-potato-duet #ck-potato-panel-computer .ck-potato-maint {
+  order: 4;
+}
+.cockpit .ck-potato-duet #ck-potato-panel-computer > * {
+  order: 2;
+}
+.cockpit .ck-potato-duet #ck-potato-panel-computer > .ck-potato-tab-intro {
+  order: 0;
+}
+
+/* The composer's hint is one line that ends in "..." (a narrow window must not wrap or clip it). */
+.cockpit .ck-potato-duet textarea.ck-potato-field:placeholder-shown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* New look fixes: a tile's name wraps to two lines instead of being cut at once, and the panel tabs keep their side room
+   (the six-tab rule in cockpit-potato-panel.css sets the inline padding to 0, which put "Its computer" on the border). */
+.cockpit .ck-potato-duet .ck-potato-tile {
+  padding-inline: 2px;
+}
+.cockpit .ck-potato-duet .ck-potato-tile-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.cockpit .ck-potato-duet .ck-potato-panel-tabs,
+.cockpit .ck-potato-duet .ck-potato-panel-tabs:has(.ck-seg-btn:nth-of-type(6)) {
+  padding-inline: 16px;
+  overflow-x: auto;
+}
+
+/* ---------- phone (page under 600px, class set by PotatoLayout) ----------
+   The list is a drawer behind the head's menu button; the head is menu / status pill / "..."; the computer button is a
+   round button under the composer; the mic and Send share one round button. */
+.cockpit .ck-potato-duet .ck-potato-head-menu,
+.cockpit .ck-potato-duet .ck-potato-phonebar,
+.cockpit .ck-potato-duet .ck-potato-scrim {
+  display: none;
+}
+.cockpit .ck-potato-duet.is-phone {
+  position: relative;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-resize {
+  display: none;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-list.is-mini {
+  display: none;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-list:not(.is-mini) {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 8;
+  width: min(var(--potato-list-w, 280px), 86%);
+  box-shadow: var(--float-shadow);
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-scrim {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  border: 0;
+  padding: 0;
+  background: var(--sep);
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-head-menu {
+  position: relative;
+  z-index: 1;
+  pointer-events: auto; /* the head itself lets taps through to the messages */
+  display: inline-grid;
+  background: var(--bg-raised);
+  box-shadow: var(--lift-sm);
+  border: 0;
+  border-radius: 50%;
+  width: 36px;
+  height: 36px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-head {
+  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-head-menu {
+  grid-column: 1;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-head-pill {
+  grid-column: 2;
+  min-width: 0;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-head-tools {
+  grid-column: 3;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-head .ck-potato-panel-toggle {
+  display: none;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-thread {
+  position: relative;
+}
+/* The computer button sits on the composer's row, at its right; the composer leaves room for it. */
+.cockpit .ck-potato-duet.is-phone .ck-potato-phonebar {
+  display: block;
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-phonebar-computer {
+  width: 54px;
+  height: 54px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-raised);
+  box-shadow: var(--lift);
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-phonebar-computer[aria-pressed='true'] {
+  background: var(--fill-active);
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-thread:has(.ck-potato-phonebar) .ck-potato-composer {
+  padding: 8px 76px 12px 12px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-hint {
+  display: none;
+}
+/* One compact pill: + , text, a small model chip, then the round button; it grows only when the text wraps. */
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-pillwrap {
+  padding: 7px;
+  border-radius: 27px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-pill {
+  align-items: center;
+  min-height: 40px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-field {
+  padding: 10px 4px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-round,
+.cockpit .ck-potato-duet.is-phone .ck-potato-send {
+  width: 40px;
+  height: 40px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-model-btn {
+  height: 28px;
+  max-width: 72px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+/* The mic and Send are one button: the mic while the box is empty, Send once there is something to send. */
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-bar[data-slot='mic'] .ck-potato-send,
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-bar[data-slot='send'] .ck-potato-round[data-testid='potato-mic'],
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-bar[data-slot='stop'] .ck-potato-round[data-testid='potato-mic'] {
+  display: none;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-bar[data-slot='mic'] .ck-potato-round[data-testid='potato-mic'] {
+  order: 5;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+}
+/* Long text: the box shows no scrollbar until it stops growing, the chip and round button stay at the bottom row. */
+.cockpit .ck-potato-duet.is-phone .ck-potato-composer-pill {
+  align-items: flex-end;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-field {
+  scrollbar-width: none;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-model {
+  align-self: flex-end;
+  margin-bottom: 6px;
+}
+.cockpit .ck-potato-duet.is-phone .ck-potato-model-btn {
+  max-width: 52px;
+}

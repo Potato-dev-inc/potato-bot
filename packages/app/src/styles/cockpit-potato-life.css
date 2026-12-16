@@ -1,0 +1,26 @@
+/* Life notebooks, "What I know about you" and "Wake me when". Reuses the routine tokens; no coloured stripes. */
+.cockpit .ck-life-switch { display: flex; flex-wrap: wrap; gap: 6px; }
+.cockpit .ck-life-switch [aria-pressed='true'] { background: var(--fill-active); font-weight: 600; }
+.cockpit .ck-life-view, .cockpit .ck-life-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cockpit .ck-life-back { align-self: flex-start; background: none; border: 0; padding: 0; color: var(--label-2); cursor: pointer; font: inherit; }
+.cockpit .ck-life-title { margin: 0; font-size: 15px; }
+.cockpit .ck-life-titlebtn { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; cursor: text; text-align: left; overflow-wrap: anywhere; }
+.cockpit .ck-life-rowbtn { display: flex; flex-direction: column; gap: 2px; width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
+.cockpit .ck-life-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.cockpit .ck-life-line { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; align-items: start; padding: 6px 0; border-bottom: 1px solid var(--sep); }
+.cockpit .ck-life-line:not(:has(input[type='checkbox'])) { grid-template-columns: minmax(0, 1fr); }
+.cockpit .ck-life-line .ck-life-actions { grid-column: 1 / -1; }
+.cockpit .ck-life-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.cockpit .ck-life-line[data-done='true'] .ck-life-text { color: var(--label-2); text-decoration: line-through; }
+.cockpit .ck-life-guess { margin-left: 6px; padding: 0 6px; border: 1px solid var(--sep); border-radius: 8px; font-size: 11px; color: var(--label-2); }
+.cockpit .ck-life-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cockpit .ck-life-form { display: flex; flex-direction: column; gap: 6px; }
+.cockpit .ck-life-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--sep); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+.cockpit .ck-life-num { width: 64px; }
+.cockpit .ck-life-orders textarea { resize: vertical; min-height: 44px; }
+.cockpit .ck-life-foot { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.cockpit .ck-life-url { overflow-wrap: anywhere; }
+.cockpit .ck-life-watchset { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+.cockpit .ck-life-field { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--label-2); }
+.cockpit .ck-life-fold summary { cursor: pointer; color: var(--label-2); margin-bottom: 6px; }
+.cockpit .ck-life input:focus-visible, .cockpit .ck-life button:focus-visible, .cockpit .ck-life-watches button:focus-visible, .cockpit .ck-life-watches input:focus-visible, .cockpit .ck-life-watches textarea:focus-visible { outline: 2px solid var(--label-2); outline-offset: 1px; }

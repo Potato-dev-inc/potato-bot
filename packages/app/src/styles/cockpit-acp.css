@@ -314,3 +314,15 @@
   gap: 6px;
   flex: none;
 }
+
+/* The model pill: Small / Medium / Large, then the Advanced toggle and its exact-model list. */
+.cockpit .ck-acp-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.cockpit .ck-acp-model .ck-acp-chips-note {
+  flex-basis: 100%;
+}

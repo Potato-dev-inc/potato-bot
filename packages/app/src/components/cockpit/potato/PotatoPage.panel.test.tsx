@@ -94,7 +94,7 @@ describe('the three regions', () => {
     expect(host.querySelector('.ck-potato-list')).not.toBeNull();
     expect(host.querySelector('.ck-potato-thread')).not.toBeNull();
     expect(panel()).toBeNull();
-    expect(page().style.getPropertyValue('--potato-list-w')).toBe('240px');
+    expect(page().style.getPropertyValue('--potato-list-w')).toBe('280px');
   });
 
   it('opens the panel from the thread header and closes it from the panel or the header', async () => {
@@ -103,37 +103,52 @@ describe('the three regions', () => {
     expect(panel()).not.toBeNull();
     expect(panel()!.querySelector('h2')?.textContent).toBe('Fish');
     expect(toggle().getAttribute('aria-pressed')).toBe('true');
-    await click(host.querySelector('.ck-potato-panel button[aria-label="Close bot panel"]'));
+    await click(host.querySelector('.ck-potato-panel button[aria-label="Close helper panel"]'));
     expect(panel()).toBeNull();
     await click(toggle());
     await click(toggle());
     expect(panel()).toBeNull();
   });
 
-  it('has the tabs Computer, Routines, Skills and Advanced: Routines says "Coming soon", Advanced has its sections', async () => {
+  it('links every panel tab to its panel for a screen reader', async () => {
     await mount({ screen: fakeScreenTransport() });
     await click(toggle());
-    expect(tabs()).toEqual(['Computer', 'Routines', 'Skills', 'Advanced']);
-    expect(visiblePanel()).toBe('Computer');
+    for (const t of host.querySelectorAll('.ck-potato-panel [role="tab"]')) {
+      const target = host.querySelector(`#${t.getAttribute('aria-controls')}`);
+      expect(target?.getAttribute('role')).toBe('tabpanel');
+      expect(target?.getAttribute('aria-label')).toBe(t.textContent);
+    }
+  });
+
+  it('has the tabs Computer, Routines, Skills, Memory and Settings, each with a one-line intro; Memory holds Memory and Open work', async () => {
+    await mount({ screen: fakeScreenTransport() });
+    await click(toggle());
+    expect(tabs()).toEqual(['Its computer', 'Routines', 'Skills', 'Memory', 'Settings']);
+    expect(visiblePanel()).toBe('Its computer');
     await click(tab('Routines'));
     expect(visiblePanel()).toBe('Routines');
     expect(host.querySelector('[role="tabpanel"][aria-label="Routines"]')!.textContent).toContain('No routines yet.');
-    await click(tab('Advanced'));
-    expect(visiblePanel()).toBe('Advanced');
-    const advanced = host.querySelector('[role="tabpanel"][aria-label="Advanced"]')!;
+    await click(tab('Memory'));
+    expect(visiblePanel()).toBe('Memory');
+    const memory = host.querySelector('[role="tabpanel"][aria-label="Memory"]')!;
+    expect(memory.querySelector('.ck-potato-tab-intro')?.textContent).toBe('What this helper remembers, and what it promised to do.');
+    expect([...memory.querySelectorAll('.ck-potato-psec-title')].map((t) => t.textContent)).toEqual(['Memory', 'Open work']);
+    await click(tab('Settings'));
+    expect(visiblePanel()).toBe('Settings');
+    const advanced = host.querySelector('[role="tabpanel"][aria-label="Settings"]')!;
     expect(advanced.textContent).toContain('Model');
-    expect([...advanced.querySelectorAll('.ck-potato-psec-title')].map((t) => t.textContent)).toEqual(['Notifications', 'Open work', 'Memory']);
+    expect(advanced.querySelector('.ck-potato-tab-intro')?.textContent).toBe('Settings for Fish only. Settings for the whole app are at the bottom left.');
   });
 
   it("remembers each bot's tab while the page is open", async () => {
     await mount({ screen: fakeScreenTransport(), bots: [bot(), bot({ id: 'bee', name: 'Bee' })] });
     await click(toggle());
-    await click(tab('Advanced'));
+    await click(tab('Settings'));
     await click(row('Bee'));
     expect(panel()!.querySelector('h2')?.textContent).toBe('Bee');
-    expect(visiblePanel()).toBe('Computer');
+    expect(visiblePanel()).toBe('Its computer');
     await click(row('Fish'));
-    expect(visiblePanel()).toBe('Advanced');
+    expect(visiblePanel()).toBe('Settings');
   });
 });
 
@@ -141,18 +156,18 @@ describe('what is remembered', () => {
   it('keeps the panel open and its width, and the list width, for the next time', async () => {
     await mount({ screen: fakeScreenTransport() });
     await click(toggle());
-    press(separator('Resize the bot panel'), 'ArrowLeft'); // grows the panel: 384 + 32
-    press(separator('Resize the bot list'), 'ArrowRight'); // 240 + 32
+    press(separator('Resize the bot panel'), 'ArrowLeft'); // grows the panel: 320 + 32
+    press(separator('Resize the helper list'), 'ArrowRight'); // 280 + 32
     expect(window.localStorage.getItem(LAYOUT_KEYS.panelOpen)).toBe('1');
-    expect(window.localStorage.getItem(LAYOUT_KEYS.panelWidth)).toBe('416');
-    expect(window.localStorage.getItem(LAYOUT_KEYS.listWidth)).toBe('272');
+    expect(window.localStorage.getItem(LAYOUT_KEYS.panelWidth)).toBe('352');
+    expect(window.localStorage.getItem(LAYOUT_KEYS.listWidth)).toBe('312');
 
     act(() => root.unmount());
     root = createRoot(host);
     await mount({ screen: fakeScreenTransport() });
     expect(panel()).not.toBeNull();
-    expect(page().style.getPropertyValue('--potato-panel-w')).toBe('416px');
-    expect(page().style.getPropertyValue('--potato-list-w')).toBe('272px');
+    expect(page().style.getPropertyValue('--potato-panel-w')).toBe('352px');
+    expect(page().style.getPropertyValue('--potato-list-w')).toBe('312px');
   });
 
   it('opens closed again when it was closed', async () => {
@@ -180,7 +195,9 @@ describe('resizing', () => {
     await mount({ screen: fakeScreenTransport() });
     await click(toggle());
     const edge = separator('Resize the bot panel');
-    expect(edge.getAttribute('aria-valuenow')).toBe('384');
+    expect(edge.getAttribute('aria-valuenow')).toBe('320');
+    press(edge, 'ArrowLeft');
+    expect(edge.getAttribute('aria-valuenow')).toBe('352');
     press(edge, 'Home');
     expect(edge.getAttribute('aria-valuenow')).toBe('320');
     press(edge, 'ArrowRight'); // right shrinks the panel, but not below its minimum
@@ -189,20 +206,20 @@ describe('resizing', () => {
     expect(edge.getAttribute('aria-valuenow')).toBe('1000');
   });
 
-  it('moves the list inside 240 to 480 px, and a double-click goes back to 240', async () => {
+  it('moves the list inside 240 to 480 px, and a double-click goes back to 280', async () => {
     await mount({ screen: fakeScreenTransport() });
-    const edge = separator('Resize the bot list');
+    const edge = separator('Resize the helper list');
     press(edge, 'End');
     expect(page().style.getPropertyValue('--potato-list-w')).toBe('480px');
     await act(async () => void edge.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
-    expect(page().style.getPropertyValue('--potato-list-w')).toBe('240px');
+    expect(page().style.getPropertyValue('--potato-list-w')).toBe('280px');
   });
 
   it('follows the pointer when dragged, and snaps to the strip below 160 px', async () => {
     await mount({ screen: fakeScreenTransport() });
-    const edge = separator('Resize the bot list');
+    const edge = separator('Resize the helper list');
     const pointer = (type: string, x: number) => act(() => void edge.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, button: 0 })));
-    pointer('pointerdown', 240);
+    pointer('pointerdown', 280);
     pointer('pointermove', 330);
     expect(page().style.getPropertyValue('--potato-list-w')).toBe('330px');
     pointer('pointermove', 120);
@@ -234,7 +251,7 @@ describe('the keys', () => {
   it("an arrow key on the strip's edge opens the list again", async () => {
     await mount({ screen: fakeScreenTransport() });
     keyDown({ key: 'b', ctrlKey: true });
-    press(separator('Resize the bot list'), 'ArrowRight');
+    press(separator('Resize the helper list'), 'ArrowRight');
     expect(host.querySelector('.ck-potato-list.is-mini')).toBeNull();
     expect(page().style.getPropertyValue('--potato-list-w')).toBe('240px');
   });
@@ -285,7 +302,7 @@ describe('the Computer tab', () => {
     expect(frame).not.toBeNull();
     await click(tab('Routines'));
     expect(host.querySelector('iframe')).toBe(frame);
-    await click(tab('Computer'));
+    await click(tab('Its computer'));
     expect(host.querySelector('iframe')).toBe(frame);
   });
 
@@ -293,7 +310,7 @@ describe('the Computer tab', () => {
     await mount({ screen: fakeScreenTransport({ enabled: false }) });
     await click(toggle());
     expect(host.querySelector('.ck-potato-computer')).toBeNull();
-    expect(host.querySelector('.ck-potato-panel-empty')?.textContent).toBe('Fish has no computer here. Turn on Sandbox in Settings > General > Labs.');
+    expect(host.querySelector('.ck-potato-panel-empty')?.textContent).toBe('Fish has no computer here. Turn on Sandbox in Settings > Potato Bot > Labs.');
     act(() => root.unmount());
     root = createRoot(host);
     await mount();
@@ -312,7 +329,7 @@ describe('the Computer tab', () => {
 describe('Needs you', () => {
   const asking = () => fakeScreenTransport({ phase: 'needs_you', bot: 'fish', cardId: 'needs-1', reason: 'The site wants a code' });
   const banner = () => host.querySelector('.ck-potato-banner');
-  const openComputer = () => [...banner()!.querySelectorAll('button')].find((b) => b.textContent === 'Open computer');
+  const openComputer = () => [...banner()!.querySelectorAll('button')].find((b) => b.textContent === 'Open its computer');
 
   it('with the panel closed, the thread has a banner; Open computer opens the panel on the Computer tab', async () => {
     await mount({ screen: asking() });
@@ -321,7 +338,7 @@ describe('Needs you', () => {
     expect(banner()!.textContent).toContain('Fish needs you on the computer.');
     await click(openComputer());
     expect(panel()).not.toBeNull();
-    expect(visiblePanel()).toBe('Computer');
+    expect(visiblePanel()).toBe('Its computer');
     expect(banner()).toBeNull();
     expect(state()).toBe('Needs you');
     expect(panel()!.textContent).toContain('The site wants a code');
@@ -332,10 +349,10 @@ describe('Needs you', () => {
   it('on another tab the banner is still there and brings the person back to the Computer tab', async () => {
     await mount({ screen: asking() });
     await click(toggle());
-    await click(tab('Advanced'));
+    await click(tab('Settings'));
     expect(banner()).not.toBeNull();
     await click(openComputer());
-    expect(visiblePanel()).toBe('Computer');
+    expect(visiblePanel()).toBe('Its computer');
     expect(banner()).toBeNull();
   });
 

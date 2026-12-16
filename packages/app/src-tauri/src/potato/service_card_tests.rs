@@ -581,3 +581,14 @@ fn an_answer_that_meets_the_daily_limit_never_shows_the_model_only_line_in_the_t
     let result = rig.thread().into_iter().find(|m| m.kind == MsgKind::DecisionResult).unwrap();
     assert_eq!(result.text, "You allowed it once.");
 }
+
+#[test]
+fn the_card_answer_log_names_the_card_and_the_source_and_never_the_typed_text() {
+    let (rig, _) = rig("card-log-no-text");
+    ask(&rig, "a-1");
+    let card = one_card(&rig);
+    let _ = rig.svc.answer_card_from("nimbus", &card.id, "hunter2-parcel-code", "phone");
+    let lines = rig.svc.log_lines("nimbus");
+    assert!(lines.iter().any(|l| l.contains("card answered") && l.contains(&card.id) && l.contains("source=phone")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("hunter2")), "{lines:?}");
+}

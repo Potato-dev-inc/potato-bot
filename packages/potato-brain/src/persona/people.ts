@@ -15,6 +15,8 @@ export interface PersonBrief {
   impression: string;
 }
 
+const WARMTH_EN = (n: number): string => (n >= 80 ? "very warm" : n >= 60 ? "fairly warm" : n >= 40 ? "neutral" : n >= 20 ? "a little cold" : "angry");
+
 export function warmthBand(n: number): string {
   if (n >= 80) return "很暖";
   if (n >= 60) return "偏暖";
@@ -28,8 +30,19 @@ export function warmthBand(n: number): string {
  * that make a reply feel like it was written by someone who knows you.
  * Never the whole file — that lives in the vault and costs cache.
  */
-export function renderPersonBrief(p: PersonBrief, now: Date): string {
+export function renderPersonBrief(p: PersonBrief, now: Date, en = false): string {
   const bits: string[] = [];
+  if (en) {
+    const habits = p.habits.slice(-2);
+    if (habits.length > 0) bits.push(`habits: ${habits.join("; ")}`);
+    const pending = p.pending.slice(-2);
+    if (pending.length > 0) bits.push(`open items: ${pending.join("; ")}`);
+    const joke = p.jokes[p.jokes.length - 1];
+    if (joke) bits.push(`laughed together about "${joke}"`);
+    const grudge = Date.parse(p.grudgeUntil);
+    bits.push(Number.isFinite(grudge) && grudge > now.getTime() ? "you are still a bit upset" : `you feel ${WARMTH_EN(p.warmth)} toward them`);
+    return `(About ${p.name}: ${bits.join("; ")})`;
+  }
 
   const habits = p.habits.slice(-2);
   if (habits.length > 0) bits.push(`習慣 ${habits.join("；")}`);

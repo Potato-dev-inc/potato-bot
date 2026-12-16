@@ -149,7 +149,7 @@ describe('ThreadView: sign-in card', () => {
 
   it('the fake app, like the real one, refuses a plain answer of Sign in', async () => {
     const fake = fakePotatoTransport({ bots: [bot({ id: 'fish' })], messages: { fish: [CARD] } });
-    await expect(fake.answerCard('fish', 'c1', '0')).rejects.toThrow(/Sign in works only from the Sign in button/);
+    await expect(fake.answerCard('fish', 'c1', '0')).rejects.toThrow(/works only from the card/);
   });
 
   it('an unclear result keeps the card with Try again, It worked, continue and Not now; It worked closes it as signed in', async () => {

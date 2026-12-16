@@ -47,7 +47,7 @@ async function show(): Promise<{ rooms: FakeRooms; room: RoomView; reread: () =>
 
 const click = (el: Element | undefined) => act(async () => (el as HTMLElement).click());
 const menuItem = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === label);
-const dialog = () => host.querySelector<HTMLElement>('[role="dialog"][aria-label="Group settings"]');
+const dialog = () => host.querySelector<HTMLElement>('[role="dialog"][aria-label="Team settings"]');
 const setValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
@@ -58,8 +58,8 @@ const setValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => 
 
 async function open() {
   const setup = await show();
-  await click(host.querySelector('[aria-label="Group menu"]')!);
-  await click(menuItem('Group settings'));
+  await click(host.querySelector('[aria-label="Team menu"]')!);
+  await click(menuItem('Team settings'));
   expect(dialog()).not.toBeNull();
   return setup;
 }
@@ -73,7 +73,7 @@ describe('RoomThread: group settings', () => {
     expect(d.textContent).toContain('Fish');
     expect(d.textContent).toContain('Potato');
     expect(d.textContent).toContain('/home/pm/groups/r');
-    expect(d.querySelector('[aria-label="Fish answers in this group"]')).not.toBeNull();
+    expect(d.querySelector('[aria-label="Fish answers in this team"]')).not.toBeNull();
   });
 
   it('Save sends the name, the mode, who is off, the instructions and the folder together', async () => {
@@ -81,11 +81,11 @@ describe('RoomThread: group settings', () => {
     const d = dialog()!;
     setValue(d.querySelector('input[type="text"]')!, 'Trip 2026');
     await click(d.querySelectorAll('input[type="radio"][name="room-mode"]')[1]);
-    await click(d.querySelector('[aria-label="Potato answers in this group"]')!);
+    await click(d.querySelector('[aria-label="Potato answers in this team"]')!);
     setValue(d.querySelector('textarea')!, 'Answer in French.');
     setValue(d.querySelectorAll<HTMLInputElement>('input[type="text"]')[1]!, 'Trip-2026');
     await click(buttonByText(d, 'Save'));
-    expect(rooms.settingsSaved).toEqual([{ roomId: room.id, instructions: 'Answer in French.', folder: 'Trip-2026', mode: 'mentions', offBots: ['potato'] }]);
+    expect(rooms.settingsSaved).toEqual([{ roomId: room.id, instructions: 'Answer in French.', folder: 'Trip-2026', mode: 'mentions', offBots: ['potato'], name: 'Trip 2026', botIds: undefined }]);
     const saved = rooms.rooms[0]!;
     expect(saved.name).toBe('Trip 2026');
     expect(saved.mode).toBe('mentions');
@@ -102,15 +102,15 @@ describe('RoomThread: group settings', () => {
     const d = dialog()!;
     // two members: Remove is off for both
     for (const b of [...d.querySelectorAll<HTMLButtonElement>('button')].filter((x) => x.textContent === 'Remove')) expect(b.disabled).toBe(true);
-    const select = d.querySelector<HTMLSelectElement>('select[aria-label="Add a bot"]')!;
+    const select = d.querySelector<HTMLSelectElement>('select[aria-label="Add a helper"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'mochi');
       select.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await click(buttonByText(d, 'Add'));
-    expect(d.querySelector('[aria-label="Mochi answers in this group"]')).not.toBeNull();
+    expect(d.querySelector('[aria-label="Mochi answers in this team"]')).not.toBeNull();
     await click(d.querySelector('[aria-label="Remove Fish"]')!);
-    expect(d.querySelector('[aria-label="Fish answers in this group"]')).toBeNull();
+    expect(d.querySelector('[aria-label="Fish answers in this team"]')).toBeNull();
     await click(buttonByText(d, 'Save'));
     expect(rooms.rooms.find((r) => r.id === room.id)!.bots.map((b) => b.id)).toEqual(['potato', 'mochi']);
   });
@@ -125,10 +125,31 @@ describe('RoomThread: group settings', () => {
     expect(d.textContent).toContain('Use letters, numbers, - or _ (up to 40).');
     setValue(d.querySelectorAll<HTMLInputElement>('input[type="text"]')[1]!, '');
     expect(save.disabled).toBe(false);
-    await click(d.querySelector('[aria-label="Fish answers in this group"]')!);
-    await click(d.querySelector('[aria-label="Potato answers in this group"]')!);
+    await click(d.querySelector('[aria-label="Fish answers in this team"]')!);
+    await click(d.querySelector('[aria-label="Potato answers in this team"]')!);
     expect(save.disabled).toBe(true);
     expect(d.textContent).toContain('Keep at least one bot on in this group.');
+  });
+
+  it('the name, the bots and the settings go in ONE call, so a bad rename never leaves the bots changed', async () => {
+    const { rooms, room } = await open();
+    const d = dialog()!;
+    const select = d.querySelector<HTMLSelectElement>('select[aria-label="Add a helper"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'mochi');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(buttonByText(d, 'Add'));
+    const spy = vi.spyOn(rooms, 'setBots');
+    const spy2 = vi.spyOn(rooms, 'rename');
+    rooms.failNext('setSettings', 'POTATO_ROOM_NAME: Give the group a name.');
+    await click(buttonByText(d, 'Save'));
+    expect(spy).not.toHaveBeenCalled();
+    expect(spy2).not.toHaveBeenCalled();
+    expect(rooms.rooms.find((r) => r.id === room.id)!.bots.map((b) => b.id)).toEqual(['fish', 'potato']);
+    await click(buttonByText(d, 'Save'));
+    expect(rooms.settingsSaved[0]!.botIds).toEqual(['fish', 'potato', 'mochi']);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('a failed save shows the sentence, keeps the screen open and changes nothing', async () => {
@@ -149,8 +170,8 @@ describe('RoomThread: group settings', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
     expect(dialog()).toBeNull();
-    await click(host.querySelector('[aria-label="Group menu"]')!);
-    await click(menuItem('Group settings'));
+    await click(host.querySelector('[aria-label="Team menu"]')!);
+    await click(menuItem('Team settings'));
     await click(buttonByText(dialog()!, 'Cancel'));
     expect(dialog()).toBeNull();
     expect(rooms.settingsSaved).toHaveLength(0);

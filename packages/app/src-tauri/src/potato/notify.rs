@@ -68,6 +68,16 @@ pub fn set(root: &Path, bot: &str, value: Notify) -> StoreResult<Notify> {
     Ok(value)
 }
 
+/// Hard delete of a bot: forgets its choice.
+pub fn forget(root: &Path, bot: &str) -> StoreResult<()> {
+    let _files = files_lock();
+    let mut file = read(root)?;
+    if file.bots.remove(bot).is_some() {
+        store::write_json(&path(root), &file, FILE)?;
+    }
+    Ok(())
+}
+
 /// Whether a reply of this bot should push the phones. A damaged file or an unknown bot pushes nothing.
 pub fn pushes_replies(root: &Path, bot: &str) -> bool {
     get(root, bot).is_ok_and(|choice| choice == Notify::Reply)

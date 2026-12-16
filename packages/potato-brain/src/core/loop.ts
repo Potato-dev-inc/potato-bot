@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { BRIDGE_MIN_HIDDEN, BRIDGE_MIN_TOOLS, CORE_EXTRA_TOOLS, FIND_TOOL_NAME, USE_TOOL_NAME, findToolSpec, searchTools, useToolSpec } from "./tool-bridge.ts";
 import type { Block, ChatRequest, ChatResult, Msg, Prompt, Provider, ToolCall, ToolSpec, Usage } from "../types.ts";
 import { assemble } from "./assemble.ts";
@@ -37,7 +38,7 @@ import type { Sleep } from "./retry.ts";
 import { advanceToolCallLoopGuard, loopGuardStopText, noteToolResult, sameResultNudge, sameResultStopText } from "../lifted/tool-loop.ts";
 import type { ToolCallStreak } from "../lifted/tool-loop.ts";
 import { trimTurnToolResults, HARD_TRIM } from "./turn-budget.ts";
-import { pruneSandboxMessages, SANDBOX_TURN_NOTE } from "./sandbox-tools.ts";
+import { NO_SEARCH_NOTE, pruneSandboxMessages, SANDBOX_TURN_NOTE } from "./sandbox-tools.ts";
 import type { SeenResult } from "./sandbox-tools.ts";
 import { SCRATCHPAD_TURN_NOTE } from "./scratchpad-tools.ts";
 import { JOB_GOAL_MAX, JOB_TURN_NOTE } from "./job-tools.ts";
@@ -46,9 +47,11 @@ import type { StepOutcome } from "./step-label.ts";
 import { MAX_PICTURES, NO_PICTURES_NOTE, STEER_TURN_NOTE, steerMessage } from "./steer.ts";
 import { modelSeesImages } from "./models.ts";
 import { Talk, TALK_NUDGE, TALK_ROOM_NOTE, TALK_TURN_NOTE, type TalkMode } from "./talk.ts";
+import { CARD_WAIT_TEXT } from "./question-tools.ts";
 import { MESSAGE_USER_NAME } from "./message-user-tools.ts";
 import type { SteerItem } from "./steer.ts";
 import type { MemoryPort, PersonPatch } from "../memory/vaultMemory.ts";
+import { WAKE_ONLY_TOOLS, dropNotificationText, wakeTurnNote, WORKFLOW_TURN_NOTE } from "./wake-tools.ts"; // wake-core:
 import { SPACE_DIARY_SPEC, SPACE_ID, SPACE_OWNER_OFF, SPACE_READ_TOOLS, readSpaceDiary } from "./space-diary.ts";
 
 export interface TurnResult {
@@ -84,9 +87,11 @@ export interface ExtraTool {
    * No gate: offered on every turn.
    * `"lend"`: the owner's lent Windows apps: offered when the app said `capabilities.lend` (`TurnOptions.lend`) on an owner turn,
    * with no computer needed (the sandbox may be off). Run under the same tool-loop guard as the sandbox tools.
+   * `"life"`: the Life notebook tools: offered when the app said `capabilities.life` (`TurnOptions.life`) on an owner turn that is not a
+   * routine's run, with no computer needed.
    * `"sandbox_owner"`: as "sandbox", and only on the owner's turns (`TurnOptions.owner`, routine runs included).
    */
-  gate?: "sandbox" | "sandbox_owner" | "lend" | "owner" | "owner_person" | "room";
+  gate?: "sandbox" | "sandbox_owner" | "lend" | "life" | "watch" | "workflow" | "owner" | "owner_person" | "room";
   /** May wait (a sandbox tool waits for the app's answer). A thrown error becomes a plain failure text. */
   run(
     args: Record<string, unknown>,
@@ -110,9 +115,11 @@ export interface ToolOutput {
 
 /** Tool rounds in one turn; a turn that has a computer needs more (it works step by step). */
 /** Plain chat: a cap, not a spend, so room for a short thinking pass costs nothing unless the model uses it. */
-const PLAIN_MAX_TOKENS = 1000;
+const PLAIN_MAX_TOKENS = 4000;
 /** A turn with tools offered must have room for a whole tool call (a cut-off one has unparseable arguments), thinking included. */
 const TOOL_MAX_TOKENS = 4000;
+/** Sampling temperature of a turn that works with tools (see tempFor). */
+const WORK_TEMPERATURE = 0.4;
 const TOOL_ROUNDS = 4;
 /** run_subagent: the helper turn's own tool rounds, and how many it may start in one turn */
 const SUBAGENT_ROUNDS = 3;
@@ -135,6 +142,17 @@ export type ToolLevel = "full" | "no_memory" | "memory_read";
 export const SPACE_REFUSE_GUEST = "That tool is not open to you here.";
 export const SPACE_REFUSE_PRIVATE = "Do this in your private chat with me.";
 export const SPACE_REFUSE_TAINT = "That tool is closed for the rest of this reply, because you read the space diary, which is text from other people.";
+
+/** wake-core: what a wake turn (a phone notification) may use. An allow list: a tool that is not here is refused, whatever else the host adds. */
+export const WAKE_TURN_TOOLS: ReadonlySet<string> = new Set(["memory_search", "memory_open", "memory_timeline", "memory_diary", "life_list", "life_open", "life_write", ...WAKE_ONLY_TOOLS]);
+/** What these write is read in every later turn as the bot's or the owner's own words, so a turn that read a notification may not use them. */
+const OUTSIDE_OFF_TOOLS: ReadonlySet<string> = new Set(["persona_note", "relationship", "self", "skill_create", "skill_update", "skill_delete", "forget_memory", "workflow_save"]);
+const OUTSIDE_REFUSE = "This turn read text that came from a phone notification, so it cannot change what you remember about yourself, people or skills. If your owner wants that, they can ask again in a new message.";
+/** wake-core: these three also need `wake.life` (the app said the Life notebooks are on). */
+/** The computer tools a workflow step in its own chat may use (looking and acting in the screen and the browser; no terminal, files, tool servers or sending files). */
+export const WF_COMPUTER_TOOLS: ReadonlySet<string> = new Set(["computer_observe", "computer_act", "browser_navigate", "browser_snapshot", "browser_act"]);
+const WAKE_LIFE_TOOLS: ReadonlySet<string> = new Set(["life_list", "life_open", "life_write"]);
+export const WAKE_REFUSE = "That tool is not open to you on a phone notification.";
 
 /** A space turn, as the host tells the agent: the space (32 hex) and whose turn it is. */
 export interface SpaceTurn {
@@ -173,6 +191,8 @@ export const ROOM_OFF_TOOLS: ReadonlySet<string> = new Set([
   "add_mcp_server",
   "request_connector",
   "request_login",
+  "request_payment_fill",
+  "request_identity",
   "relationship",
   "persona_note",
   "forget_memory",
@@ -188,6 +208,8 @@ export const ROOM_OFF_TOOLS: ReadonlySet<string> = new Set([
   "wait_until",
   "wait_cancel",
   "message_bot",
+  "workflow_step",
+  "workflow_save",
 ]);
 
 /** The gates that mean the bot's computer: the tool-loop guard and the context trimming apply to them. */
@@ -208,23 +230,35 @@ export interface Speaker {
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
 /** She has no clock unless we give her one. */
-export function formatNow(date: Date): string {
+export function formatNow(date: Date, en = false): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  const weekday = WEEKDAYS[date.getDay()] ?? "";
+  const weekday = en ? "" : (WEEKDAYS[date.getDay()] ?? "");
   const offset = -date.getTimezoneOffset() / 60;
   const zone = offset === 0 ? "UTC" : `UTC${offset > 0 ? "+" : ""}${offset}`;
 
   return (
     `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    ` 週${weekday} ${pad(date.getHours())}:${pad(date.getMinutes())} ${zone}`
+    ` ${en ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.getDay()] : `週${weekday}`} ${pad(date.getHours())}:${pad(date.getMinutes())} ${zone}`
   );
 }
 
-function closenessBand(value: number): string {
+function closenessBand(value: number, en = false): string {
+  if (en) return value < 30 ? "still a stranger" : value < 60 ? "an acquaintance" : value < 80 ? "familiar" : "very close";
   if (value < 30) return "還很陌生";
   if (value < 60) return "算認識";
   if (value < 80) return "熟";
   return "很熟";
+}
+
+/**
+ * False for the owner's private files in the vault: the Life notebooks (`nodes/life/`), the facts and the to-do list. Only the
+ * owner's own turn outside a space may find or read them. A `~` could be the short Windows name of one of them.
+ */
+export function ownerOnlyPathOk(path: string): boolean {
+  return !path.replace(/\\/g, "/").split("/").some((seg) => {
+    const t = seg.replace(/[. ]+$/, "").toLowerCase();
+    return t === "life" || t === "life-facts.md" || t === "open-work.md" || seg.includes("~");
+  });
 }
 
 /**
@@ -233,6 +267,7 @@ function closenessBand(value: number): string {
  */
 export function spacePathOk(path: string): boolean {
   if (!/\.md$/i.test(path.trim())) return false;
+  if (!ownerOnlyPathOk(path)) return false;
   for (const seg of path.replace(/\\/g, "/").split("/")) {
     const t = seg.replace(/[. ]+$/, "").toLowerCase();
     if (t === "spaces" || seg.includes("..") || seg.includes(":")) return false;
@@ -337,8 +372,26 @@ export function jobTurnStepsText(steps: number): string {
   return `Still working (${steps} steps this turn).`;
 }
 
+/** The last line of every tip: the notes above may be in another language than the person. */
+export const LANG_RULE = "Reply in the language of the user's last message, not the language of these notes or tool results.";
+
+/** The rule for THIS turn, from the newest owner message only (earlier reloaded turns may be in another language). */
+export function langRuleFor(askText: string): string {
+  if (askText.trim() === "") return LANG_RULE;
+  return `${writesChinese(askText) ? "The newest message is in Chinese: reply in Chinese." : "The newest message is in English: reply in English, even if earlier messages were Chinese."}
+${LANG_RULE}`;
+}
+
+/** True when the person's words are mostly Chinese: the canned lines the brain writes itself then use their language. */
+export function writesChinese(text: string): boolean {
+  const han = (text.match(/[㐀-鿿]/g) ?? []).length;
+  const latin = (text.match(/[A-Za-z]/g) ?? []).length;
+  return han > 0 && han >= latin;
+}
+
 /** The line a chat turn gives when it ran out of steps and was made into a job: the app goes on by itself. */
-export function promotedToJobText(): string {
+export function promotedToJobText(askText = ""): string {
+  if (writesChinese(askText)) return "這件事還沒做完，我改成背景工作繼續做。想停就按「停止」。";
   return "Still working on this as a job — I'll keep going. Press Stop to end it.";
 }
 
@@ -513,6 +566,19 @@ export interface TurnOptions {
   sandbox?: boolean;
   /** the app said the owner has lent apps on this turn: offer the tools whose gate is `"lend"` */
   lend?: boolean;
+  /** the app said the Life notebook tools are on this turn: offer the tools whose gate is `"life"` */
+  life?: boolean;
+  /** the app said this turn has read text that came from a phone notification: OUTSIDE_OFF_TOOLS are refused */
+  outside?: boolean;
+  /** wake-core: the app said this owner has Watch on this turn: offer the tools whose gate is `"watch"` */
+  watch?: boolean;
+  /** the app said this turn is one step of a workflow run: offer the tools whose gate is `"workflow"` */
+  workflow?: boolean;
+  /**
+   * wake-core: a turn started by a phone notification. Stateless like a space turn (nothing read from or kept in history, journal,
+   * mood, checkpoints), never the owner's, no computer, and it has only WAKE_TURN_TOOLS (the life ones only when `life`, wake_order only when the owner gave `orders`).
+   */
+  wake?: { life: boolean; orders?: boolean; workflow?: boolean; computer?: boolean };
   /** a turn in a group of bots: the tools in ROOM_OFF_TOOLS are not offered */
   room?: boolean;
   /**
@@ -521,6 +587,10 @@ export interface TurnOptions {
    * computer and no owner, whatever the other options say. A space turn always counts as `room`, and is never steered.
    */
   space?: SpaceTurn;
+  /** A written piece, not chat (a handed-over job's result): more room than the plain-chat cap, and the reply stays one segment. */
+  maxTokens?: number;
+  /** The reply goes to an outsider with no one reading it first: what the owner wrote for this bot stays out of the prompt. */
+  withoutOwnerText?: boolean;
   /** Stop: fires when the turn must end at once. Passed to every model call and to the retry wait. */
   signal?: AbortSignal;
   /** True when the host holds or pauses the bot (a pause, the daily limit): no retry is started or continued. */
@@ -529,6 +599,8 @@ export interface TurnOptions {
   onNote?: (text: string) => boolean;
   /** A tool started or ended, or a model call is being asked again. The tool's name only: never its arguments or result. */
   onStep?: (step: StepEvent) => void;
+  /** The reply text so far, as the model writes it (the whole text each time); "" clears it. */
+  onText?: (textSoFar: string) => void;
   /**
    * Messages the person wrote while this turn ran. Asked between tool rounds; each call hands over what is waiting
    * and forgets it (the host is told they were picked up). Owner turns of a private chat only.
@@ -562,6 +634,15 @@ export interface HeardInput {
   where?: string;
 }
 
+/** One stable id per conversation, keyed with the install's secret: it holds no vault path, user name or bot name, and the same
+ *  conversation gets another id on another PC. Without a secret (a test, a bare CLI) the key is random for this process. */
+const PROCESS_SALT = randomBytes(16).toString("hex");
+/** Seeded turns are the past: a reloaded old request must not be run again. */
+const SEEDED_HEADER = "[Earlier chat, already handled. Do not act on it again unless asked.] ";
+export function sessionIdFor(salt: string | undefined, where: string | undefined): string {
+  return createHmac("sha256", salt || PROCESS_SALT).update(where ?? "").digest("hex").slice(0, 32);
+}
+
 export interface AgentOptions {
   /** waits between retried model calls; tests inject a fake so nothing really waits */
   sleep?: Sleep;
@@ -590,6 +671,8 @@ export interface AgentOptions {
   notesDir?: string;
   /** vault root; enables checkpoints (sessions/<scope>/cp-NNN.md) */
   sessionsDir?: string;
+  /** The per-install secret that keys the model server's session id (`PM_POTATO_SESSION_SALT`). */
+  sessionSalt?: string | undefined;
   /** `<vault>/spaces`: where the app writes each space's diary; enables the space_diary tool on space turns */
   spacesDir?: string;
   /** folder of gifs/videos she may send; enables the share tool */
@@ -631,6 +714,7 @@ export class Agent {
   private activeWhere?: string;
   private notesDir?: string;
   private sessionsDir?: string;
+  private sessionSalt: string | undefined;
   private spacesDir?: string;
   private shareDir?: string;
   private pendingShare: ShareItem | null = null;
@@ -653,7 +737,13 @@ export class Agent {
   private toolLevel: ToolLevel = "full";
   private turnSandbox = false;
   private turnLend = false;
+  private turnLife = false;
   private turnOwner = false;
+  private turnWatch = false; // wake-core:
+  /** the app said this turn is one step of a workflow: offer the tools whose gate is `"workflow"` */
+  private turnWorkflow = false;
+  /** wake-core: this turn is a wake turn (null otherwise) */
+  private turnWake: { life: boolean; orders?: boolean; workflow?: boolean; computer?: boolean } | null = null;
   private turnRoutine = false;
   private turnRoom = false;
   /** this turn is in a space (null otherwise) */
@@ -663,6 +753,10 @@ export class Agent {
    * (Rule 6 of SPACES-BOTS-BUILD.md; stricter than the card rule of SPACES-PUBLIC-PRIVATE.md because rooms have no per-tool cards).
    */
   private spaceTainted = false;
+  /** the app said this turn has read text that came from a phone notification */
+  private turnOutside = false;
+  /** TurnOptions.maxTokens of this turn (0: none) */
+  private turnMaxTokens = 0;
   /** this turn was started by the app for a running job (its context holds the job record) */
   private turnJob = false;
   /** what the person asked this turn (the goal of a job this turn may become) */
@@ -675,6 +769,7 @@ export class Agent {
   /** When the last mid-turn text was posted, kept for a job: its turns follow each other by themselves. */
   private talkPrevAt: number | undefined;
   private turnStep: ((step: StepEvent) => void) | undefined;
+  private turnText: ((textSoFar: string) => void) | undefined;
   private turnSteer: (() => SteerItem[]) | undefined;
   /** What the person wrote while this turn ran and the turn picked up (kept for the history). */
   private steered: SteerItem[] = [];
@@ -701,6 +796,42 @@ export class Agent {
   private lastAt: Date | null = null;
   private roster = new Map<string, Person>();
 
+  /**
+   * The last turns of the chat, from the app, for a brain that just started and remembers nothing. Only into an empty
+   * history (a second call, or a brain that already talked, ignores it). Starts at a user line; each text is cut.
+   */
+  seedHistory(turns: Array<{ role: "user" | "assistant"; text: string }>): void {
+    if (this.history.length > 0) return;
+    const first = turns.findIndex((t) => t.role === "user");
+    if (first < 0) return;
+    this.history = turns
+      .slice(first)
+      .filter((t) => t.text.trim() !== "")
+      .map((t, i) => ({ role: t.role, content: (t.role === "user" ? (i === 0 ? SEEDED_HEADER : "[Earlier, already handled] ") : "") + t.text.slice(0, 4000) }));
+  }
+
+  /** The model a request uses when it names none ("" when the provider does not say). */
+  get mainModel(): string {
+    return this.provider.modelName ?? "";
+  }
+
+  /** The chat temperature (reported with each reply's timing). */
+  get chatTemperature(): number | undefined {
+    return this.temperature;
+  }
+
+  /** Work turns and every round after a tool call are steadier; the first round of plain chat keeps the chat temperature. */
+  private tempFor(afterTool: boolean): { temperature?: number } {
+    if (this.temperature === undefined) return {};
+    const work = afterTool || this.turnSandbox || this.turnJob || this.turnWake !== null || this.turnWorkflow;
+    return { temperature: work ? Math.min(WORK_TEMPERATURE, this.temperature) : this.temperature };
+  }
+
+  /** One stable id per bot and conversation: the model server routes and caches by it. */
+  private sessionId(): string {
+    return sessionIdFor(this.sessionSalt, this.where);
+  }
+
   constructor(opts: AgentOptions) {
     this.provider = opts.provider;
     this.sleep = opts.sleep ?? realSleep;
@@ -720,6 +851,7 @@ export class Agent {
     this.where = opts.where;
     this.notesDir = opts.notesDir;
     this.sessionsDir = opts.sessionsDir;
+    this.sessionSalt = opts.sessionSalt;
     this.spacesDir = opts.spacesDir;
     this.shareDir = opts.shareDir;
     this.compactEvery = opts.compactEvery ?? this.hotTurns;
@@ -827,7 +959,7 @@ export class Agent {
         root: this.sessionsDir,
         scope: this.activeWhere ?? this.where ?? "main",
         index,
-        messages: slice,
+        messages: dropNotificationText(slice), // wake-core: a notification never reaches a checkpoint
         provider: this.provider,
       });
       if (!result) return;
@@ -851,11 +983,35 @@ export class Agent {
    * Whether a space turn may have this tool right now. A guest turn (and an owner turn that read the space diary) has the
    * allow-list SPACE_READ_TOOLS and nothing else; an owner turn has the rest minus SPACE_OWNER_OFF. Always true outside a space.
    */
+  /** The app said so in the middle of the turn: a tool just handed over such text. */
+  markOutside(): void {
+    this.turnOutside = true;
+  }
+
+  /** May this turn find and read the owner's notebooks, facts and to-dos in the vault? */
+  private get seesPrivate(): boolean {
+    return this.turnOwner && !this.sealed;
+  }
+
   private spaceAllows(name: string): boolean {
+    if (this.turnWake) return this.wakeAllows(name); // wake-core:
     const s = this.turnSpace;
     if (!s) return true;
     if (s.turn === "guest" || this.spaceTainted) return SPACE_READ_TOOLS.has(name);
     return !SPACE_OWNER_OFF.has(name) && !ROOM_OFF_TOOLS.has(name);
+  }
+
+  /** wake-core: the wake allow list (the life tools only when the app said life is on) */
+  private wakeAllows(name: string): boolean {
+    // A workflow step in the notification chat has ONE tool: workflow_step. Nothing else, not even the wake decisions or memory.
+    if (this.turnWake?.workflow === true) return name === "workflow_step" || (this.turnWake.computer === true && WF_COMPUTER_TOOLS.has(name));
+    if (name === "workflow_step") return false;
+    return WAKE_TURN_TOOLS.has(name) && (!WAKE_LIFE_TOOLS.has(name) || this.turnWake?.life === true) && (name !== "wake_order" || this.turnWake?.orders === true);
+  }
+
+  /** wake-core: no state is read or kept: a space turn or a wake turn */
+  private get sealed(): boolean {
+    return this.turnSpace !== null || this.turnWake !== null;
   }
 
   /** A guest turn, and an owner turn that read the space diary, run no host tool at all: the allow-list holds built-in names only. */
@@ -866,8 +1022,9 @@ export class Agent {
 
   /** The refusal a call gets at execution time, or null when the tool may run. The same rule as spaceAllows(), checked again where a call runs. */
   private spaceRefusal(name: string): string | null {
+    if (this.turnWake) return this.wakeAllows(name) ? null : WAKE_REFUSE; // wake-core:
     const s = this.turnSpace;
-    if (!s) return null;
+    if (!s) return this.turnOutside && OUTSIDE_OFF_TOOLS.has(name) ? OUTSIDE_REFUSE : null;
     if (s.turn === "guest") return SPACE_READ_TOOLS.has(name) ? null : SPACE_REFUSE_GUEST;
     if (this.spaceTainted && !SPACE_READ_TOOLS.has(name)) return SPACE_REFUSE_TAINT;
     if (SPACE_OWNER_OFF.has(name) || ROOM_OFF_TOOLS.has(name)) return SPACE_REFUSE_PRIVATE;
@@ -889,13 +1046,18 @@ export class Agent {
       return true;
     });
     // A guest turn (or a tainted owner turn) has no host tools at all, whatever the host added.
-    const extra = this.extraTools.filter(
+    // wake-core: a wake turn has the allow list only (a tool's gate does not matter); the decisions (WAKE_ONLY_TOOLS) are for a wake turn alone
+    const extra = this.turnWake ? this.extraTools.filter((tool) => this.wakeAllows(tool.spec.name)) : this.extraTools.filter(
       (tool) =>
+        !(WAKE_ONLY_TOOLS as readonly string[]).includes(tool.spec.name) &&
+        (tool.gate !== "watch" || (this.turnWatch && this.turnOwner && !this.turnRoutine && !this.turnRoom)) &&
+        (tool.gate !== "workflow" || (this.turnWorkflow && this.turnOwner && !this.turnRoom)) &&
         !this.spaceNoHostTools() &&
         this.spaceAllows(tool.spec.name) &&
         !(this.turnRoom && ROOM_OFF_TOOLS.has(tool.spec.name)) &&
         (!isSandboxGate(tool.gate) || tool.gate === "lend" || this.turnSandbox) &&
         (tool.gate !== "lend" || (this.turnLend && this.turnOwner)) &&
+        (tool.gate !== "life" || (this.turnLife && this.turnOwner && !this.turnRoutine)) &&
         (tool.gate !== "sandbox_owner" || this.turnOwner) &&
         (tool.gate !== "room" || this.turnRoom) &&
         (tool.gate !== "owner" || this.turnOwner) &&
@@ -973,6 +1135,8 @@ export class Agent {
 
     const hasComputer = tools.some((tool) => this.isSandboxTool(tool.name)) || [...this.deferred.keys()].some((name) => this.isSandboxTool(name));
     const rounds = hasComputer ? SANDBOX_TOOL_ROUNDS : TOOL_ROUNDS;
+    // Talking, not working: no computer, no job, no routine. The model need not think first.
+    const plainChat = !hasComputer && !this.turnJob && !this.turnRoutine;
     // What the computer's tools returned this turn, so old page state can be trimmed (sandbox-tools.ts).
     const seen = new Map<string, SeenResult>();
     let streak: ToolCallStreak = { key: undefined, count: 0 };
@@ -998,8 +1162,19 @@ export class Agent {
         progress.usage = usage;
         progress.model = model;
         try {
-          return await this.provider.chat(this.turnSignal ? { ...req, signal: this.turnSignal } : req);
+          const call: ChatRequest = {
+            ...req,
+            // After a tool round the newest text is a tool result (some in Chinese): say the language rule again, for this request only.
+            ...(round > 0 ? { messages: withReminder(req.messages, LANG_RULE) } : {}),
+            ...(this.turnSignal ? { signal: this.turnSignal } : {}),
+            ...(plainChat ? { noThinking: true } : {}),
+          };
+          // Not enumerable: a copy of the request (a log, a test double's structuredClone) must not carry a function.
+          if (this.turnText) Object.defineProperty(call, "onDelta", { value: this.turnText });
+          return await this.provider.chat(call);
         } catch (err) {
+          // Text a failed round streamed is not left on screen while the retry waits.
+          this.turnText?.("");
           noteTurnFailure(err, {
             steps: progress.steps,
             lastTools: progress.tools.slice(-3),
@@ -1040,8 +1215,12 @@ export class Agent {
           // One note per turn. A turn with no tool work says nothing until it has waited over 30 s.
           if (!noteSent && this.turnNote && (progress.steps > 0 || waitedMs + wait > QUIET_WAIT_MS)) {
             noteSent = true;
-            const so = progress.steps > 0 ? ` Step ${progress.steps} so far.` : "";
-            this.turnNote(`The model stopped answering. Retrying by itself.${so}`);
+            const zh = writesChinese(this.turnAsk);
+            this.turnNote(
+              zh
+                ? `模型暫時沒回應，我自己再試一次。${progress.steps > 0 ? `已做到第 ${progress.steps} 步。` : ""}`
+                : `The model stopped answering. Retrying by itself.${progress.steps > 0 ? ` Step ${progress.steps} so far.` : ""}`,
+            );
           }
           await this.sleep(wait, this.turnSignal);
           waitedMs += wait;
@@ -1057,9 +1236,9 @@ export class Agent {
       if (reminder) msgs = withReminder(msgs, reminder);
       const res = await ask(round, {
         messages: msgs,
-        maxTokens: tools.length > 0 ? Math.max(this.maxTokens, TOOL_MAX_TOKENS) : this.maxTokens,
-        ...(this.temperature === undefined ? {} : { temperature: this.temperature }),
-        meta: { prefixHash },
+        maxTokens: tools.length > 0 ? Math.max(this.maxTokens, TOOL_MAX_TOKENS) : Math.max(this.maxTokens, this.turnMaxTokens),
+        ...this.tempFor(round > 0),
+        meta: { prefixHash, session: this.sessionId() },
         ...(tools.length > 0 ? { tools } : {}),
       });
       usage = addUsage(usage, res.usage);
@@ -1161,7 +1340,13 @@ ${sameResultNudge(seenNow.streak)}`;
         usage = addUsage(usage, this.takeSubUsage());
         if (call.name === MESSAGE_USER_NAME && out.isError !== true) this.talk?.toldPerson(this.now().getTime());
         // The turn ends with this tool's text as the reply (ask_user): the other calls of this round are dropped.
-        if (out.endTurn) return { text: out.text, usage, model };
+        if (out.endTurn) {
+          // The card is the question. The canned wait line is not shown as a bubble: a turn that already talked
+          // ends with no extra line, and any other turn gets a short line in the person's language.
+          let text = out.text;
+          if (text === CARD_WAIT_TEXT) text = (this.talk?.said.length ?? 0) > 0 ? "" : /[㐀-鿿]/.test(this.turnAsk) ? "（請在上面的卡片選擇。）" : "(Please choose on the card above.)";
+          return { text, usage, model };
+        }
         msgs = [
           ...msgs,
           {
@@ -1195,7 +1380,7 @@ ${sameResultNudge(seenNow.streak)}`;
     // A chat turn that ran out of steps becomes a job when the app lets it (the same job_start the model could call):
     // the app then starts the next turn by itself. If it cannot (a job runs, no job tools here), the old line below stands.
     const promoted = await this.promoteToJob(model);
-    if (promoted) return { text: promotedToJobText(), usage: addUsage(usage, this.takeSubUsage()), model };
+    if (promoted) return { text: promotedToJobText(this.turnAsk), usage: addUsage(usage, this.takeSubUsage()), model };
 
     // The last call has no tools, but it gets the tool budget. If it fails or comes back empty the work is not thrown away.
     // It writes the wrap-up, so the internal "say something" reminder is taken out first.
@@ -1204,8 +1389,8 @@ ${sameResultNudge(seenNow.streak)}`;
       const final = await ask(rounds, {
         messages: msgs,
         maxTokens: tools.length > 0 ? Math.max(this.maxTokens, TOOL_MAX_TOKENS) : this.maxTokens,
-        ...(this.temperature === undefined ? {} : { temperature: this.temperature }),
-        meta: { prefixHash },
+        ...this.tempFor(true),
+        meta: { prefixHash, session: this.sessionId() },
       });
       usage = addUsage(usage, final.usage);
       model = final.model || model;
@@ -1332,7 +1517,7 @@ ${sameResultNudge(seenNow.streak)}`;
       const res = await this.provider.chat({
         messages: msgs,
         maxTokens: useTools ? Math.max(this.maxTokens, TOOL_MAX_TOKENS) : this.maxTokens,
-        ...(this.temperature === undefined ? {} : { temperature: this.temperature }),
+        ...this.tempFor(round > 0),
         meta: { prefixHash: "subagent" },
         ...(useTools ? { tools: specs } : {}),
       });
@@ -1380,7 +1565,7 @@ ${escapePromptData(body)}
     // A space turn: the allow-list is checked here too, before anything runs (this is also the path of a helper turn).
     const refused = this.spaceRefusal(call.name);
     if (refused !== null) return refused;
-    if (!this.offered.has(call.name)) return `不認識的工具：${call.name}`;
+    if (!this.offered.has(call.name)) return call.name === "web_search" || call.name === "web_fetch" ? NO_SEARCH_NOTE : `不認識的工具：${call.name}`;
 
     if (call.name === "space_diary") {
       if (!this.turnSpace || !this.spacesDir || this.toolLevel === "no_memory") return "現在沒有空間日記。";
@@ -1495,7 +1680,7 @@ ${escapePromptData(body)}
     if (call.name === "memory_search") {
       const query = String(args["query"] ?? "");
       const limit = Math.min(8, Math.max(1, Number(args["limit"] ?? 6) || 6));
-      const hits = this.memory.search(query, limit);
+      const hits = this.memory.search(query, limit, this.seesPrivate ? undefined : ownerOnlyPathOk);
       if (hits.length === 0) return "沒有找到相關內容。";
       return hits.map((h) => `${h.path}#L${h.line} (${h.score.toFixed(2)}) ${h.why}`).join("\n");
     }
@@ -1503,7 +1688,8 @@ ${escapePromptData(body)}
     if (call.name === "memory_open") {
       const path = String(args["path"] ?? "");
       // A space turn reads the diary of its own space through space_diary only: no path may reach the spaces folder.
-      if (this.turnSpace && !spacePathOk(path)) return "讀不到這個路徑。";
+      if (this.sealed && !spacePathOk(path)) return "讀不到這個路徑。";
+      if (!this.seesPrivate && !ownerOnlyPathOk(path)) return "讀不到這個路徑。";
       const from = Math.max(1, Number(args["from_line"] ?? 1) || 1);
       const lines = Math.min(80, Math.max(1, Number(args["lines"] ?? 40) || 40));
       const text = this.memory.open(path, from, lines);
@@ -1585,9 +1771,12 @@ ${escapePromptData(body)}
     else if (level === "memory_read") level = "no_memory";
     this.toolLevel = level;
     this.turnSpace = space;
+    this.turnMaxTokens = opts.maxTokens ?? 0;
     this.spaceTainted = false;
+    this.turnOutside = opts.outside === true;
     this.turnSandbox = opts.sandbox === true && !guest;
     this.turnLend = opts.lend === true && !guest;
+    this.turnLife = opts.life === true && !guest;
     this.turnOwner = opts.owner === true && !guest;
     this.turnRoutine = opts.routine === true && !space;
     this.turnRoom = opts.room === true || space !== null;
@@ -1597,11 +1786,28 @@ ${escapePromptData(body)}
     this.turnHalted = opts.halted;
     this.turnNote = opts.onNote;
     this.turnStep = opts.onStep;
+    this.turnText = opts.onText;
     // A space turn is never steered and says nothing mid-turn (nothing may reach the owner's chat from it).
     this.turnSteer = space ? undefined : opts.steer;
     this.turnNote = space ? undefined : opts.onNote;
+    // wake-core: a wake turn is never the owner's, has no computer, no routine, no steer, no note, no text so far, and says nothing mid-turn.
+    this.turnWake = opts.wake && !space ? { life: opts.wake.life === true, orders: opts.wake.orders === true, workflow: opts.wake.workflow === true, computer: opts.wake.computer === true } : null;
+    this.turnWatch = opts.watch === true && !guest && !this.turnWake;
+    this.turnWorkflow = opts.workflow === true && !guest && !this.turnWake;
+    if (this.turnWake) {
+      this.turnSandbox = false;
+      this.turnLend = false;
+      this.turnOwner = false;
+      this.turnRoutine = false;
+      this.turnRoom = true;
+      this.turnSteer = undefined;
+      this.turnNote = undefined;
+      this.turnText = undefined;
+    }
+    const sealed = this.sealed;
     this.steered = [];
     this.turnSerial++;
+    this.provider.startTurn?.();
     const talkMode: TalkMode = opts.routine || opts.spontaneous || !this.turnNote || space ? "off" : opts.room ? "room" : "owner";
     this.talk = new Talk({ mode: talkMode, job: this.turnJob, startedAt: now.getTime(), ...(this.turnJob && this.talkPrevAt !== undefined ? { previousAt: this.talkPrevAt } : {}) });
     const memoryOpen = this.toolLevel === "full";
@@ -1633,12 +1839,12 @@ ${escapePromptData(body)}
       ? (now.getTime() - this.lastAt.getTime()) / 3_600_000
       : 0;
     const ctx: MoodContext = {
-      closeness: this.turnOwner || (!space && opts.owner) ? "close" : space ? "stranger" : this.closeness(),
+      closeness: this.turnOwner || (!sealed && opts.owner) ? "close" : sealed ? "stranger" : this.closeness(),
       gapHours,
     };
 
     // A space turn keeps no roster and no people: who spoke is only in the fenced context.
-    const speaker = space ? undefined : opts.speaker;
+    const speaker = sealed ? undefined : opts.speaker;
     if (speaker) {
       this.roster.set(speaker.id, {
         id: speaker.id,
@@ -1649,38 +1855,51 @@ ${escapePromptData(body)}
 
     // A bracketed speaker tag keeps names from being read as sentence text,
     // and gives the roster something to point at.
-    const lines = (space ? [] : opts.prior ?? []).map((p) => `[${p.name}] ${p.text}`);
+    const lines = (sealed ? [] : opts.prior ?? []).map((p) => `[${p.name}] ${p.text}`);
     if (opts.group && speaker) lines.push(`[${speaker.name}] ${userText}`);
     const body = lines.length > 0 ? lines.join("\n") : userText;
     const askedContent = opts.context ? `${opts.context}\n\n${body}` : body;
 
     // Pictures the person attached (never on a space turn). A model that cannot see them is told so in plain words.
-    const pictures = space ? [] : (opts.images ?? []).slice(0, MAX_PICTURES);
+    const pictures = sealed ? [] : (opts.images ?? []).slice(0, MAX_PICTURES);
     const showPictures = pictures.length > 0 && this.seesPictures();
     const userContent = pictures.length > 0 && !showPictures ? askedContent + "\n\n" + NO_PICTURES_NOTE : askedContent;
 
     // 3 TIP — the only volatile bytes, and they live at the very end.
     // Memory pointers come first, mood last: the newest frame wins.
-    const moodTip = moodBlock(mood, now, ctx);
+    // The notes below follow the language of the person's last message (the model follows the last text it sees).
+    // A spontaneous turn has no message: it uses the last line the owner wrote; with none, Chinese as before.
+    // A turn with no text of its own (a card answer, a job or workflow step, a helper's report) does the same.
+    const askText = opts.spontaneous || userText.trim() === "" ? (this.history.slice().reverse().find((m) => m.role === "user" && m.content.trim() !== "")?.content ?? "") : userText;
+    const en = askText.trim() !== "" && !writesChinese(askText);
+    // A plain (Professional) pack has no mood at all.
+    const plain = isPlainPack(this.pack?.());
+    const moodTip = plain ? null : moodBlock(mood, now, ctx, en ? "en" : "zh");
     // Nothing from the vault reaches a turn that has no memory tools.
-    const recalled = memoryOpen ? (this.memory?.recall(userText, now) ?? null) : null;
+    const recalled = memoryOpen ? (this.memory?.recall(userText, now, this.seesPrivate ? undefined : ownerOnlyPathOk) ?? null) : null;
     const people =
       opts.group && speaker
         ? renderPeople([...this.roster.values()], speaker.id)
         : "";
     const ownerNote = this.turnOwner
-      ? "（這是你的主人。可以主動一點、話多一點，不用每句都等他問；但不要變成在討好。）"
+      ? en
+        ? "(This is your owner. You can be more proactive and chatty, no need to wait to be asked each time; but do not turn into a flatterer.)"
+        : "（這是你的主人。可以主動一點、話多一點，不用每句都等他問；但不要變成在討好。）"
       : "";
-    const clock = `（現在：${formatNow(now)}。這是你的時鐘，回答時間問題時以它為準。）`;
+    const clock = en
+      ? `(Now: ${formatNow(now, true)}. This is your clock; use it for questions about the time.)`
+      : `（現在：${formatNow(now)}。這是你的時鐘，回答時間問題時以它為準。）`;
     const selfNotes = this.notesDir && memoryOpen ? notesBlock(this.notesDir) : null;
     // The skill names and descriptions: owner's turns only (skill_read is offered there), marked as the owner's notes.
     const skillText = this.notesDir && memoryOpen && this.turnOwner ? skillsBlock(this.notesDir) : "";
     const profile =
       speaker && memoryOpen ? (this.memory?.person(speaker.id) ?? null) : null;
-    const brief = profile ? renderPersonBrief(profile, now) : "";
+    const brief = profile ? renderPersonBrief(profile, now, en) : "";
     const relation = profile
       ? [
-          `（你對 ${profile.name}：${closenessBand(profile.closeness)}${profile.impression ? `；${profile.impression}` : ""}）`,
+          en
+            ? `(Your view of ${profile.name}: ${closenessBand(profile.closeness, true)}${profile.impression ? `; ${profile.impression}` : ""})`
+            : `（你對 ${profile.name}：${closenessBand(profile.closeness)}${profile.impression ? `；${profile.impression}` : ""}）`,
           brief,
         ]
           .filter(Boolean)
@@ -1688,8 +1907,9 @@ ${escapePromptData(body)}
       : "";
 
     // The bot's own state (task, pending thought) is for its owner: a guest turn does not get it.
-    const selfLine = guest ? "" : renderSelf(this.selfState, now);
-    const noteText = opts.note ? `（${opts.note}）` : "";
+    // A plain pack hears nothing of boredom or slacking.
+    const selfLine = guest ? "" : renderSelf(plain ? { ...this.selfState, slacking: false, boredom: 20 } : this.selfState, now, en);
+    const noteText = opts.note ? (en ? `(${opts.note})` : `（${opts.note}）`) : "";
     const tipText = [
       recalled?.content,
       people,
@@ -1699,53 +1919,71 @@ ${escapePromptData(body)}
       ownerNote,
       selfLine,
       noteText,
-      moodTip.content,
+      moodTip?.content,
       clock,
     ]
       .filter(Boolean)
       .join("\n\n");
     const gapText =
       opts.gapHours && opts.gapHours >= 1
-        ? `你已經大約 ${Math.round(opts.gapHours)} 小時沒跟他說話了。`
+        ? en
+          ? `You have not spoken to them for about ${Math.round(opts.gapHours)} hours. `
+          : `你已經大約 ${Math.round(opts.gapHours)} 小時沒跟他說話了。`
         : "";
     const tip: Block = opts.spontaneous
       ? {
           id: "tip",
           volatility: 4,
-          content:
-            `${tipText}\n\n` +
-            `（沒有人問你。像突然想到一樣，對主人說一句話就好。` +
-            `${gapText}` +
-            `${opts.planTopic ? `你之前自己說想聊「${opts.planTopic}」。` : ""}` +
-            `${opts.reason ? `你想現在開口，因為：${opts.reason}。` : ""}` +
-            `${opts.pending ? `有句話你一直沒說出口：「${opts.pending}」，現在可以說了。` : ""}` +
-            `${opts.deferred && opts.deferred > 0 ? "這件事你本來更早就想講，忍住了。" : ""}` +
-            `不要描述環境或旁人，不要旁白，不要問「在嗎」。）`,
+          content: `${tipText}\n\n${
+            en
+              ? `(Nobody asked you. Say one thing to your owner, as if it just came to mind. ` +
+                gapText +
+                `${opts.planTopic ? `You earlier said you wanted to talk about "${opts.planTopic}". ` : ""}` +
+                `${opts.reason ? `You want to speak now because: ${opts.reason}. ` : ""}` +
+                `${opts.pending ? `There is something you never said: "${opts.pending}"; you can say it now. ` : ""}` +
+                `${opts.deferred && opts.deferred > 0 ? "You wanted to say this earlier and held back. " : ""}` +
+                `Do not describe the surroundings or other people, no narration, do not ask "are you there".)`
+              : `（沒有人問你。像突然想到一樣，對主人說一句話就好。` +
+                `${gapText}` +
+                `${opts.planTopic ? `你之前自己說想聊「${opts.planTopic}」。` : ""}` +
+                `${opts.reason ? `你想現在開口，因為：${opts.reason}。` : ""}` +
+                `${opts.pending ? `有句話你一直沒說出口：「${opts.pending}」，現在可以說了。` : ""}` +
+                `${opts.deferred && opts.deferred > 0 ? "這件事你本來更早就想講，忍住了。" : ""}` +
+                `不要描述環境或旁人，不要旁白，不要問「在嗎」。）`
+          }\n\n${langRuleFor(askText)}`,
         }
-      : { id: "tip", volatility: 4, content: tipText };
+      : { id: "tip", volatility: 4, content: `${tipText}\n\n${langRuleFor(askText)}`.trim() };
 
     // 4 ASSEMBLE
     // The job tools are the owner's own private-chat turns only (not a routine, not a group): so is their note.
     const ownerTurnNote = this.turnRoom || this.turnRoutine ? SCRATCHPAD_TURN_NOTE : `${SCRATCHPAD_TURN_NOTE}
 ${JOB_TURN_NOTE}${this.turnSteer ? `
 ${STEER_TURN_NOTE}` : ""}`;
-    // How to talk while working: the same in every persona (each persona file adds its own voice). Not on routines or nudges.
-    const talkText = this.talk?.mode === "off" ? "" : this.turnRoom ? TALK_ROOM_NOTE : TALK_TURN_NOTE;
+    // How to talk while working. Rooms get the short line; the plan-first note only on a turn with the computer, not plain chat.
+    const talkText = this.turnRoom
+      ? this.talk?.mode === "off"
+        ? ""
+        : TALK_ROOM_NOTE
+      : this.turnSandbox && this.talk?.mode !== "off"
+        ? TALK_TURN_NOTE
+        : "";
     // A space turn reads no history: its prompt is this one message, whoever spoke before.
-    const hot: Msg[] = space
+    const hot: Msg[] = sealed
       ? [{ role: "user", content: userContent }]
       : opts.spontaneous
         ? [...this.history.slice(-this.hotTurns * 2)]
         : [...this.history.slice(-this.hotTurns * 2), { role: "user", content: userContent }];
     const prompt = assemble(
       {
-        static: this.persona,
+        static: opts.withoutOwnerText ? this.persona.filter((b) => b.id !== "persona:instructions" && !b.id.startsWith("persona:pasted")) : this.persona,
         stable: this.stable,
         chain: this.chain,
         hot,
         tip,
         // Only on a turn where the computer's tools are offered (see tools()).
-        turnNote: this.turnSandbox
+        turnNote: this.turnWake
+          ? { id: "wake-note", volatility: 2, content: this.turnWake.workflow === true ? WORKFLOW_TURN_NOTE : wakeTurnNote(this.turnWake.orders === true, now) } // wake-core:
+          : this.turnSandbox
           ? {
               id: "sandbox-note",
               volatility: 2,
@@ -1753,7 +1991,7 @@ ${STEER_TURN_NOTE}` : ""}`;
 ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
             }
           : this.turnOwner
-            ? { id: "scratchpad-note", volatility: 2, content: [ownerTurnNote, talkText].filter(Boolean).join("\n") }
+            ? { id: "scratchpad-note", volatility: 2, content: [ownerTurnNote, this.turnRoom ? "" : NO_SEARCH_NOTE, talkText].filter(Boolean).join("\n") }
             : talkText !== ""
               ? { id: "talk-note", volatility: 2, content: talkText }
               : null,
@@ -1783,15 +2021,15 @@ ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
     } catch (err) {
       // A turn that died after real work leaves a short safe note, so "continue" can pick it up. Pure chat leaves nothing.
       const p = this.progress;
-      if (p.steps > 0 && !opts.spontaneous && !space) {
+      if (p.steps > 0 && !opts.spontaneous && !sealed) {
         const sent = prompt.messages[prompt.messages.length - 1];
-        this.history.push({ role: "user", content: sent && sent.role === "user" ? sent.content : userContent });
+        this.history.push(...dropNotificationText([{ role: "user", content: sent && sent.role === "user" ? sent.content : userContent }])); // wake-core:
         this.history.push({ role: "assistant", content: failedTurnNote(p.steps, p.tools) });
       }
       throw err;
     }
 
-    if (this.pendingMood && !space) {
+    if (this.pendingMood && !sealed) {
       mood = { ...mood, ...this.pendingMood };
       this.pendingMood = null;
     }
@@ -1813,7 +2051,7 @@ ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
       if (r.accepted) {
         mood = r.state;
         // In a space the mood is used for this reply only: it is not remembered and not logged.
-        if (!space) {
+        if (!sealed) {
           this.nudged = true;
           nudgeLog = r.log;
           if (r.log) this.onMoodChange?.(mood, r.log);
@@ -1830,7 +2068,7 @@ ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
       this.voice,
       faces && (Boolean(expression.feel) || Boolean(expression.tone)),
     );
-    const segments = splitMessage(text, expression.segments ?? 1);
+    const segments = splitMessage(text, this.turnMaxTokens > 0 ? 1 : expression.segments ?? 1);
     const whisper =
       faces &&
       expression.whisper &&
@@ -1842,7 +2080,7 @@ ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
     // does not reuse the same face next turn.
     const display = kaomoji ? `${text} ${kaomoji}` : text;
     // A space turn is stateless (Rule 7): no history, no mood or self state saved, no compaction, no journal. Only the usage count moves.
-    if (space) {
+    if (sealed) {
       this.cache.record(res.usage);
       return {
         segments,
@@ -1867,10 +2105,11 @@ ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
       const base = sent && sent.role === "user" ? sent.content : userContent;
       // What the person wrote while the turn ran is part of the conversation too: it joins the same user line.
       const later = this.steered.map((item) => item.text.trim()).filter((text) => text !== "");
-      this.history.push({
+      // wake-core: a notification's record is for its own turn only; the cache loses that one message.
+      this.history.push(...dropNotificationText([{
         role: "user",
         content: later.length === 0 ? base : [base, "[Written while you were working]", ...later].join("\n\n"),
-      });
+      }]));
     }
     // What went out beside the tool calls is part of what she said: kept in order, before the final text.
     const talked = this.talk?.said ?? [];

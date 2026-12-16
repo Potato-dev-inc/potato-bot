@@ -1,0 +1,29 @@
+/* The live card of "Wake me when" (wakecard.js). Paper look: a ticket with ink lines, orange only as a small count; no side stripes. */
+.wl { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: grid; gap: 8px; background: var(--bg2); }
+.wl[aria-busy="true"] { opacity: .6; }
+.wl-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wl-app { font-weight: 700; overflow-wrap: anywhere; }
+.wl-count { font-size: 12px; font-weight: 650; padding: 2px 10px; border-radius: 999px; background: var(--accent, var(--bg3)); color: var(--accent-fg, var(--fg)); }
+.wl-head { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.wl-sum { margin: 0; color: var(--fg2); font-size: 13px; overflow-wrap: anywhere; }
+.wl-rows { list-style: none; margin: 0; padding: 0; display: grid; }
+.wl-row, .wl-fold { display: flex; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.wl-time { flex: none; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.wl-text { overflow-wrap: anywhere; min-width: 0; }
+.wl-fold { color: var(--fg2); font-size: 13px; }
+.wl-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.wl-btn { min-height: 44px; min-width: 44px; padding: 0 14px; font-size: 14px; flex: 1 1 auto; }
+.wl .wl-link { background: none; border: 0; text-decoration: underline; flex: none; box-shadow: none; }
+.wl-stamp { gap: 10px; }
+.wl-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wl-mark { font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: 3px 8px; border: 2px solid var(--fg2); border-radius: 6px; color: var(--fg2); transform: rotate(-2deg); }
+.wl-said { flex: 1 1 140px; color: var(--fg2); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.wl-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px dashed var(--line); border-radius: 12px; padding: 8px 10px; }
+.wl-offer > span { flex: 1 1 160px; font-size: 14px; }
+.wl-offer .wl-btn { flex: none; }
+.wl-rule { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; }
+.wl-switch { width: 52px; height: 44px; border: 0; background: none; position: relative; }
+.wl-switch::before { content: ''; position: absolute; left: 4px; right: 4px; top: 10px; height: 24px; border-radius: 12px; background: var(--solid, #222); }
+.wl-switch::after { content: ''; position: absolute; right: 7px; top: 13px; width: 18px; height: 18px; border-radius: 50%; background: var(--on-solid, #fff); }
+.wl-switch[aria-checked="false"]::before { background: var(--bg3); }
+.wl-switch[aria-checked="false"]::after { right: auto; left: 7px; }

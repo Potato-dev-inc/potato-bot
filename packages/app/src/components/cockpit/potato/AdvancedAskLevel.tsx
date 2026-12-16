@@ -1,15 +1,16 @@
 // "When to ask" on the Advanced tab (Professional mode): how much the bot does on its own before it stops for a card.
 // Three levels, one plain line each. Passwords and logins always come to the person, at every level.
 import type { BotLevel } from '../../../lib/potato-botsettings';
+import { localized, t } from '../../../lib/i18n';
 import { AdvancedSection } from './AdvancedSection';
 
 export type AskLevel = BotLevel;
 
-export const ASK_LEVEL_COPY = {
+export const ASK_LEVEL_COPY = localized({
   title: 'When to ask',
   line: 'How much the bot does on its own before it stops with a card for you.',
   never: 'Passwords and logins are always yours to type, at every level.',
-};
+});
 
 export const ASK_LEVELS: readonly { id: AskLevel; label: string; line: string }[] = [
   { id: 'ask_first', label: 'Ask first', line: 'Asks before any command that changes things or sends a file. Reading is free.' },
@@ -33,8 +34,8 @@ export function AdvancedAskLevel({ value, onChange, disabled = false }: Advanced
           <label key={level.id} className="ck-potato-radio">
             <input type="radio" name="ck-ask-level" value={level.id} checked={value === level.id} onChange={() => onChange(level.id)} />
             <span>
-              <span className="ck-potato-adv-switch-label">{level.label}</span>
-              <span className="ck-potato-adv-line">{level.line}</span>
+              <span className="ck-potato-adv-switch-label">{t(level.label)}</span>
+              <span className="ck-potato-adv-line">{t(level.line)}</span>
             </span>
           </label>
         ))}

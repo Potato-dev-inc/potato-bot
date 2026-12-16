@@ -51,7 +51,7 @@ describe('Settings > Phone is never blank', () => {
     invoke.mockImplementation(async () => STATUS);
     m = await mountRows(phoneRows);
     await settle(3);
-    expect(m.host.textContent).toContain('Pair a phone');
+    expect(m.host.textContent).toContain('Connect your phone');
     expectDrawn(m.host);
   });
 

@@ -535,3 +535,11 @@ fn limits_are_passed_to_the_sandbox_and_read_back() {
     assert_eq!((status.cpu_percent, status.memory_mb), (Some(30), Some(2_500)));
     assert_eq!(m.limits_status().unwrap().memory_mb, Some(2_500));
 }
+
+#[test]
+fn the_wizard_can_pick_panacea_alone_with_no_uses_or_options() {
+    let options = to_options(&name(), &answers("panacea", &[], &[]), None).unwrap();
+    assert_eq!(options.desktop, Desktop::Panacea);
+    assert_eq!(options.name, SandboxName::panacea(), "its own distro, never pm-sbx-main");
+    assert!(options.addons.is_empty() && options.options.is_empty());
+}

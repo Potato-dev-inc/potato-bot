@@ -1,6 +1,6 @@
 // The Potato Bot settings (`<app data>/potato/settings.json`), read once and shared by every row and sub-page that shows
 // them. Moved out of sections/PotatoSection.tsx so the sub-pages can use the same store without importing the section.
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { plainError, type PotatoSettings, type PotatoTransport } from '../../../lib/potato';
 
 interface Store {
@@ -28,27 +28,41 @@ export function usePotatoSettings(transport: PotatoTransport) {
     },
     () => store.value,
   );
+  // A second subscription: a failed read changes `failed`, not `value`, and the rows must redraw to show it.
+  const failed = useSyncExternalStore(
+    (listener) => {
+      store.listeners.add(listener);
+      return () => store.listeners.delete(listener);
+    },
+    () => store.failed,
+  );
   const tell = () => store.listeners.forEach((l) => l());
-  useEffect(() => {
-    let live = true;
+  const live = useRef(true);
+  const reload = useCallback(() => {
+    store.failed = null;
+    tell();
     transport
       .settingsGet()
       .then((found) => {
-        if (!live) return;
+        if (!live.current) return;
         store.value = found;
         store.failed = null;
         tell();
       })
       .catch((error) => {
-        if (!live) return;
+        if (!live.current) return;
         store.failed = plainError(error, 'Could not read the Potato Bot settings.');
         tell();
       });
-    return () => {
-      live = false;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transport]);
+  }, [store, transport]);
+  useEffect(() => {
+    live.current = true;
+    reload();
+    return () => {
+      live.current = false;
+    };
+  }, [reload]);
   const save = useCallback(
     async (change: Partial<PotatoSettings>) => {
       // Read again each time: the Voice rows save the same settings file, so a cached copy may be stale.
@@ -61,5 +75,5 @@ export function usePotatoSettings(transport: PotatoTransport) {
     },
     [store, transport],
   );
-  return { settings: value, failed: store.failed, save };
+  return { settings: value, failed, save, reload };
 }

@@ -31,6 +31,7 @@ export default defineConfig({
     target: 'es2022',
     minify: !process.env.TAURI_DEBUG ? 'esbuild' : false,
     sourcemap: !!process.env.TAURI_DEBUG,
+    chunkSizeWarningLimit: 900, // the app chunk is ~820 kB; this only silences the 500 kB default, raise it when the app chunk grows
     rollupOptions: {
       output: {
         // Split the big vendor libraries out of the app bundle so each chunk stays small.

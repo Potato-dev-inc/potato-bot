@@ -2,6 +2,7 @@
 // persona, and a choice card under it. Nothing here calls the brain: the words are fixed. A click sends the chosen text
 // as the person's first message through the normal send path. The card is gone after the first real message and is
 // never shown again for that bot (a local marker, so clearing the history does not bring it back).
+import { t } from './i18n';
 import type { PotatoBotView, PotatoMessage, TalkPersona } from './potato';
 
 export interface FirstRunScript {
@@ -14,7 +15,7 @@ export interface FirstRunScript {
 }
 
 export interface FirstRunChoice {
-  id: 'chat' | 'project' | 'computer' | 'what';
+  id: 'chat' | 'project' | 'computer' | 'what' | `idea-${number}`;
   /** The button's words. */
   label: string;
   /** The text sent as the person's first message. */
@@ -32,10 +33,10 @@ export const FIRST_RUN_CHOICES: readonly FirstRunChoice[] = [
 
 /** The choices the person sees: "Use the computer" only when the sandbox is on. */
 export function visibleChoices(computerOn: boolean): FirstRunChoice[] {
-  return FIRST_RUN_CHOICES.filter((c) => !c.needsComputer || computerOn);
+  return FIRST_RUN_CHOICES.filter((c) => !c.needsComputer || computerOn).map((c) => ({ ...c, label: t(c.label), text: t(c.text) }));
 }
 
-interface Voice {
+export interface Voice {
   greeting: (name: string) => string;
   chat: string;
   project: string;
@@ -45,26 +46,26 @@ interface Voice {
 
 // Short, friendly, simple English. Fish is a little lazy and shy; Potato is cheerful and warm (the persona packs in
 // potato-brain/persona/packs/*/core.md).
-const VOICES: Record<TalkPersona, Voice> = {
+export const VOICES: Record<TalkPersona, Voice> = {
   fish: {
-    greeting: (name) => `Hi, I'm ${name}. I'm a little lazy, but I can still help. Here is what I can do:`,
+    greeting: (name) => t("Hi, I'm {name}. I'm a little lazy, but I can still help. Here is what I can do:", { name }),
     chat: 'Chat with me about anything.',
-    project: 'Send a helper agent to your project folder. It asks you first.',
-    computer: 'Use my own computer (a sandbox), if you turn it on.',
+    project: 'Send an agent to your project folder. It asks you first.',
+    computer: 'Use my own private computer, if you turn it on in Settings.',
     question: 'So, what do you want to do first?',
   },
   potato: {
-    greeting: (name) => `Hi, my friend! I'm ${name}, a little potato king. Here is what I can do:`,
+    greeting: (name) => t("Hi, my friend! I'm {name}, a little potato king. Here is what I can do:", { name }),
     chat: 'Chat with me about anything. Hehe.',
-    project: 'Send a helper to your project folder. I always ask you first.',
-    computer: 'Use my own computer (a sandbox), if you turn it on.',
+    project: 'Send an agent to your project folder. I always ask you first.',
+    computer: 'Use my own private computer, if you turn it on in Settings.',
     question: 'What would you like to do first?',
   },
   pro: {
-    greeting: (name) => `Hello, I'm ${name}. I can help with your project and your computer. Here is what I can do:`,
+    greeting: (name) => t("Hello, I'm {name}. I can help with your project and your computer. Here is what I can do:", { name }),
     chat: 'Ask me anything about your work.',
     project: 'I can work in your project folder. I ask you before anything that changes things.',
-    computer: 'Use my own computer (a sandbox), if you turn it on.',
+    computer: 'Use my own private computer, if you turn it on in Settings.',
     question: 'What do you want to start with?',
   },
 };
@@ -72,8 +73,8 @@ const VOICES: Record<TalkPersona, Voice> = {
 /** The scripted first message for a bot's persona. The computer line is left out while the sandbox is off. */
 export function firstRunScript(persona: TalkPersona, name: string, computerOn: boolean): FirstRunScript {
   const voice = VOICES[persona] ?? VOICES.fish;
-  const points = [voice.chat, voice.project, ...(computerOn ? [voice.computer] : [])];
-  return { greeting: voice.greeting(name), points, question: voice.question };
+  const points = [voice.chat, voice.project, ...(computerOn ? [voice.computer] : [])].map((p) => t(p));
+  return { greeting: voice.greeting(name), points, question: t(voice.question) };
 }
 
 /** A bot is new until it has any message: no last-message time yet and no rows in its thread. */

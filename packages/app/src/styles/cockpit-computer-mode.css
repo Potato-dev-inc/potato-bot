@@ -1,0 +1,148 @@
+/* Computer mode: the bot's screen fills the app window. Colour tokens only; no accent stripes. */
+/* No app sidebar in computer mode: the window's one column is the computer. */
+.cockpit.ck-cockpit--computer {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cockpit .ck-computer-mode {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+}
+.cockpit .ck-computer-mode-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 12px 6px 16px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--bg-side);
+}
+.cockpit .ck-computer-mode-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.cockpit .ck-computer-mode-window {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40ch;
+}
+.cockpit .ck-computer-mode-bar .ck-btn[aria-pressed='true'] {
+  background: var(--bg-raised);
+}
+.cockpit .ck-computer-mode-gap {
+  flex: 1 1 auto;
+}
+.cockpit .ck-computer-mode-screen {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--bg);
+}
+.cockpit .ck-computer-mode-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg);
+}
+.cockpit .ck-computer-mode-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+}
+.cockpit .ck-computer-mode-drop {
+  position: absolute;
+  inset: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--sep);
+  border-radius: 12px;
+  background: var(--bg-side);
+  font-weight: 600;
+  pointer-events: none;
+}
+.cockpit .ck-computer-mode-status {
+  flex: none;
+  margin: 0;
+  padding: 6px 16px;
+  border-top: 1px solid var(--sep);
+  font-size: 13px;
+}
+@media (max-width: 600px) {
+  .cockpit .ck-computer-mode-bar {
+    padding: 6px 12px;
+  }
+  .cockpit .ck-computer-mode-window {
+    display: none;
+  }
+}
+
+.cockpit .ck-computer-agent {
+  position: relative;
+}
+.cockpit .ck-computer-agent-menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px;
+  min-width: 240px;
+  background: var(--bg-side);
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+}
+
+.cockpit .ck-computer-host {
+  height: 100%;
+  min-height: 0;
+}
+.cockpit .ck-computer-host[hidden] {
+  display: none;
+}
+
+/* Watching the bot work: the take-over line floats at the bottom instead of covering the picture. */
+.cockpit .ck-computer-mode-note.is-bar {
+  inset: auto 0 16px 0;
+  padding: 0;
+  pointer-events: none;
+}
+.cockpit .ck-computer-mode-note.is-bar > * {
+  pointer-events: auto;
+}
+.cockpit .ck-computer-mode-note.is-bar > span {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--bg-side);
+  border: 1px solid var(--sep);
+}
+/* The screen does not have the keyboard: a quiet line at the bottom says how to give it back. */
+.cockpit .ck-computer-mode-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--sep);
+  background: var(--bg-side);
+  font-size: 13px;
+  pointer-events: none;
+}

@@ -96,7 +96,8 @@ test("the shrink starts at the second retry, keeps the last 6 results and every 
   assert.equal(second.messages[0]!.content, p.requests[0]!.messages[0]!.content, "system text untouched");
   assert.equal(
     second.messages.filter((m) => m.role === "user").length,
-    p.requests[0]!.messages.filter((m) => m.role === "user").length,
+    p.requests[0]!.messages.filter((m) => m.role === "user").length + 1,
+    "the one added user line is the language rule",
   );
 });
 

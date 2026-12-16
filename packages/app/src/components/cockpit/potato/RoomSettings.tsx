@@ -17,6 +17,7 @@ import {
   type RoomsTransport,
   type RoomView,
 } from '../../../lib/potato-rooms';
+import { t } from '../../../lib/i18n';
 
 export interface RoomSettingsProps {
   room: RoomView;
@@ -49,7 +50,7 @@ export function RoomSettings({ room, bots, transport, onDone, onCancel }: RoomSe
   const nameOf = (id: string) => bots.find((b) => b.id === id)?.name ?? room.bots.find((b) => b.id === id)?.name ?? id;
   const addable = useMemo(() => bots.filter((b) => !members.includes(b.id)), [bots, members]);
   const onMembers = members.filter((id) => !off.includes(id));
-  const problem = roomProblem(name, members) ?? folderProblem(folder) ?? (onMembers.length === 0 ? 'Keep at least one bot on in this group.' : null);
+  const problem = roomProblem(name, members) ?? folderProblem(folder) ?? (onMembers.length === 0 ? t('Keep at least one bot on in this group.') : null);
   const defaultPath = `${ROOM_FOLDER_ROOT}${folder.trim().toLowerCase() || room.id}`;
 
   const save = async () => {
@@ -58,9 +59,15 @@ export function RoomSettings({ room, bots, transport, onDone, onCancel }: RoomSe
     setError(null);
     try {
       const sameMembers = members.length === room.bots.length && members.every((id, i) => id === room.bots[i]?.id);
-      if (!sameMembers) await transport.setBots(room.id, members);
-      if (name.trim() !== room.name) await transport.rename(room.id, name);
-      const saved = await transport.setSettings(room.id, { instructions, folder, mode, offBots: off.filter((id) => members.includes(id)) });
+      // One call: the engine checks the name, the bots and the settings together, so a bad part saves nothing.
+      const saved = await transport.setSettings(room.id, {
+        instructions,
+        folder,
+        mode,
+        offBots: off.filter((id) => members.includes(id)),
+        name: name.trim() !== room.name ? name : undefined,
+        botIds: sameMembers ? undefined : members,
+      });
       onDone(saved);
     } catch (e) {
       setError(roomErrorText(e, 'Could not save the group settings.'));
@@ -120,7 +127,7 @@ export function RoomSettings({ room, bots, transport, onDone, onCancel }: RoomSe
                   disabled={members.length <= 2}
                   onClick={() => setMembers((was) => was.filter((b) => b !== id))}
                 >
-                  Remove
+                  {t('Remove')}
                 </button>
               </div>
             ))}

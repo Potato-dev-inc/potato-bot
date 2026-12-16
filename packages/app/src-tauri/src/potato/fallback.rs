@@ -6,7 +6,7 @@
 //! the message it failed on goes back to the queue, and the next brain starts for it. The next brain is started with
 //! its own environment (its own key, or its own sign-in), so no key is ever handed to a brain that does not use it.
 //!
-//! `agents` is never a fallback (it runs no brain process). A DeepSeek fallback needs the DeepSeek key, the same as the
+//! `agents` and `acp` are never a fallback (`agents` runs no brain process; `acp` needs its computer and its own setup), and neither is a Anthropic brain (it needs its own key or sign-in; it can be the main brain, with the others behind it). A DeepSeek fallback needs the DeepSeek key, the same as the
 //! main brain. Every new run starts on the main brain again.
 
 use super::protocol::ErrorCode;
@@ -16,7 +16,7 @@ use super::store::BrainKind;
 pub fn clean(primary: BrainKind, list: &[BrainKind]) -> Vec<BrainKind> {
     let mut out: Vec<BrainKind> = Vec::new();
     for &kind in list {
-        if kind != BrainKind::Agents && kind != BrainKind::Custom && kind != primary && !out.contains(&kind) {
+        if kind != BrainKind::Agents && kind != BrainKind::Custom && kind != BrainKind::Acp && kind != BrainKind::Anthropic && kind != BrainKind::AnthropicPlan && kind != primary && !out.contains(&kind) {
             out.push(kind);
         }
     }

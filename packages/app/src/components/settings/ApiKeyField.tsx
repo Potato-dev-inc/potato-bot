@@ -11,6 +11,7 @@ import {
   type SecretStorageInfo,
   type SecretsApi,
 } from '../../lib/secrets';
+import { t } from '../../lib/i18n';
 import { Btn, FieldInput, Note } from './settings-ui';
 
 interface Props {
@@ -59,7 +60,7 @@ export function ApiKeyField({ label, name, placeholder, api = secretsApi, fileVa
   if (!info) {
     return (
       <p className="text-xs text-pm-muted">
-        {error ? `Could not check secure storage: ${error}` : 'Checking where keys are stored...'}
+        {error ? t('Could not check secure storage: {error}', { error }) : t('Checking where keys are stored…')}
       </p>
     );
   }
@@ -126,7 +127,7 @@ export function ApiKeyField({ label, name, placeholder, api = secretsApi, fileVa
     <div className="space-y-2" data-testid={`key-${name}`}>
       {!info.secure && (
         <p role="note" className="text-xs leading-5 text-pm-muted">
-          {NO_SECURE_STORAGE_WARNING}
+          {t(NO_SECURE_STORAGE_WARNING)}
         </p>
       )}
       {showInput ? (
@@ -142,6 +143,7 @@ export function ApiKeyField({ label, name, placeholder, api = secretsApi, fileVa
                 if (e.key === 'Enter') commitDraft();
               }}
               className="font-mono"
+              disabled={busy}
               placeholder={placeholder}
               autoComplete="off"
             />
@@ -163,10 +165,11 @@ export function ApiKeyField({ label, name, placeholder, api = secretsApi, fileVa
               {describeKeyState(current, info)}
             </p>
           )}
+          <p className="text-xs text-pm-muted">{busy ? t('Saving…') : t('Press Enter or click away to save.')}</p>
         </>
       ) : (
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-sm" data-testid="key-state">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 flex-1 basis-40 break-words font-mono text-sm" data-testid="key-state">
             {describeKeyState(current, info)}
           </span>
           <Btn disabled={busy} onClick={() => setEditing(true)}>

@@ -32,8 +32,8 @@ async function show(transport: MemoryTransport, trash: FakeTrashTransport = fake
   await act(async () => {});
 }
 
-const rowOpeners = () => [...host.querySelectorAll<HTMLButtonElement>('.ck-potato-note-open')];
-const titles = () => [...host.querySelectorAll('.ck-potato-note-title')].map((t) => t.textContent);
+const rowOpeners = () => [...host.querySelectorAll<HTMLButtonElement>('.ck-potato-memory-open')];
+const titles = () => [...host.querySelectorAll('.ck-potato-memory-title')].map((t) => t.textContent);
 const buttonNamed = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
 const alertText = () => host.querySelector('[role="alert"]')?.textContent;
 
@@ -118,5 +118,40 @@ describe('noteSize', () => {
   it('reads bytes below a kilobyte and rounds the rest to kilobytes', () => {
     expect(noteSize(120)).toBe('120 B');
     expect(noteSize(2048)).toBe('2 KB');
+  });
+
+  it('Forget all asks first, then sends every note to Recently deleted', async () => {
+    const transport = fakeMemoryTransport({ notes: NOTES });
+    await show(transport);
+    await act(async () => buttonNamed(MEMORY_COPY.forgetAll)!.click());
+    expect(host.textContent).toContain('Delete all 2 notes?');
+    expect(transport.calls.some((c) => c.method === 'remove')).toBe(false);
+    await act(async () => buttonNamed(MEMORY_COPY.forgetYes)!.click());
+    await act(async () => {});
+    expect(transport.calls.filter((c) => c.method === 'remove')).toHaveLength(2);
+    expect(host.textContent).toContain('Forgot 2 notes.');
+    expect(host.textContent).toContain(MEMORY_COPY.empty);
+  });
+
+  it('Keep them closes the question and deletes nothing', async () => {
+    const transport = fakeMemoryTransport({ notes: NOTES });
+    await show(transport);
+    await act(async () => buttonNamed(MEMORY_COPY.forgetAll)!.click());
+    await act(async () => buttonNamed(MEMORY_COPY.keep)!.click());
+    expect(transport.calls.some((c) => c.method === 'remove')).toBe(false);
+    expect(titles()).toHaveLength(2);
+  });
+  it('reads the notes again when its hidden tab is shown (the panel keeps the tab mounted)', async () => {
+    let list: { path: string; bytes: number; modifiedMs: number }[] = [];
+    const transport: MemoryTransport = { ...fakeMemoryTransport(), list: async () => list };
+    const render = (active: boolean) => act(async () => root.render(<MemoryList botId="nimbus" transport={transport} trash={fakeTrashTransport()} active={active} />));
+    await render(false);
+    expect(host.textContent).toContain(MEMORY_COPY.empty);
+    list = [{ path: 'nodes/people/sam.md', bytes: 3, modifiedMs: 1_700_000_300_000 }];
+    await render(false);
+    expect(titles()).toEqual([]);
+    await render(true);
+    await act(async () => {});
+    expect(titles()).toEqual(['sam']);
   });
 });

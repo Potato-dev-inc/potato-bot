@@ -122,7 +122,7 @@ export function LendPicker({ botName, transport, onClose, onLent }: LendPickerPr
           {LEND_COPY.pickerTitle}
         </h3>
         <p className="ck-sub ck-potato-lend-intro">{LEND_COPY.pickerIntro}</p>
-        {windows === null && <p className="ck-sub">{LEND_COPY.loading}</p>}
+        {windows === null && <p className="ck-loading ck-sub">{LEND_COPY.loading}</p>}
         {windows !== null && all.length === 0 && !error && <p className="ck-sub">{LEND_COPY.noWindows}</p>}
         <ul className="ck-potato-lend-choices" role="radiogroup" aria-label={LEND_COPY.pickerTitle}>
           {chat.map(choice)}

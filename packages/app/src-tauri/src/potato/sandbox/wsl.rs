@@ -115,6 +115,11 @@ impl SandboxName {
         Self("pm-sbx-main".to_string())
     }
 
+    /// The name of the Panacea computer: its own distro, so the Ubuntu one is never touched by it.
+    pub fn panacea() -> Self {
+        Self("pm-sbx-panacea".to_string())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -410,13 +415,18 @@ pub trait Pipe: Send {
 /// Carries out calls that passed the gate.
 pub trait Runner: Send + Sync {
     /// Starts the call and keeps its stdin and stdout for `Pipe`. A runner that cannot says so.
-    fn spawn_piped(&self, _call: &Prepared) -> Result<Box<dyn Pipe>, WslError> {
+    fn spawn_piped(&self, _call: &Prepared, _limits: PipeLimits) -> Result<Box<dyn Pipe>, WslError> {
         Err(WslError::Start("this runner cannot keep a pipe".to_string()))
     }
     /// Runs the call to its end (or its time limit). `on_line` gets each finished stdout line as it comes.
     fn run(&self, call: &Prepared, on_line: &mut dyn FnMut(&str)) -> Result<Output, WslError>;
     /// Starts the call and leaves it running.
     fn spawn(&self, call: &Prepared) -> Result<Box<dyn Holder>, WslError>;
+    /// Runs the call with the file `src` as its stdin, streamed in pieces. `on_sent` gets the bytes written so far. A runner
+    /// that cannot says so.
+    fn run_file(&self, _call: &Prepared, _src: &Path, _on_sent: &mut dyn FnMut(u64)) -> Result<Output, WslError> {
+        Err(WslError::Start("this runner cannot stream a file".to_string()))
+    }
 }
 
 fn gate(call: Call) -> Result<Prepared, WslError> {
@@ -443,12 +453,12 @@ pub fn run_streaming(runner: &dyn Runner, call: Call, on_line: &mut dyn FnMut(&s
     runner.run(&gate(call)?, on_line)
 }
 
-pub fn spawn_piped(runner: &dyn Runner, call: Call) -> Result<Box<dyn Pipe>, WslError> {
+pub fn spawn_piped(runner: &dyn Runner, call: Call, limits: PipeLimits) -> Result<Box<dyn Pipe>, WslError> {
     let prepared = gate(call)?;
     if !matches!(prepared.verb, Verb::Guest { .. }) {
         return Err(WslError::Refused("only a call into the distro can be left running"));
     }
-    runner.spawn_piped(&prepared)
+    runner.spawn_piped(&prepared, limits)
 }
 
 pub fn spawn_holder(runner: &dyn Runner, call: Call) -> Result<Box<dyn Holder>, WslError> {
@@ -457,6 +467,16 @@ pub fn spawn_holder(runner: &dyn Runner, call: Call) -> Result<Box<dyn Holder>, 
         return Err(WslError::Refused("only a call into the distro can be left running"));
     }
     runner.spawn(&prepared)
+}
+
+/// Like `run`, but the stdin is the file `src`, streamed as the program takes it (no whole-file buffer, so no `STDIN_CAP`).
+/// Only a call into the distro takes one.
+pub fn run_with_file(runner: &dyn Runner, call: Call, src: &Path, on_sent: &mut dyn FnMut(u64)) -> Result<Output, WslError> {
+    let prepared = gate(call)?;
+    if !matches!(prepared.verb, Verb::Guest { .. }) || prepared.stdin.is_some() {
+        return Err(WslError::Refused("only a call into the distro takes a file"));
+    }
+    runner.run_file(&prepared, src, on_sent)
 }
 
 // ---- the typed helpers ---------------------------------------------------------------------------
@@ -700,14 +720,28 @@ impl Wsl {
         self.run_call_streaming(call, on_line)
     }
 
+    /// Like `exec`, but the stdin is the file `src`, streamed (its bytes are never all in memory). `on_sent` gets the bytes sent so far.
+    pub fn exec_file(
+        &self,
+        name: &SandboxName,
+        user: GuestUser,
+        argv: &[&str],
+        src: &Path,
+        timeout: Duration,
+        on_sent: &mut dyn FnMut(u64),
+    ) -> Result<Output, WslError> {
+        let call = Self::guest_call(name, user, argv).timeout(timeout).cancel(self.cancel.clone());
+        run_with_file(self.runner(), call, src, on_sent)
+    }
+
     /// Starts a process inside the distro that never ends by itself (it keeps the distro up).
     pub fn spawn_holder(&self, name: &SandboxName) -> Result<Box<dyn Holder>, WslError> {
         spawn_holder(self.runner(), Self::guest_call(name, GuestUser::Root, &["/bin/sleep", "infinity"]))
     }
 
     /// Starts `argv` inside the distro as root and keeps the pipe to it (the host's only way into the secret hub).
-    pub fn spawn_piped_root(&self, name: &SandboxName, argv: &[&str]) -> Result<Box<dyn Pipe>, WslError> {
-        spawn_piped(self.runner(), Self::guest_call(name, GuestUser::Root, argv))
+    pub fn spawn_piped_root(&self, name: &SandboxName, argv: &[&str], limits: PipeLimits) -> Result<Box<dyn Pipe>, WslError> {
+        spawn_piped(self.runner(), Self::guest_call(name, GuestUser::Root, argv), limits)
     }
 
     /// The feature install, elevated. Only the button press makes a `Consent`.
@@ -766,6 +800,27 @@ impl LiveRunner {
         command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
         Ok(command)
     }
+}
+
+/// Reads a pipe to its end, keeping at most `cap` bytes (the rest is read and dropped).
+fn drain_capped(mut pipe: impl Read, cap: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = pipe.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        let room = cap.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..n.min(room)]);
+    }
+    kept
+}
+
+/// Kills a call's process tree and the process itself, then waits for it.
+fn kill_child(child: &mut std::process::Child) {
+    crate::pty::proc_tree::kill_process_tree(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 enum Chunk {
@@ -882,29 +937,82 @@ impl Runner for LiveRunner {
         Ok(Output { code: status.code(), stdout: stdout_bytes, stderr })
     }
 
-    fn spawn_piped(&self, call: &Prepared) -> Result<Box<dyn Pipe>, WslError> {
+    fn run_file(&self, call: &Prepared, src: &Path, on_sent: &mut dyn FnMut(u64)) -> Result<Output, WslError> {
+        let mut command = self.command(call)?;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut file = std::fs::File::open(src).map_err(|e| WslError::Start(e.to_string()))?;
+        let mut child = command.spawn().map_err(|e| WslError::Start(e.to_string()))?;
+        // The output is read on threads, so a full pipe can never stall the copy.
+        let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let _ = out_tx.send(drain_capped(stdout, OUTPUT_CAP));
+            });
+        }
+        let (err_tx, err_rx) = mpsc::channel::<Vec<u8>>();
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let _ = err_tx.send(drain_capped(stderr, OUTPUT_CAP / 8));
+            });
+        }
+        let deadline = Instant::now() + call.timeout;
+        let cancelled = || call.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst));
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut buf = vec![0u8; 256 * 1024];
+            let mut sent = 0u64;
+            loop {
+                if cancelled() {
+                    kill_child(&mut child);
+                    return Err(WslError::Cancelled);
+                }
+                if Instant::now() >= deadline {
+                    kill_child(&mut child);
+                    return Err(WslError::Timeout);
+                }
+                let n = match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) => {
+                        kill_child(&mut child);
+                        return Err(WslError::Start(e.to_string()));
+                    }
+                };
+                // The program stopped taking input: its exit code says why, and the size check catches a short copy.
+                if stdin.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+                sent += n as u64;
+                on_sent(sent);
+            }
+            // The stdin is dropped here: the program sees the end of the file.
+        }
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if cancelled() => {
+                    kill_child(&mut child);
+                    return Err(WslError::Cancelled);
+                }
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => {
+                    kill_child(&mut child);
+                    return Err(WslError::Timeout);
+                }
+                Err(e) => return Err(WslError::Start(e.to_string())),
+            }
+        };
+        let stdout = out_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+        let stderr = err_rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+        Ok(Output { code: status.code(), stdout, stderr })
+    }
+
+    fn spawn_piped(&self, call: &Prepared, limits: PipeLimits) -> Result<Box<dyn Pipe>, WslError> {
         let mut command = self.command(call)?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = command.spawn().map_err(|e| WslError::Start(e.to_string()))?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or_else(|| WslError::Start("no stdout".to_string()))?;
-        let (tx, rx) = mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            use std::io::BufRead;
-            let mut reader = std::io::BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if tx.send(line.trim_end_matches(['\r', '\n']).to_string()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
+        let rx = line_reader(stdout, limits);
         Ok(Box::new(LivePipe { child: Some(child), stdin, rx }))
     }
 
@@ -914,6 +1022,45 @@ impl Runner for LiveRunner {
         let child = command.spawn().map_err(|e| WslError::Start(e.to_string()))?;
         Ok(Box::new(LiveHolder { child: Some(child) }))
     }
+}
+
+/// How much a program in the computer may make the host hold: the longest line, and how many lines wait. A root program there cannot
+/// grow the host's memory past these; a longer line ends the pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipeLimits {
+    pub line_max: usize,
+    pub queue: usize,
+}
+
+impl PipeLimits {
+    /// The key relay: pieces of 64 KB of body (about 88 KB in base64).
+    pub const RELAY: PipeLimits = PipeLimits { line_max: 256 * 1024, queue: 256 };
+    /// The secret hub: one answer (a screen or a file) is on one line, up to about 4 MB, and the host asks one thing at a time.
+    pub const HUB: PipeLimits = PipeLimits { line_max: 8 * 1024 * 1024, queue: 8 };
+}
+
+/// Reads `stdout` line by line on its own thread. A line longer than `line_max` (or a broken stream) ends it, and the receiver then
+/// reports the pipe closed.
+pub(super) fn line_reader(stdout: impl std::io::Read + Send + 'static, limits: PipeLimits) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::sync_channel::<String>(limits.queue);
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read};
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match (&mut reader).take(limits.line_max as u64 + 1).read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.len() > limits.line_max => break,
+                Ok(_) => {
+                    if tx.send(line.trim_end_matches(['\r', '\n']).to_string()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
 }
 
 struct LivePipe {

@@ -241,6 +241,13 @@ fn bad_answers(message: &str) -> SandboxError {
 /// recipes; without one only the install's own checks apply (`InstallOptions::validate`).
 pub fn to_options(name: &SandboxName, answers: &WizardAnswers, menu: Option<&[RecipeView]>) -> SbxResult<InstallOptions> {
     let desktop = Desktop::parse(&answers.look).ok_or_else(|| bad_answers("Pick how the desktop should look."))?;
+    if desktop == Desktop::Panacea {
+        // Panacea alone: its own distro, no recipes, so no uses or options to check.
+        let mut options = InstallOptions::new(desktop.distro(), desktop);
+        options.snapshot = answers.reset_point;
+        options.validate()?;
+        return Ok(options);
+    }
     let mut options = InstallOptions::new(name.clone(), desktop);
     options.snapshot = answers.reset_point;
     for use_ in &answers.uses {
@@ -385,9 +392,11 @@ impl Manager {
         let install = self.inner.lock().install.clone();
         let (disk_bytes, has_reset_point, reset_point_bytes) = match &self.layout {
             Some(layout) => {
-                let tar = layout.snapshot_path(&self.name, BASE_SNAPSHOT);
+                // The computer in use (Panacea has a distro of its own), else the main one.
+                let name = SandboxName::new(&status.name).unwrap_or_else(|_| self.name.clone());
+                let tar = layout.snapshot_path(&name, BASE_SNAPSHOT);
                 let size = tar.as_ref().and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()).map(|m| m.len());
-                (Self::folder_bytes(&layout.distro_dir(&self.name)), size.is_some(), size)
+                (Self::folder_bytes(&layout.distro_dir(&name)), size.is_some(), size)
             }
             None => (None, false, None),
         };
@@ -568,6 +577,18 @@ impl Manager {
         }
         let _lane = self.claim()?;
         let result = self.sandbox.switch_desktop(word);
+        self.after();
+        result
+    }
+
+    /// Removes the Panacea computer alone (the Ubuntu computer stays). It is refused while an install or a switch is going on.
+    pub fn remove_desktop(self: &Arc<Self>, word: &str) -> SbxResult<()> {
+        let word = word.trim();
+        if Desktop::parse(word) != Some(Desktop::Panacea) {
+            return Err(bad_answers("Only Panacea can be removed on its own."));
+        }
+        let _lane = self.claim()?;
+        let result = self.sandbox.remove_desktop(word);
         self.after();
         result
     }

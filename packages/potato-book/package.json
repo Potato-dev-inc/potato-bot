@@ -1,0 +1,14 @@
+{
+  "name": "potato-book",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Potato Bot address book + Discord sign-in Worker (Cloudflare). No runtime dependencies.",
+  "scripts": {
+    "test": "node --test",
+    "e2e": "node --test test/e2e-local.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "4.20260730.0"
+  }
+}

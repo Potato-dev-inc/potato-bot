@@ -1,7 +1,7 @@
 // The companion's face (SPEC-1028 section 10): one of the eight dot bitmaps in avatars.ts, with the overlay and
 // the motion of its state. Monochrome: every dot is currentColor, so the face follows the text colour in light and
 // dark mode. Under prefers-reduced-motion no motion class is rendered, and the blink timer does not run.
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { AvatarId, CompanionState } from '../../lib/companion';
 import { stateWord } from '../../lib/companion';
 import { AVATARS, GRID, parseBitmap } from './avatars';
@@ -61,7 +61,7 @@ export function usePrefersReducedMotion(): boolean {
 }
 
 /** Whether the eyes are closed for a blink right now. Runs only while `active`: a random 4 to 7 s wait, then 120 ms. */
-function useBlink(active: boolean): boolean {
+function useBlink(active: boolean, face: RefObject<SVGSVGElement>): boolean {
   const [blink, setBlink] = useState(false);
   useEffect(() => {
     if (!active) return;
@@ -70,6 +70,8 @@ function useBlink(active: boolean): boolean {
     const schedule = (): void => {
       const wait = BLINK_MIN_MS + Math.random() * (BLINK_MAX_MS - BLINK_MIN_MS);
       openTimer = setTimeout(() => {
+        // Not drawn (the page sits hidden under Settings, or the window is in the background): skip the blink, no re-render.
+        if (document.hidden || face.current?.closest('[hidden]')) return schedule();
         setBlink(true);
         closeTimer = setTimeout(() => {
           setBlink(false);
@@ -82,7 +84,7 @@ function useBlink(active: boolean): boolean {
       clearTimeout(openTimer);
       clearTimeout(closeTimer);
     };
-  }, [active]);
+  }, [active, face]);
   return blink;
 }
 
@@ -101,36 +103,45 @@ const cell = (c: number, r: number): { cx: number; cy: number } => ({ cx: c + 0.
 export function Avatar({ id, size, state, name, className }: AvatarProps): JSX.Element {
   const def = AVATARS[id];
   const reduced = usePrefersReducedMotion();
-  const blinking = useBlink(state === 'idle' && !reduced);
+  const face = useRef<SVGSVGElement>(null);
+  const blinking = useBlink(state === 'idle' && !reduced, face);
   const cells = useMemo(() => parseBitmap(def.rows), [def]);
   const small = size < SMALL_PX;
   const eyesClosed = state === 'sleeping' || state === 'stopped' || blinking;
   const move = (cls: string): string | undefined => (reduced ? undefined : cls);
 
-  const body: JSX.Element[] = [];
-  cells.forEach((row, r) => {
-    row.forEach((kind, c) => {
-      if (kind === 'empty') return;
-      const motion = state === 'starting' ? move('ca-move-row') : undefined;
-      const style: CSSProperties | undefined = motion ? { animationDelay: `${(GRID - 1 - r) * ROW_STEP_MS}ms` } : undefined;
-      // An open eye of a `hole` face is a gap in the dense body. A thin ring marks it, so it reads at 96 px.
-      if (kind === 'eye' && !eyesClosed && def.eyes === 'hole') {
-        const ringClasses = ['ca-eye-ring', motion].filter(Boolean).join(' ');
-        body.push(<circle key={`${r}-${c}`} {...cell(c, r)} r={EYE_RING_R} className={ringClasses} style={style} />);
-        return;
-      }
-      // `+` cells and closed eyes are dim dots; below SMALL_PX they become solid dots at half opacity.
-      const dimmed = kind === 'dim' || (kind === 'eye' && eyesClosed);
-      const classes = ['ca-dot'];
-      let opacity: number | undefined;
-      if (dimmed) {
-        if (small) opacity = SMALL_DIM_OPACITY;
-        else classes.push('ca-dim');
-      }
-      if (motion) classes.push(motion);
-      body.push(<circle key={`${r}-${c}`} {...cell(c, r)} r={DOT_R} className={classes.join(' ')} opacity={opacity} style={style} />);
+  // The dots are built once per look. A blink only changes the few eye cells, so the rest keeps the same elements and
+  // React skips them (a list of 200 faces blinking at random would redraw every dot of every face otherwise).
+  const dots = (eyes: boolean): JSX.Element[] => {
+    const out: JSX.Element[] = [];
+    cells.forEach((row, r) => {
+      row.forEach((kind, c) => {
+        if (kind === 'empty' || (kind === 'eye') !== eyes) return;
+        const motion = state === 'starting' ? move('ca-move-row') : undefined;
+        const style: CSSProperties | undefined = motion ? { animationDelay: `${(GRID - 1 - r) * ROW_STEP_MS}ms` } : undefined;
+        // An open eye of a `hole` face is a gap in the dense body. A thin ring marks it, so it reads at 96 px.
+        if (kind === 'eye' && !eyesClosed && def.eyes === 'hole') {
+          const ringClasses = ['ca-eye-ring', motion].filter(Boolean).join(' ');
+          out.push(<circle key={`${r}-${c}`} {...cell(c, r)} r={EYE_RING_R} className={ringClasses} style={style} />);
+          return;
+        }
+        // `+` cells and closed eyes are dim dots; below SMALL_PX they become solid dots at half opacity.
+        const dimmed = kind === 'dim' || (kind === 'eye' && eyesClosed);
+        const classes = ['ca-dot'];
+        let opacity: number | undefined;
+        if (dimmed) {
+          if (small) opacity = SMALL_DIM_OPACITY;
+          else classes.push('ca-dim');
+        }
+        if (motion) classes.push(motion);
+        out.push(<circle key={`${r}-${c}`} {...cell(c, r)} r={DOT_R} className={classes.join(' ')} opacity={opacity} style={style} />);
+      });
     });
-  });
+    return out;
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `dots(false)` reads only these (eyesClosed is for the eye cells)
+  const body = useMemo(() => dots(false), [cells, state, small, reduced]);
+  const eyes = dots(true);
 
   const overlay: JSX.Element[] = [];
   const dot = (key: string, c: number, r: number, cls: string, style?: CSSProperties): JSX.Element => (
@@ -157,6 +168,7 @@ export function Avatar({ id, size, state, name, className }: AvatarProps): JSX.E
 
   return (
     <svg
+      ref={face}
       role="img"
       aria-label={`${name ?? def.name}, ${stateWord(state)}`}
       focusable="false"
@@ -166,7 +178,10 @@ export function Avatar({ id, size, state, name, className }: AvatarProps): JSX.E
       height={(size * GRID) / VIEW_W}
       viewBox={`0 0 ${VIEW_W} ${GRID}`}
     >
-      <g className={bodyClass || undefined}>{body}</g>
+      <g className={bodyClass || undefined}>
+        {body}
+        {eyes}
+      </g>
       {overlay.length > 0 ? <g>{overlay}</g> : null}
     </svg>
   );

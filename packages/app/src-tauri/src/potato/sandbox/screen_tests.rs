@@ -21,6 +21,8 @@ struct TestSource {
     secrets: Mutex<Option<Arc<ScreenSecrets>>>,
     fail: Mutex<Option<SandboxError>>,
     name_asked: AtomicU64,
+    /// A token-gated computer (Panacea): the view-only websocket port.
+    view_only: Mutex<Option<u16>>,
 }
 
 impl TestSource {
@@ -31,6 +33,7 @@ impl TestSource {
             secrets: Mutex::new(Some(Arc::new(ScreenSecrets::generate()))),
             fail: Mutex::new(None),
             name_asked: AtomicU64::new(0),
+            view_only: Mutex::new(None),
         })
     }
 
@@ -49,7 +52,7 @@ impl ScreenSource for TestSource {
         if let Some(e) = self.fail.lock().take() {
             return Err(e);
         }
-        Ok(ScreenTarget { view_port: PORT, generation: self.generation.load(Ordering::SeqCst), passwords: self.secrets.lock().clone() })
+        Ok(ScreenTarget { view_port: PORT, generation: self.generation.load(Ordering::SeqCst), passwords: self.secrets.lock().clone(), view_only_port: *self.view_only.lock() })
     }
 }
 
@@ -118,6 +121,50 @@ fn a_view_link_opens_and_points_at_the_view_port() {
     assert_eq!(grant.claims.b, "fish");
     assert_eq!(grant.claims.s, "pm-sbx-main");
     assert_eq!(grant.claims.x, T0 + LINK_TTL_MS);
+}
+
+#[test]
+fn a_token_gated_screen_sends_each_link_to_its_own_port_with_its_own_password() {
+    let r = rig();
+    *r.source.view_only.lock() = Some(PORT + 10);
+    let secrets = r.source.secrets();
+    let view = r.hub.open(&r.view(&app()), &app()).expect("view opens");
+    assert_eq!(view.port, PORT + 10, "a view link uses the view-only websocket");
+    assert_eq!(view.token.as_ref().map(|t| t.as_str()), Some(secrets.view().expose()));
+    let control = r.hub.open(&r.control(&app()), &app()).expect("control opens");
+    assert_eq!(control.port, PORT, "a control link uses the control websocket");
+    assert_eq!(control.token.as_ref().map(|t| t.as_str()), Some(secrets.control().expose()));
+    assert_ne!(view.token, control.token);
+    assert_eq!(format!("{:?}", view.token), "Some(RelayToken(..))", "the token prints nothing");
+}
+
+#[test]
+fn a_token_gated_link_carries_no_password_and_a_password_page_link_still_does() {
+    let r = rig();
+    let secrets = r.source.secrets();
+    let plain = r.hub.link("fish", Mode::View, &app(), "").expect("link").into_inner();
+    assert!(plain.contains(&format!("#vnc={}", secrets.view().expose())));
+    *r.source.view_only.lock() = Some(PORT + 10);
+    let gated = r.hub.link("fish", Mode::View, &app(), "").expect("link").into_inner();
+    assert!(gated.ends_with("#gated=1"), "{gated}");
+    assert!(!gated.contains(secrets.view().expose()) && !gated.contains("vnc="));
+}
+
+#[test]
+fn a_screen_with_a_password_page_has_no_relay_token() {
+    let r = rig();
+    let grant = r.hub.open(&r.view(&app()), &app()).expect("opens");
+    assert_eq!(grant.token, None);
+    assert_eq!(grant.port, PORT);
+}
+
+#[test]
+fn a_token_gated_screen_that_is_not_running_gives_no_grant() {
+    let r = rig();
+    *r.source.view_only.lock() = Some(PORT + 10);
+    let sealed = r.view(&app());
+    *r.source.secrets.lock() = None;
+    assert!(r.hub.open(&sealed, &app()).is_err());
 }
 
 #[test]

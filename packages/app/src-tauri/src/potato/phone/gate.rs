@@ -9,7 +9,8 @@
 //! 4. Only the app files, `/api/health`, `/api/hello` and `/api/pair` are open. Every other path needs a device
 //!    token (`Authorization: Bearer`), whoever the caller is and wherever the request came from. Loopback is
 //!    NOT trust here: the tunnel program and any local forwarder arrive from 127.0.0.1. Forwarder headers are
-//!    never a reason to trust a request; they only put it on a tighter rate limit.
+//!    never a reason to trust a request; they only put it on a tighter rate limit. Wrong tokens are limited per
+//!    caller, right ones per phone (see `check_device`), so one busy phone never locks itself out through a tunnel.
 //! 5. The token's abilities (watch, type, answer, control) must cover the route.
 
 use std::path::PathBuf;
@@ -71,6 +72,10 @@ pub trait Env: Send + Sync {
         None
     }
     fn pc_name(&self) -> String;
+    /// The theme the PC app is showing ("dark", "pastel", ...), so the phone can follow it.
+    fn theme(&self) -> String {
+        "dark".into()
+    }
     /// Every origin a phone may try, best first.
     fn candidates(&self) -> Vec<String>;
     fn hosts(&self) -> net::Hosts;
@@ -86,6 +91,10 @@ pub trait Env: Send + Sync {
     fn screen_hub(&self) -> Arc<crate::potato::sandbox::screen::ScreenHub> {
         crate::potato::sandbox::screen::hub().clone()
     }
+    /// The Discord sign-in door's ticket checker, when this build has it. Tests bring their own.
+    fn discord(&self) -> Option<Arc<super::discord::DiscordGate>> {
+        None
+    }
     /// The folder with the screen viewer (`embed.html`, `novnc/`), when this install has it.
     fn viewer_dir(&self) -> Option<PathBuf> {
         crate::potato::sandbox::screen_live::viewer_dir()
@@ -99,6 +108,7 @@ pub struct Ctx {
     pub changes: Arc<Changes>,
     /// The folder with `index.html`, `app.js`, ...
     pub assets: Option<PathBuf>,
+    pub sign_in: super::sign_in::SignIn,
 }
 
 /// Who a rate limit is counted against. A tunnel hides the phone's address behind loopback, so when the
@@ -124,7 +134,7 @@ pub(super) fn security_headers(mut r: Response, html: bool) -> Response {
     if html {
         r = r.with(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' http: https: ws: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http: https: ws: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         );
     }
     r
@@ -164,7 +174,8 @@ fn with_cors(mut r: Response, cors: &Option<String>) -> Response {
             .with("Vary", "Origin")
             .with("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Potato-Phone")
             .with("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            .with("Access-Control-Max-Age", "600");
+            .with("Access-Control-Max-Age", "600")
+            .with("Access-Control-Expose-Headers", "Retry-After, X-Potato-Rate");
     }
     r
 }
@@ -184,6 +195,7 @@ pub fn dispatch(ctx: &Ctx, req: &Request) -> Response {
     };
     let response = match api {
         Some(path) => dispatch_api(ctx, req, &path, &cors),
+        None if req.path == "/_pm/discord-login" => super::discord::login(ctx, req),
         None => serve_static(ctx, req),
     };
     with_cors(security_headers(response, req.path == "/" || req.path.ends_with(".html")), &cors)
@@ -205,23 +217,29 @@ fn dispatch_api(ctx: &Ctx, req: &Request, path: &str, cors: &Option<String>) -> 
         ("GET", ["health"]) => return json_ok(json!({ "ok": true, "app": "potato-phone", "v": 1 })),
         ("POST", ["hello"]) => return hello(ctx, req, fwd, now),
         ("POST", ["pair"]) => return pair(ctx, req, fwd, now),
+        ("POST", ["discord", "exchange"]) => return super::discord::exchange(ctx, req),
         _ => {}
     }
     // Everything else: a device token, from anyone, from anywhere.
-    let (limit, window) = if fwd { (30, 60_000) } else { (120, 60_000) };
     let Some(token) = bearer(req) else {
-        // No token is cheap to refuse, but a flood of wrong ones is counted.
+        // No token is cheap to refuse and tells a guesser nothing, so it is not counted.
         return Response::error(401, "unpaired", "This phone is not paired. Scan the QR on your PC.");
     };
-    if !ctx.limiter.allow(&format!("auth:{}", client_key(req)), limit, window, now) {
-        return Response::error(429, "rate_limited", "Too many tries. Wait a minute.");
-    }
-    let check = ctx.pairing.lock().check_token(&token);
-    let (device_id, caps) = match check {
-        TokenCheck::Valid { device_id, caps } => (device_id, caps),
-        TokenCheck::Expired { .. } => return Response::error(401, "unpaired", "This phone was signed out after 30 days. Scan the QR on your PC again."),
-        TokenCheck::Unknown => return Response::error(401, "unpaired", "This phone is not paired. Scan the QR on your PC."),
+    let (device_id, caps) = match check_device(ctx, req, &token, now) {
+        Ok(d) => d,
+        Err(r) => return r,
     };
+    // A file is a whole download each time (no ranges): its own, lower budget per phone.
+    if let ["bots", _, "file", _] = segments.as_slice() {
+        if let Err(ms) = ctx.limiter.hit(&format!("file:{device_id}"), FILE_PER_DEVICE, RATE_WINDOW_MS, now) {
+            return too_many(ms);
+        }
+    }
+    if changes_state {
+        if let Err(ms) = ctx.limiter.hit(&format!("write:{device_id}"), WRITES_PER_DEVICE, RATE_WINDOW_MS, now) {
+            return too_many(ms);
+        }
+    }
     let need = super::api::need_for(req, &segments);
     if let Some(cap) = need {
         if !caps.has(cap) {
@@ -229,6 +247,52 @@ fn dispatch_api(ctx: &Ctx, req: &Request, path: &str, cors: &Option<String>) -> 
         }
     }
     super::api::route(ctx, req, &segments, &Caller { device_id, caps })
+}
+
+const RATE_WINDOW_MS: u64 = 60_000;
+/// Wrong or expired tokens per caller per minute (tighter through a tunnel). Only failures count, so a paired phone's
+/// own traffic never uses this up; it is checked BEFORE the token, so a caller over it learns nothing from more guesses.
+const FAILS_PER_CALLER: (usize, usize) = (20, 60);
+/// Requests per paired phone per minute. A busy chat through a tunnel (long poll + chat + list per change, pictures,
+/// persona, steps) stays well under it; a stolen token is still held to 10 a second.
+pub(super) const REQUESTS_PER_DEVICE: usize = 600;
+/// Whole-file downloads per phone per minute.
+pub(super) const FILE_PER_DEVICE: usize = 60;
+/// Requests that change something (send, answer, stop, ...) per phone per minute, like the old direct limit.
+pub(super) const WRITES_PER_DEVICE: usize = 120;
+
+/// A 429 that says when to come back.
+pub(super) fn too_many(wait_ms: u64) -> Response {
+    Response::error(429, "rate_limited", "Too many tries. Wait a minute.").with("Retry-After", &wait_ms.div_ceil(1000).max(1).to_string())
+}
+
+/// A 429 that holds the whole phone (every route), so the page waits before sending anything at all.
+fn phone_too_many(wait_ms: u64) -> Response {
+    too_many(wait_ms).with("X-Potato-Rate", "phone")
+}
+
+/// The token check every authed route (and the event socket) goes through. Wrong tokens are counted against the
+/// caller (`authfail:`), right ones against their phone (`dev:`).
+pub(super) fn check_device(ctx: &Ctx, req: &Request, token: &str, now: u64) -> Result<(String, Caps), Response> {
+    let fails = format!("authfail:{}", client_key(req));
+    let fail_limit = if req.forwarded() { FAILS_PER_CALLER.0 } else { FAILS_PER_CALLER.1 };
+    // Counted first and given back for a right token, so parallel guesses cannot all slip past the count.
+    ctx.limiter.hit(&fails, fail_limit, RATE_WINDOW_MS, now).map_err(phone_too_many)?;
+    let check = ctx.pairing.lock().check_token(token);
+    let (device_id, caps) = match check {
+        TokenCheck::Valid { device_id, caps } => {
+            ctx.limiter.undo(&fails, now);
+            (device_id, caps)
+        }
+        other => {
+            return Err(match other {
+                TokenCheck::Expired { .. } => Response::error(401, "unpaired", "This phone was signed out after 30 days. Scan the QR on your PC again."),
+                _ => Response::error(401, "unpaired", "This phone is not paired. Scan the QR on your PC."),
+            });
+        }
+    };
+    ctx.limiter.hit(&format!("dev:{device_id}"), REQUESTS_PER_DEVICE, RATE_WINDOW_MS, now).map_err(phone_too_many)?;
+    Ok((device_id, caps))
 }
 
 pub struct Caller {
@@ -293,6 +357,10 @@ fn pair(ctx: &Ctx, req: &Request, fwd: bool, now: u64) -> Response {
     let outcome = ctx.pairing.lock().redeem_phone_code(code, name);
     match outcome {
         Ok(grant) => {
+            // A new phone starts with the control yes saved in its record: the hub (what the API checks) must know it too.
+            if !grant.relinked {
+                ctx.env.screen_hub().allow_phone_control(&grant.device_id);
+            }
             crate::audit::record(
                 crate::audit::Kind::Pairing,
                 crate::audit::Who::Device(Some(grant.device_id.clone())),

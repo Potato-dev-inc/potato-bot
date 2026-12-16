@@ -977,3 +977,22 @@ fn an_adapter_that_never_answers_the_start_fails_in_time_and_leaves_no_process()
     assert!(error.fallback, "the terminal can run the agent instead");
     assert!(registry.lock().list().is_empty(), "no pane is left behind");
 }
+
+#[test]
+fn a_bots_saved_model_starts_the_chat_and_one_that_is_gone_is_a_plain_notice() {
+    use super::default_model::{apply_with, LastPicked};
+    let rig = Rig::new("");
+    let store = LastPicked::at(std::env::temp_dir().join(format!("pm-last-model-{}.json", uuid::Uuid::new_v4())));
+    let in_use = || super::choice::current_model(&rig.chat.session().snapshot().config_options);
+    assert_eq!(in_use().as_deref(), Some("a"));
+    apply_with(&rig.chat, &store, None, Some("b"));
+    assert_eq!(in_use().as_deref(), Some("b"), "the bot's model is set");
+    assert_eq!(rig.chat.state()["choiceWarnings"], json!([]));
+    // A model the agent no longer offers: nothing is sent, the agent keeps its own, and the chat says so.
+    apply_with(&rig.chat, &store, None, Some("gone"));
+    assert_eq!(in_use().as_deref(), Some("b"));
+    assert!(rig.chat.state()["choiceWarnings"][0].as_str().unwrap().contains("gone"));
+    // The request's model beats the bot's.
+    apply_with(&rig.chat, &store, Some("a"), Some("b"));
+    assert_eq!(in_use().as_deref(), Some("a"));
+}

@@ -26,6 +26,7 @@
 use std::time::Duration;
 
 use super::login::{self, Done, Request};
+use super::pay::{self, PayRequest};
 use super::sandbox::browser;
 use super::sandbox::lease::{Holder, LeaseError};
 use super::sandbox_calls::{run_id, CallError, Calls, Port};
@@ -82,6 +83,24 @@ impl Calls {
 
     /// Fills the sign-in form in the browser's front tab and submits it. See the file header.
     pub fn login_fill(&self, port: &Port, bot: &str, conversation: &str, request: Request) -> Result<Done, CallError> {
+        // No quiet step for a sign-in: it would stop the bot's other programs in the middle of a two-step sign-in, and it can refuse.
+        self.held(port, bot, conversation, false, |port| self.fill_held(port, request))
+    }
+
+    /// Fills the card boxes of a payment form in the front tab, submits it and clears the boxes: the same held window as a
+    /// sign-in (steps 1 to 5 in the file header), so the bot cannot look at the screen while the number is in the page.
+    pub fn pay_fill(&self, port: &Port, bot: &str, conversation: &str, request: PayRequest) -> Result<(), CallError> {
+        self.held(port, bot, conversation, true, |port| {
+            let actual = port.sandbox.browser(&browser::origin_args()).ok().and_then(|raw| login::parse_origin_reply(&raw));
+            login::check_front_exact(&request.origin, actual.as_deref()).map_err(from_login)?;
+            // The card is on its way to the page from here: a timeout or a killed tool may have sent the form, so it is PAY_UNSURE.
+            let raw = port.sandbox.browser_pay(request.stdin_bytes()).unwrap_or_default();
+            pay::parse_pay_reply(&raw).map_err(from_login)
+        })
+    }
+
+    /// Steps 1 to 5 of the file header around `work`.
+    fn held<T>(&self, port: &Port, bot: &str, conversation: &str, quiet: bool, work: impl FnOnce(&Port) -> Result<T, CallError>) -> Result<T, CallError> {
         let _busy = Busy::enter(&self.login_busy)?;
         let Some(_one) = self.serial.try_lock_for(WAIT_FOR_RUNNING_CALL) else {
             return Err(CallError::new("LOGIN_SCREEN_BUSY", "The bot is in the middle of something on the computer. Try Sign in again in a moment."));
@@ -105,13 +124,22 @@ impl Calls {
         };
 
         let _lent = Lent { lease: &port.lease, id: took_it.then_some(lease_id) };
-        self.fill_held(port, request)
+        // A payment: with new calls blocked, stop every program the bot left running (they run as the browser's own user and
+        // could read the page or its control port while the app fills); a computer that cannot do that is not filled.
+        if quiet {
+            port.sandbox.quiet_for_fill().map_err(CallError::from)?;
+        }
+        work(port)
     }
 
-    fn fill_held(&self, port: &Port, request: Request) -> Result<Done, CallError> {
+    fn fill_held(&self, port: &Port, mut request: Request) -> Result<Done, CallError> {
         // The host reads the real origin of the front tab, and compares it itself, before the password goes anywhere.
         let actual = port.sandbox.browser(&browser::origin_args()).ok().and_then(|raw| login::parse_origin_reply(&raw));
         login::check_front(&request.origin, actual.as_deref()).map_err(from_login)?;
+        // The page tool checks the origin again inside the page, exactly: hand it the origin that is really in front (the www twin).
+        if let Some(front) = actual {
+            request.origin = front;
+        }
 
         let reply = port.sandbox.browser_login(request.stdin_bytes());
         // `request` (and the password in it) is dropped, and wiped, at the end of this function.
@@ -126,6 +154,13 @@ impl Calls {
         };
         let args = browser::forget_args(origin).map_err(CallError::from)?;
         let raw = port.sandbox.browser(&args)?;
-        login::parse_forget_reply(&raw).map_err(from_login)
+        let mut cleared = login::parse_forget_reply(&raw).map_err(from_login)?;
+        // A sign-in may have landed on the www twin: its cookies and storage go too.
+        if let Some(twin) = login::www_twin(origin) {
+            let args = browser::forget_args(&twin).map_err(CallError::from)?;
+            let raw = port.sandbox.browser(&args)?;
+            cleared += login::parse_forget_reply(&raw).map_err(from_login)?;
+        }
+        Ok(cleared)
     }
 }

@@ -51,7 +51,7 @@ const calls = (method: string) => fake.calls.filter((c) => c.method === method);
 describe('Settings > Potato Bot', () => {
   it('shows every row, in the order of the spec, with the exact copy', async () => {
     await mount();
-    expect([...m.host.querySelectorAll('[data-row]')].map((el) => el.getAttribute('data-row'))).toEqual(['potato-bot', 'potato-groups-labs', 'potato-models', 'potato-recently-deleted', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-connectors', 'potato-mcp', 'potato-usage']);
+    expect([...m.host.querySelectorAll('[data-row]')].map((el) => el.getAttribute('data-row'))).toEqual(['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs']);
     for (const text of ['Potato Bot', 'Models and fallbacks', 'DeepSeek key', 'Check key', 'Default persona', 'Daily limit', 'Usage']) {
       expect(hasText(m.host, text), text).toBe(true);
     }
@@ -92,6 +92,29 @@ describe('Settings > Potato Bot', () => {
     await settle(4);
     expect(api.removeCalls).toEqual(['deepseek_api_key']);
     expect(m.host.textContent).toContain('Not set.');
+  });
+
+  it('Remove asks first: No keeps the key, Yes removes it and shows Saved', async () => {
+    await mount();
+    m.env.confirm.mockResolvedValueOnce(false);
+    await click(buttonByText(m.host, 'Remove'));
+    await settle(4);
+    expect(api.removeCalls).toEqual([]);
+    await click(buttonByText(m.host, 'Remove'));
+    await settle(4);
+    expect(m.env.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Remove the DeepSeek key?' }));
+    expect(api.removeCalls).toEqual(['deepseek_api_key']);
+    expect(m.env.markSaved).toHaveBeenCalled();
+  });
+
+  it('a typed key shows the Saved tick', async () => {
+    stored = { set: false, last4: null };
+    await mount();
+    const field = byLabel<HTMLInputElement>(m.host, 'DeepSeek key')!;
+    await typeInto(field, SECRET);
+    await blur(field);
+    await settle(4);
+    expect(m.env.markSaved).toHaveBeenCalled();
   });
 
   it('the switch is the kill switch: it saves potato_bot_enabled, and only that', async () => {
@@ -136,12 +159,22 @@ describe('Settings > Potato Bot', () => {
     expect(field.value).toBe('0.05');
   });
 
-  it('computer actions per day shows 500, saves the typed value and stays between 10 and 5000', async () => {
+  it('has a No sleep switch next to Computer mode, off by default, with its hint', async () => {
+    await mount();
+    const rows = [...m.host.querySelectorAll('[data-row]')].map((el) => el.getAttribute('data-row'));
+    expect(rows.indexOf('potato-no-sleep')).toBe(rows.indexOf('potato-computer-mode') + 1);
+    const sw = byLabel<HTMLElement>(m.host, 'No sleep')!;
+    expect(sw).toBeTruthy();
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    expect(hasText(m.host, "Keeps this PC and the bot's computer awake.")).toBe(true);
+  });
+
+  it('computer actions per day shows 3000, saves the typed value and stays between 10 and 20000', async () => {
     await mount();
     const field = byLabel<HTMLInputElement>(m.host, 'Computer actions per day')!;
-    expect(field.value).toBe('500');
+    expect(field.value).toBe('3000');
     expect(field.min).toBe('10');
-    expect(field.max).toBe('5000');
+    expect(field.max).toBe('20000');
     expect(hasText(m.host, 'Every command, file read and screenshot counts.')).toBe(true);
     const saved = async (typed: string) => {
       await typeInto(field, typed);
@@ -150,8 +183,8 @@ describe('Settings > Potato Bot', () => {
       return calls('settingsSet').at(-1)?.args[0] as { sandboxActionsPerDay: number };
     };
     expect((await saved('1200')).sandboxActionsPerDay).toBe(1200);
-    expect((await saved('99999')).sandboxActionsPerDay).toBe(5000);
-    expect(field.value).toBe('5000');
+    expect((await saved('99999')).sandboxActionsPerDay).toBe(20000);
+    expect(field.value).toBe('20000');
     expect((await saved('3')).sandboxActionsPerDay).toBe(10);
     expect(field.value).toBe('10');
   });
@@ -205,9 +238,9 @@ describe('Settings > Potato Bot', () => {
 
 describe('the Potato Bot section in the catalog', () => {
   it('is always shown: Potato Bot is the product', () => {
-    expect(SECTIONS.map((s) => s.id)).toEqual(['potato', 'phone']);
-    expect(visibleSections(SECTIONS, null).map((s) => s.id)).toEqual(['potato', 'phone']);
-    expect(visibleSections(SECTIONS, { potato_bot_enabled: false }).map((s) => s.id)).toEqual(['potato', 'phone']);
+    expect(SECTIONS.map((s) => s.id)).toEqual(['potato', 'phone', 'vault']);
+    expect(visibleSections(SECTIONS, null).map((s) => s.id)).toEqual(['potato', 'phone', 'vault']);
+    expect(visibleSections(SECTIONS, { potato_bot_enabled: false }).map((s) => s.id)).toEqual(['potato', 'phone', 'vault']);
   });
 });
 
@@ -223,5 +256,15 @@ describe('a computer with no secure storage', () => {
     expect(api.setCalls).toEqual([]);
     expect(m.host.textContent).toContain('keeps its key only in the system keychain');
     expect(m.host.textContent).not.toContain(SECRET);
+  });
+});
+
+describe('before the settings are read', () => {
+  it('shows Loading instead of the default values, then Try again when the read fails', async () => {
+    fake.settingsGet = () => Promise.reject(new Error('The engine is not answering.'));
+    await mount();
+    expect(byLabel(m.host, 'Daily limit in dollars')).toBeNull();
+    expect(byLabel(m.host, 'Computer actions per day')).toBeNull();
+    expect(buttonByText(m.host, 'Could not load. Try again')).not.toBeNull();
   });
 });

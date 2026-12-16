@@ -8,31 +8,39 @@ import {
   cronRunWords,
   DEFAULT_ROUTINE_FORM,
   ROUTINE_COPY,
+  formClockNote,
+  formWhenWords,
   type RoutineFormValues,
   type RoutineFreq,
   watchIsAddress,
   type RoutineView,
   type RoutinesTransport,
 } from '../../../lib/potato-routines';
+import { t } from '../../../lib/i18n';
 
 export interface RoutineFormProps {
   botId: string;
   transport: RoutinesTransport;
   onSaved: (routine: RoutineView) => void;
   onCancel: () => void;
+  /** Fills the form when it opens (an example from the empty list). */
+  initial?: Partial<RoutineFormValues>;
+  /** Edit this routine instead of making a new one. */
+  editing?: RoutineView;
 }
 
-const FREQ_OPTIONS: readonly { value: RoutineFreq; label: string }[] = [
-  { value: 'hourly', label: 'Every hour' },
-  { value: 'daily', label: 'Every day' },
-  { value: 'weekdays', label: 'Weekdays' },
-  { value: 'every', label: 'Every few minutes' },
-  { value: 'once', label: 'Once' },
-  { value: 'cron', label: 'Cron (advanced)' },
+// A function, not a constant: the labels follow the language at the time of drawing.
+const freqOptions = (): readonly { value: RoutineFreq; label: string }[] => [
+  { value: 'hourly', label: t('Every hour') },
+  { value: 'daily', label: t('Every day') },
+  { value: 'weekdays', label: t('Weekdays') },
+  { value: 'every', label: t('Every few minutes') },
+  { value: 'once', label: t('Once') },
+  { value: 'cron', label: t('Cron (advanced)') },
 ];
 
-export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineFormProps) {
-  const [values, setValues] = useState<RoutineFormValues>(DEFAULT_ROUTINE_FORM);
+export function RoutineForm({ botId, transport, onSaved, onCancel, initial, editing }: RoutineFormProps) {
+  const [values, setValues] = useState<RoutineFormValues>({ ...DEFAULT_ROUTINE_FORM, ...initial });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // The coming runs of the typed cron, worked out by the Rust side (it owns the cron reader), or why it is refused.
@@ -59,7 +67,10 @@ export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineForm
   const ids = { cron: useId(), title: useId(), prompt: useId(), freq: useId(), time: useId(), minutes: useId(), at: useId(), watch: useId(), watchCheck: useId(), watchContains: useId() };
 
   const set = <K extends keyof RoutineFormValues>(key: K, value: RoutineFormValues[K]) =>
-    setValues((current) => ({ ...current, [key]: value }));
+    {
+      setError(null); // a refusal is about the old text: drop it once the person edits
+      setValues((current) => ({ ...current, [key]: value }));
+    };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -71,8 +82,7 @@ export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineForm
     }
     setError(null);
     setSaving(true);
-    transport
-      .create(botId, built)
+    (editing ? transport.update(editing.id, built) : transport.create(botId, built))
       .then(
         (routine) => onSaved(routine),
         (e: unknown) => {
@@ -83,19 +93,19 @@ export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineForm
   };
 
   return (
-    <form className="ck-potato-routine-form" onSubmit={submit} aria-label="New routine" noValidate>
+    <form className="ck-potato-routine-form" onSubmit={submit} aria-label={editing ? ROUTINE_COPY.editRoutine : t('New routine')} noValidate>
       <label className="ck-potato-routine-field" htmlFor={ids.title}>
-        <span>Name</span>
-        <input id={ids.title} type="text" value={values.title} placeholder="Morning sweep" maxLength={80} onChange={(e) => set('title', e.target.value)} />
+        <span>{t('Name')}</span>
+        <input id={ids.title} type="text" value={values.title} placeholder={t('Morning sweep')} maxLength={80} onChange={(e) => set('title', e.target.value)} />
       </label>
       <label className="ck-potato-routine-field" htmlFor={ids.prompt}>
-        <span>{values.watchOn ? ROUTINE_COPY.watchPromptLabel : 'What to do'}</span>
-        <textarea id={ids.prompt} rows={3} value={values.prompt} placeholder="Check my inbox and list what needs a reply." onChange={(e) => set('prompt', e.target.value)} />
+        <span>{values.watchOn ? ROUTINE_COPY.watchPromptLabel : t('What to do')}</span>
+        <textarea id={ids.prompt} rows={3} value={values.prompt} placeholder={t('Check my inbox and list what needs a reply.')} onChange={(e) => set('prompt', e.target.value)} />
       </label>
       <label className="ck-potato-routine-field" htmlFor={ids.freq}>
-        <span>How often</span>
+        <span>{t('How often')}</span>
         <select id={ids.freq} value={values.freq} onChange={(e) => set('freq', e.target.value as RoutineFreq)}>
-          {FREQ_OPTIONS.map((option) => (
+          {freqOptions().map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
             </option>
@@ -104,19 +114,19 @@ export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineForm
       </label>
       {values.freq === 'daily' || values.freq === 'weekdays' ? (
         <label className="ck-potato-routine-field" htmlFor={ids.time}>
-          <span>Time</span>
+          <span>{t('Time')}</span>
           <input id={ids.time} type="time" value={values.time} onChange={(e) => set('time', e.target.value)} />
         </label>
       ) : null}
       {values.freq === 'every' ? (
         <label className="ck-potato-routine-field" htmlFor={ids.minutes}>
-          <span>Every how many minutes (15 or more)</span>
+          <span>{t('Every how many minutes (15 or more)')}</span>
           <input id={ids.minutes} type="number" min={15} max={1440} step={1} value={values.minutes} onChange={(e) => set('minutes', Number(e.target.value))} />
         </label>
       ) : null}
       {values.freq === 'once' ? (
         <label className="ck-potato-routine-field" htmlFor={ids.at}>
-          <span>Date and time</span>
+          <span>{t('Date and time')}</span>
           <input id={ids.at} type="datetime-local" value={values.at} onChange={(e) => set('at', e.target.value)} />
         </label>
       ) : null}
@@ -146,7 +156,7 @@ export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineForm
           <input id={ids.watch} type="checkbox" checked={values.watchOn} onChange={(e) => set('watchOn', e.target.checked)} />
           <span>{ROUTINE_COPY.watchLabel}</span>
         </label>
-        <span className="ck-sub">{ROUTINE_COPY.watchHint}</span>
+        {values.watchOn ? <span className="ck-sub">{ROUTINE_COPY.watchHint}</span> : null}
       </div>
       {values.watchOn ? (
         <>
@@ -172,6 +182,8 @@ export function RoutineForm({ botId, transport, onSaved, onCancel }: RoutineForm
           ) : null}
         </>
       ) : null}
+      {formWhenWords(values) ? <p className="ck-sub ck-potato-routine-when-words">{formWhenWords(values)}</p> : null}
+      {formClockNote(values) ? <p className="ck-sub">{formClockNote(values)}</p> : null}
       {error ? (
         <p role="alert" className="ck-potato-routine-error">
           {error}

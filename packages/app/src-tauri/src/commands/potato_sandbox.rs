@@ -85,6 +85,9 @@ pub async fn potato_sandbox_continue_install() -> Result<(), String> {
 /// Adds another OS (desktop recipe) to a sandbox that is already set up, then switches to it. Follows the install events.
 #[tauri::command]
 pub async fn potato_sandbox_add_os(desktop: String) -> Result<(), String> {
+    if desktop.trim() == "panacea" && !sandbox_host::panacea_enabled() {
+        return Err("POTATO_PANACEA_OFF: Turn on Panacea in Settings > General > Labs first.".to_string());
+    }
     run(move |m| m.start_add_desktop(&desktop)).await
 }
 
@@ -92,6 +95,12 @@ pub async fn potato_sandbox_add_os(desktop: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn potato_sandbox_switch_os(desktop: String) -> Result<(), String> {
     run(move |m| m.switch_desktop(&desktop)).await
+}
+
+/// Removes the Panacea computer alone (its distro and set up record); the Ubuntu computer is left as it is.
+#[tauri::command]
+pub async fn potato_sandbox_remove_os(desktop: String) -> Result<(), String> {
+    run(move |m| m.remove_desktop(&desktop)).await
 }
 
 #[tauri::command]

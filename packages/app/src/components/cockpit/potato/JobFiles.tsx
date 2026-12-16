@@ -3,23 +3,24 @@
 // files that were too big to keep. Shown as long as the job has changed a file, also after the job ended.
 import { useState } from 'react';
 import { plainError, type PotatoJobFile, type PotatoJobFiles } from '../../../lib/potato';
-import { formatSize } from '../../../lib/potato-sandbox';
+import { fileSize } from '../../../lib/potato-files';
+import { localized, t } from '../../../lib/i18n';
 import '../../../styles/cockpit-potato-job.css';
 
-export const JOBFILES_COPY = {
+export const JOBFILES_COPY = localized({
   title: 'File changes',
   cover: 'Covers files the bot wrote or edited with its file tools. Changes made by terminal commands are not covered.',
   restore: 'Restore',
   restored: 'Restored',
   created: 'New file',
   edited: 'Changed',
-  tooBig: (bytes: number) => `Not saved: the file was over 512 KB (it was ${formatSize(bytes)})`,
+  tooBig: (bytes: number) => t('Not saved: the file was over 512 KB (it was {size})', { size: fileSize(bytes) }),
   overLimit: 'Not saved: this job changed more than could be kept',
   overflow: 'This job changed more files than the list can hold. The rest are not listed.',
   failed: 'Could not restore the file.',
   show: 'Show',
   hide: 'Hide',
-} as const;
+});
 
 const HOME = '/home/pm/';
 /** The path as the person knows it: relative to the bot's home. */
@@ -83,7 +84,7 @@ export function JobFiles({ list, restore, onRestored }: JobFilesProps) {
                     <span className="ck-sub">{JOBFILES_COPY.restored}</span>
                   ) : (
                     !why && (
-                      <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" disabled={busy !== null} aria-label={`${JOBFILES_COPY.restore} ${shownPath(file.path)}`} onClick={() => void run(file)}>
+                      <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" disabled={busy !== null} aria-label={t('Restore {path}', { path: shownPath(file.path) })} onClick={() => void run(file)}>
                         {JOBFILES_COPY.restore}
                       </button>
                     )

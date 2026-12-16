@@ -2,11 +2,11 @@
 //! in front of a stand-in engine (a fake brain that answers every message), in a throwaway folder. A browser drives
 //! the phone page against it. It is a test binary, not the packaged app.
 //!
-//!   PHONE_PROOF_DIR=<empty folder> [PM_CLOUDFLARED_EXE=<exe>] [PHONE_PROOF_PORT=<n>] \
+//!   PHONE_PROOF_DIR=<empty folder> [PM_CLOUDFLARED_EXE=<exe>] [PHONE_PROOF_PORT=<n>] [PHONE_PROOF_LOCAL=1] [PHONE_PROOF_ADDRESS=<origin>] \
 //!     cargo test --lib phone_proof_server -- --ignored --nocapture
 //!
 //! It writes `state.json` in the folder every second (port, addresses, tunnel). The driver talks to it with files:
-//! `cmd.json` = `{ "do": "pair" | "relink" | "card" | "tunnel_on" | "tunnel_off" | "port", ... }` (deleted when done;
+//! `cmd.json` = `{ "do": "pair" | "relink" | "card" | "login" | "filled" | "tunnel_on" | "tunnel_off" | "port", ... }` (deleted when done;
 //! the answer is `out.json`). The file `stop` ends it, and the tunnel is turned off first; `stop-keep` ends it like an
 //! app restart, leaving the tunnel program running.
 
@@ -52,7 +52,8 @@ fn fake_brain(rig: &Rig, answered: &mut Vec<String>) {
 fn phone_proof_server() {
     let dir = PathBuf::from(std::env::var("PHONE_PROOF_DIR").expect("PHONE_PROOF_DIR"));
     std::fs::create_dir_all(&dir).unwrap();
-    let (rig, _fake) = rig("phone-proof");
+    let (rig, fake) = rig("phone-proof");
+    crate::potato::sandbox::Sandbox::start(&*fake).unwrap();
     let pairing = Arc::new(parking_lot::Mutex::new(MobilePairingStore::load_or_create(dir.join("pairing.json")).unwrap()));
     let svc = rig.svc.clone();
     let port: u16 = std::env::var("PHONE_PROOF_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
@@ -65,10 +66,11 @@ fn phone_proof_server() {
         notify: Arc::new(|| {}),
         pairing,
         changes: changes(),
-        bind: IpAddr::from([0, 0, 0, 0]),
+        bind: if std::env::var_os("PHONE_PROOF_LOCAL").is_some() { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0]) },
         service: Box::new(move || Some(svc.clone())),
         spaces: Arc::new(|| false),
-        config: Config { enabled: true, port, custom_address: None },
+        theme: Arc::new(|| "dark".into()),
+        config: Config { enabled: true, port, custom_address: std::env::var("PHONE_PROOF_ADDRESS").ok() },
     });
     phone.start();
     let mut answered: Vec<String> = Vec::new();
@@ -93,6 +95,9 @@ fn phone_proof_server() {
                     Ok(json!({"ok": true}))
                 }
                 "login" => {
+                    // `replies`: what the fake page tool says to the next fills (the front page's origin, then the result).
+                    let replies: Vec<String> = cmd["replies"].as_array().into_iter().flatten().map(Value::to_string).collect();
+                    fake.queue_browser_replies(&replies.iter().map(String::as_str).collect::<Vec<_>>());
                     let mut new = crate::potato::cards::New {
                         kind: crate::potato::cards::Kind::Question,
                         action: "Nimbus wants to sign in to shop.example.com".into(),
@@ -105,14 +110,24 @@ fn phone_proof_server() {
                         connector: None,
                         login: Some("https://shop.example.com".into()),
                         mcp_add: None,
+                        vault: None,
                         speaker: "Nimbus".into(),
                         home: None,
                     };
-                    new.login = Some("https://shop.example.com".into());
+                    if let Some(site) = cmd["site"].as_str() {
+                        new.login = Some(site.into());
+                        new.action = format!("Nimbus wants to sign in to {}", crate::potato::login::display_site(site));
+                    }
                     let raised = crate::potato::cards::raise(&rig.root, "nimbus", new, 3_000).map(|_| json!({"ok": true})).map_err(|e| e.to_string());
                     changes().bump();
                     raised
                 }
+                // How many fills reached the page, and whether the last one carried exactly this fake user name and password.
+                "filled" => Ok(json!({
+                    "count": fake.login_stdin().len(),
+                    "matches": fake.login_stdin().last().and_then(|l| serde_json::from_slice::<Value>(l).ok()).is_some_and(|l| l["username"] == cmd["username"] && l["password"] == cmd["password"]),
+                    "open": crate::potato::cards::open_cards(&rig.root, "nimbus").len(),
+                })),
                 "tunnel_on" => phone.set_tunnel(true).map(|_| json!({"ok": true})),
                 "tunnel_off" => phone.set_tunnel(false).map(|_| json!({"ok": true})),
                 "port" => phone.set_port(cmd["port"].as_u64().unwrap_or(0) as u16).map(|_| json!({"ok": true})),

@@ -97,6 +97,12 @@ static SHAPES: Lazy<Vec<(Regex, String)>> = Lazy::new(|| {
         (r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s/:@]+:[^\s/@]+@", format!("${{1}}{m}@")),
         (r"(?i)bearer\s+[A-Za-z0-9._~+/=\-]{8,}", m.into()),
         (r"(?i)authorization\s*[:=]\s*(?:basic|token|digest)\s+\S{6,}", m.into()),
+        // A one-time code: 6-8 digits right after OTP or a code word (a plain number in a sentence is left alone).
+        (r"(?i)(\b(?:otp|(?:one[- ]time|verification|security|login|sms|confirmation|authentication|auth)[ -]?(?:pass)?code)\b[^\d\n]{0,12})\d{6,8}\b", format!("${{1}}{m}")),
+        (r"(?i)(\bcode\s*(?:is|:|=)\s*)\d{6,8}\b", format!("${{1}}{m}")),
+        (r"((?:驗證碼|验证码|動態密碼|动态密码|一次性密碼|一次性密码)[^\d\n]{0,6})\d{4,8}", format!("${{1}}{m}")),
+        // A wallet recovery phrase: 12-24 lowercase words after a cue (seed phrase, mnemonic ...). Never a bare line: casual lowercase sentences that long are ordinary text.
+        (r"(?i)((?:(?:seed|recovery|secret recovery|backup|wallet)[ -]?(?:phrase|words?)|mnemonic|助記詞|助记词)[^a-z\n]{0,12}(?:(?:is|are)[^a-z\n]{1,12})?)(?:[a-z]{3,8} ){11,23}[a-z]{3,8}\b", format!("${{1}}{m}")),
         // `.env` style assignment of a secret-named variable, on its own line (quotes allowed).
         (
             r#"(?mi)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*(?:key|token|secret|passw(?:or)?d|passwd|credential|private)[A-Za-z0-9_]*)[ \t]*=[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)"#,

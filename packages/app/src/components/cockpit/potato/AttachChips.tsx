@@ -1,5 +1,6 @@
 // The files chosen for the next message, as small chips above the box: a little picture or a file glyph, the name, the
 // size, and a button to take it off again.
+import { t } from '../../../lib/i18n';
 import { sizeWord, type Attachment } from '../../../lib/potato-composer';
 
 function FileGlyph() {
@@ -19,7 +20,7 @@ export interface AttachChipsProps {
 export function AttachChips({ files, onRemove }: AttachChipsProps) {
   if (files.length === 0) return null;
   return (
-    <ul className="ck-potato-chips" aria-label="Attached files">
+    <ul className="ck-potato-chips" aria-label={t('Attached files')}>
       {files.map((f) => (
         <li key={f.id} className="ck-potato-chip">
           {f.kind === 'image' && f.preview ? <img className="ck-potato-chip-thumb" src={f.preview} alt="" /> : <span className="ck-potato-chip-glyph"><FileGlyph /></span>}

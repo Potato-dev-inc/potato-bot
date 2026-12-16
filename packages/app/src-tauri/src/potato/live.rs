@@ -39,6 +39,9 @@ pub const GROUPS_LABS_KEY: &str = "potato_groups_enabled";
 pub const CHANGED_EVENT: &str = "potato://changed";
 /// A group changed (a line, a rename, a new or removed group). Payload `{ roomId }`.
 pub const ROOM_CHANGED_EVENT: &str = "potato://room-changed";
+/// A handoff job or connection changed (no payload).
+#[cfg_attr(test, allow(dead_code))] // emitted outside unit tests only
+pub const HANDOFF_CHANGED_EVENT: &str = "potato://handoff-changed";
 
 static SERVICE: OnceLock<Arc<Service>> = OnceLock::new();
 static BRIDGE_PORT: AtomicU16 = AtomicU16::new(0);
@@ -116,6 +119,8 @@ pub fn apply_settings(public: &Value) {
         service.set_sandbox_enabled(sandbox);
     }
     super::sandbox_host::apply_settings(public);
+    super::labs::apply_settings(public); // life-base: Life, wake-up and handoff switches
+    super::handoff::refresh_link(); // handoff:
     let on = labs_on(public);
     match service() {
         Some(service) => service.set_enabled(on),
@@ -128,6 +133,7 @@ pub fn stop_all(grace: Duration) {
     if let Some(service) = service() {
         service.stop_all(grace);
     }
+    super::handoff::drop_link(); // handoff:
     // The bot's small Linux computer leaves with the app too.
     super::sandbox_host::stop_on_exit();
 }
@@ -217,10 +223,27 @@ impl Host for LiveHost {
     }
 
     fn delete_secret(&self, name: &str) {
-        // Only an agent's own secret names are ever removed this way.
-        if super::custom_agents::is_agent_secret_name(name) {
+        // Only a bot's own secret names are ever removed this way: its agents' keys, its provider key, its MCP sign-ins.
+        if super::erase::is_bot_secret_name(name) {
             let _ = crate::secrets::SecretBackend::delete(crate::secrets::backend(), name);
         }
+    }
+
+    fn relay_forward(&self) -> Option<Arc<dyn super::sandbox::relay_pipe::Forward>> {
+        let relay: Arc<dyn super::sandbox::relay_pipe::Forward> = super::key_relay::global();
+        Some(relay)
+    }
+
+    fn relay_token_mint(&self, bot: &str, agent: &str, provider: &str) -> Option<String> {
+        Some(super::key_relay::global().mint(bot, agent, provider))
+    }
+
+    fn relay_token_mint_for(&self, bot: &str, agent: &str, provider: &str, life_ms: i64) -> Option<String> {
+        Some(super::key_relay::global().mint_for(bot, agent, provider, life_ms))
+    }
+
+    fn relay_token_revoke(&self, token: &str) {
+        super::key_relay::global().revoke(token);
     }
 
     fn go_key(&self) -> Option<String> {
@@ -228,6 +251,13 @@ impl Host for LiveHost {
             return None;
         }
         crate::opencode::go_key::read_active()
+    }
+
+    fn plan_program(&self) -> Option<PathBuf> {
+        if super::sidecar::fake_brain_active() {
+            return None;
+        }
+        super::anthropic_cli::program()
     }
 
     fn resources(&self) -> Option<PathBuf> {
@@ -258,6 +288,28 @@ impl Host for LiveHost {
 
     fn reply_pushed(&self, bot: &str, name: &str, text: &str, on: bool) {
         crate::notifications::bot_reply(bot, name, text, on);
+        // Phones that read the inbox (the Android app) hear about it too, under the same "When it replies" switch.
+        if on {
+            if let Some(hub) = super::phone::live::phone().and_then(|p| p.push_hub()) {
+                hub.note_alert(name, text, bot, None);
+            }
+        }
+    }
+
+    fn routine_ended(&self, bot: &str, name: &str, routine: &str, ok: bool, on: bool) {
+        if !on {
+            return;
+        }
+        let (title, body, tag) = super::phone::notify::routine_copy(name, routine, ok);
+        crate::notifications::routine_ended(bot, &title, &body, true);
+        if let Some(hub) = super::phone::live::phone().and_then(|p| p.push_hub()) {
+            let (bot, now) = (bot.to_string(), self.now_ms() as u64);
+            // A push is a network call: not on the engine's thread.
+            let _ = std::thread::Builder::new().name("routine-push".into()).spawn(move || {
+                let deliveries = hub.alert_deliveries(&title, &body, &tag, &bot, None, now);
+                crate::push::send_deliveries(&hub, deliveries);
+            });
+        }
     }
 
     fn changed(&self, bot: &str) {
@@ -282,6 +334,14 @@ impl Host for LiveHost {
         }
         #[cfg(test)]
         let _ = room_id;
+    }
+
+    fn handoff_changed(&self) {
+        #[cfg(not(test))]
+        if let Some(app) = &self.app {
+            use tauri::Emitter;
+            let _ = app.emit(HANDOFF_CHANGED_EVENT, ());
+        }
     }
 }
 
@@ -423,6 +483,13 @@ pub fn start(app: Option<AppHandle>, registry: Option<Arc<Mutex<crate::pty::Pane
         super::waits::run_due(&waiter, chrono::Utc::now().timestamp_millis());
         std::thread::sleep(Duration::from_secs(30));
     });
+    // The workflows tick: every 30 s (time starts, wait timeouts, stuck steps). It does nothing while the Labs switch is off.
+    let flows = service.clone();
+    let _ = std::thread::Builder::new().name("potato-workflows".into()).spawn(move || loop {
+        flows.workflow_tick();
+        std::thread::sleep(Duration::from_secs(30));
+    });
+    service.install_handoff(); // handoff: answers of handoff runs, and the jobs a closed app left working
     // Spaces may already be running: connect the two (a no-op while Spaces is off).
     super::space_link::connect_live();
     Some(service)

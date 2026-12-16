@@ -1,6 +1,7 @@
 // Spaces: calling a bot with `@name`. The match is the same as the Rust side (`bot_bridge::is_called`), so the screen
 // can say why a call will not be answered before and after the line is sent.
 import type { BotRefusal, SpaceDetailBot } from '../../lib/spaces';
+import { t } from '../../lib/i18n';
 
 const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
 const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
@@ -21,16 +22,16 @@ export function isCalled(text: string, name: string): boolean {
 
 export const refusalText = (name: string, why: BotRefusal): string => {
   switch (why) {
-    case 'limit': return `${name} did not answer: it reached its daily money limit.`;
-    case 'busy': return `${name} did not answer: it was busy with another turn. Call it again in a moment.`;
-    case 'not_allowed': return `${name} did not answer: this kind of bot can't be used in a space.`;
-    default: return `${name} did not answer: it is switched off, paused or has no key. Check it in Potato Bot.`;
+    case 'limit': return t('{name} did not answer: it reached its daily money limit.', { name });
+    case 'busy': return t('{name} did not answer: it was busy with another turn. Call it again in a moment.', { name });
+    case 'not_allowed': return t("{name} did not answer: this kind of bot can't be used in a space.", { name });
+    default: return t('{name} did not answer: it is switched off, paused or has no key. Check it in Potato Bot.', { name });
   }
 };
-export const silencedText = (name: string) => `${name} is silenced, so it will not answer. Turn off "Silence this bot" in Bots.`;
-export const hiddenText = (name: string) => `${name} is hidden on this computer. Show it in Bots to get its answers.`;
-export const dailyLimitText = (name: string, cap: number) => `${name} reached its daily limit of ${cap}, so it will not answer today.`;
-export const wrongNameText = (typed: string, suggest: string) => `No bot here is called @${typed}. Did you mean @${suggest}?`;
+export const silencedText = (name: string) => t('{name} is silenced, so it will not answer. Turn off "Silence this bot" in Bots.', { name });
+export const hiddenText = (name: string) => t('{name} is hidden on this computer. Show it in Bots to get its answers.', { name });
+export const dailyLimitText = (name: string, cap: number) => t('{name} reached its daily limit of {cap}, so it will not answer today.', { name, cap });
+export const wrongNameText = (typed: string, suggest: string) => t('No bot here is called @{typed}. Did you mean @{suggest}?', { typed, suggest });
 export const BOTS_OFF_CALL = 'Bots are off in this channel, so nobody will answer.';
 
 /** The `@word`s of a line (a trailing mark such as `,` or `?` is not part of the word). */
@@ -66,7 +67,7 @@ export function callProblem(text: string, bots: SpaceDetailBot[], botsOff: boole
     }
     return null;
   }
-  if (botsOff) return BOTS_OFF_CALL;
+  if (botsOff) return t(BOTS_OFF_CALL);
   for (const b of called) {
     if (b.mine && b.silenced) return silencedText(b.name);
     if (b.muted) return hiddenText(b.name);

@@ -1895,6 +1895,14 @@ class LoginTest(unittest.TestCase):
         self.assertNotIn("modifiers", enter[0].args[1], "plain Enter, not Shift+Enter")
         self.assertTrue(result["ok"] and result["submitted"])
 
+    def test_a_sign_in_never_reloads_the_page_or_closes_a_tab_so_a_two_step_sign_in_keeps_its_place(self):
+        page = FakeLoginPage()
+        result, client = self.run_login(page)
+        methods = [c.args[0] for c in client.call.call_args_list]
+        for forbidden in ("Page.reload", "Page.navigate", "Target.closeTarget", "Storage.clearDataForOrigin", "Network.clearBrowserCache"):
+            self.assertNotIn(forbidden, methods)
+        self.assertTrue(result["ok"])
+
     def test_the_answer_never_holds_the_password_or_the_page_text(self):
         page = FakeLoginPage()
         result, _ = self.run_login(page)
@@ -2080,6 +2088,112 @@ class LoginTest(unittest.TestCase):
     def test_forget_refuses_an_origin_that_is_not_https(self):
         result = helper.forget_site(Mock(), "s", {"origin": "http://login.example.test"})
         self.assertFalse(result["ok"])
+
+
+SHOP = "https://shop.example.test"
+FAKE_CARD = "4242424242424242"
+FAKE_CVC = "737"
+
+
+class PayTest(unittest.TestCase):
+    """`pay` fills a saved card into the front tab's own card boxes, presses Enter, and clears them. Fake card numbers only."""
+
+    ARGS = {"origin": SHOP, "number": FAKE_CARD, "exp": "03/30", "cvc": FAKE_CVC, "holder": "Pat Example"}
+
+    def run_pay(self, fill=None, clear=None, args=None):
+        fill = {"ok": True, "count": 4} if fill is None else fill
+        clear = {"held": 2, "still": 0, "origin": SHOP} if clear is None else clear
+        seen = []
+
+        def page(client, session_id, expression, context_id=None):
+            seen.append(expression)
+            return clear if "held" in expression and "still" in expression else fill
+
+        client = Mock()
+        client.call.return_value = {}
+        with patch.object(helper, "ensure_helpers"), patch.object(helper, "eval_json", side_effect=page),                 patch.object(helper, "wait_for_settle", return_value=True):
+            result = helper.pay(client, "session", dict(args or self.ARGS))
+        enter = [c for c in client.call.call_args_list if c.args[0] == "Input.dispatchKeyEvent"]
+        return result, seen, enter
+
+    def test_fills_the_boxes_once_presses_enter_once_and_clears_them(self):
+        result, seen, enter = self.run_pay()
+        self.assertEqual(len(seen), 2, "one fill, one clear")
+        self.assertIn(json.dumps(SHOP), seen[0])
+        self.assertIn(FAKE_CARD, seen[0])
+        self.assertEqual([c.args[1]["type"] for c in enter], ["keyDown", "keyUp"])
+        self.assertTrue(result["ok"] and result["submitted"] and result["clearedFromPage"])
+
+    def test_the_answer_never_holds_the_card_or_the_code(self):
+        result, _, _ = self.run_pay()
+        text = json.dumps(result)
+        self.assertNotIn(FAKE_CARD, text)
+        self.assertNotIn(FAKE_CVC, text)
+
+    def test_the_wrong_site_or_no_form_presses_nothing_and_is_reported_by_code(self):
+        for code in ("PAY_WRONG_SITE", "PAY_NOT_HTTPS", "PAY_NO_FORM", "PAY_OFFSITE"):
+            with self.subTest(code=code):
+                result, seen, enter = self.run_pay(fill={"code": code, "origin": "https://evil.example.test"})
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["code"], code)
+                self.assertEqual(enter, [])
+                self.assertEqual(len(seen), 1, "no clear pass is needed: nothing was filled")
+                self.assertNotIn(FAKE_CARD, json.dumps(result))
+
+    def test_a_card_that_could_not_be_cleared_is_reported(self):
+        result, _, _ = self.run_pay(clear={"held": 1, "still": 1, "origin": SHOP})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["code"], "PAY_LEFT")
+
+    def test_a_card_that_could_not_be_cleared_sends_the_tab_to_a_blank_page(self):
+        client = Mock()
+        client.call.return_value = {}
+        page = lambda c, s, expression, context_id=None: {"held": 1, "still": 1} if "still" in expression else {"ok": True, "count": 2}
+        with patch.object(helper, "ensure_helpers"), patch.object(helper, "eval_json", side_effect=page),                 patch.object(helper, "wait_for_settle", return_value=True):
+            result = helper.pay(client, "session", dict(self.ARGS))
+        self.assertEqual(result["code"], "PAY_LEFT")
+        self.assertIn(("Page.navigate", {"url": "about:blank"}), [c.args[:2] for c in client.call.call_args_list])
+
+    def test_a_failure_after_enter_is_unsure_and_still_clears_the_card(self):
+        seen = []
+        def page(c, s, expression, context_id=None):
+            seen.append(expression)
+            return {"held": 2, "still": 0} if "still" in expression else {"ok": True, "count": 2}
+        client = Mock()
+        client.call.return_value = {}
+        with patch.object(helper, "ensure_helpers"), patch.object(helper, "eval_json", side_effect=page),                 patch.object(helper, "wait_for_settle", side_effect=[True, RuntimeError("tab went away")]):
+            result = helper.pay(client, "session", dict(self.ARGS))
+        self.assertEqual(result["code"], "PAY_UNSURE", "Enter was pressed: the app must not offer a second click")
+        self.assertEqual(len(seen), 2, "the clear still ran")
+        self.assertNotIn(FAKE_CARD, json.dumps(result))
+
+    def test_other_tabs_are_closed_and_the_page_is_loaded_again_before_the_card_goes_in(self):
+        calls = []
+        def call(method, params=None, session_id=None, **_):
+            calls.append(method)
+            if method == "Target.getTargetInfo":
+                return {"targetInfo": {"targetId": "front"}}
+            if method == "Target.getTargets":
+                return {"targetInfos": [{"type": "page", "targetId": "front"}, {"type": "page", "targetId": "spy"}]}
+            return {}
+        client = Mock()
+        client.call.side_effect = call
+        def page(c, s, expression, context_id=None):
+            calls.append("fill" if "still" not in expression else "clear")
+            return {"held": 1, "still": 0} if "still" in expression else {"ok": True, "count": 2}
+        with patch.object(helper, "ensure_helpers"), patch.object(helper, "eval_json", side_effect=page),                 patch.object(helper, "wait_for_settle", return_value=True):
+            result = helper.pay(client, "session", dict(self.ARGS))
+        self.assertTrue(result["ok"])
+        self.assertEqual([c for c in client.call.call_args_list if c.args[0] == "Target.closeTarget"][0].args[1], {"targetId": "spy"})
+        self.assertLess(calls.index("Page.reload"), calls.index("fill"))
+        self.assertLess(calls.index("Storage.clearDataForOrigin"), calls.index("Page.reload"))
+
+    def test_bad_arguments_never_reach_the_page(self):
+        for args in ({**self.ARGS, "origin": "http://shop.example.test"}, {**self.ARGS, "number": "4242-abcd"}, {**self.ARGS, "exp": "3/30"}, {**self.ARGS, "origin": "https://shop.example.test/pay"}):
+            with self.subTest(args=args):
+                result, seen, enter = self.run_pay(args=args)
+                self.assertFalse(result["ok"])
+                self.assertEqual((seen, enter), ([], []))
 
 
 if __name__ == "__main__":

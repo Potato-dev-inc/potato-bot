@@ -2,6 +2,7 @@
 // records on press (hold to talk, or tap to start and tap again to stop). Text goes out through callbacks; this
 // hook never sends anything. Recording stops when the window loses focus, the page is hidden, or the view unmounts.
 import { useEffect, useRef, useState } from 'react';
+import { t } from '../lib/i18n';
 import {
   browserSpeechCtor,
   checkOnDeviceVoice,
@@ -195,5 +196,5 @@ export function useVoiceInput({ enabled, onInterim, onFinal }: Options): VoiceIn
   // A note (an error, or the tip after a tap) wins; then "Listening" while recording; then the hint.
   const line = note ?? (recording ? LISTENING_NOTE : support === 'hint' ? KEYBOARD_MIC_HINT : null);
 
-  return { support, recording, note: enabled ? line : null, pressStart, pressEnd, tap, stop, halt };
+  return { support, recording, note: enabled && line ? t(line) : null, pressStart, pressEnd, tap, stop, halt };
 }

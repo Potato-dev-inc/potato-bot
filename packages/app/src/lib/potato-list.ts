@@ -3,42 +3,49 @@
 // decided here, as plain functions, so the tests need no page. The components only draw what these return.
 import { errorSentence, type BrainState, type PotatoBotView } from './potato';
 import { previewLine } from './potato-thread';
+import { localized, t } from './i18n';
 
-export const LIST_COPY = {
-  resize: 'Resize the bot list',
-  hide: 'Make the bot list smaller',
-  show: 'Show the bot list',
-  viewLabel: 'Bots or activity',
-  bots: 'Bots',
+export const LIST_COPY = localized({
+  resize: 'Resize the helper list',
+  hide: 'Make the helper list smaller',
+  show: 'Show the helper list',
+  favourites: 'Favourites',
+  me: 'You',
+  settings: 'Settings',
+  viewLabel: 'Helpers or activity',
+  bots: 'Helpers',
   activity: 'Activity',
-  search: 'Search bots',
+  search: 'Search helpers',
   searchPlaceholder: 'Search',
   clearSearch: 'Clear search',
-  noMatch: (query: string) => `No bots match "${query}".`,
+  noMatch: (query: string) => t('No helpers match "{query}".', { query }),
   noActivity: 'Nothing has happened yet.',
-  needsYou: 'Needs you',
+  needsYou: 'Today',
   recent: 'Recent',
-  more: (name: string) => `Actions for ${name}`,
-  menu: 'Bot actions',
+  more: (name: string) => t('Actions for {name}', { name }),
+  menu: 'Helper actions',
   pause: 'Pause',
   resume: 'Resume',
   markRead: 'Mark read',
   archive: 'Archive',
   restore: 'Restore',
-  archivedTitle: (n: number) => `Archived (${n})`,
-  status: { working: 'Working', needs: 'Needs you', error: 'Error', paused: 'Paused' },
-  sentence: {
+  deleteBot: 'Delete helper…',
+  deleted: (name: string) => t('{name} was deleted.', { name }),
+  archivedTitle: (n: number) => t('Archived ({n})', { n }),
+  status: localized({ working: 'Working', needs: 'Needs you', error: 'Error', paused: 'Paused' }),
+  sentence: localized({
     needsAnswer: 'Needs your answer.',
     needsKey: 'Needs a model key.',
     needsNode: 'Needs Node.js.',
+    needsAgent: 'Needs set up.',
     working: 'Working on a reply.',
     paused: 'Paused.',
     limit: "Has used today's limit.",
     missing: 'Brain is missing from this install.',
     failed: 'Hit a problem.',
-    lastLine: (line: string) => `Last message: ${line}`,
-  },
-};
+    lastLine: (line: string) => t('Last message: {line}', { line }),
+  }),
+});
 
 // ---- keys ---------------------------------------------------------------------------------------
 
@@ -56,7 +63,7 @@ type StatusInput = Pick<PotatoBotView, 'name' | 'brainState' | 'lastError' | 'ty
 
 export function listStatus(bot: StatusInput): ListStatus | null {
   if (bot.brainState === 'missing_program' || bot.brainState === 'daily_limit' || errorSentence(bot.name, bot.lastError) !== null) return 'error';
-  if (bot.openCards > 0 || bot.brainState === 'needs_key' || bot.brainState === 'needs_node') return 'needs';
+  if (bot.openCards > 0 || bot.brainState === 'needs_key' || bot.brainState === 'needs_node' || bot.brainState === 'needs_agent') return 'needs';
   if (bot.typing) return 'working';
   if (bot.brainState === 'stopped') return 'paused';
   return null;
@@ -76,7 +83,7 @@ export function statusSentence(bot: StatusInput): string | null {
       return errorSentence(bot.name, bot.lastError) ?? LIST_COPY.sentence.failed;
     case 'needs':
       if (bot.openCards > 0) return LIST_COPY.sentence.needsAnswer;
-      return bot.brainState === 'needs_node' ? LIST_COPY.sentence.needsNode : LIST_COPY.sentence.needsKey;
+      return bot.brainState === 'needs_node' ? LIST_COPY.sentence.needsNode : bot.brainState === 'needs_agent' ? LIST_COPY.sentence.needsAgent : LIST_COPY.sentence.needsKey;
     case 'working':
       return LIST_COPY.sentence.working;
     case 'paused':
@@ -118,6 +125,13 @@ export function listSections<T extends PotatoBotView>(bots: readonly T[], query 
   return { needs, rest };
 }
 
+/** Keeps rows where they were while the pointer is over the list: `ids` is the order the person saw. A row that was not there yet goes first. */
+export function holdOrder<T extends { id: string }>(rows: readonly T[], ids: readonly string[] | null): T[] {
+  if (!ids) return [...rows];
+  const at = (row: T) => ids.indexOf(row.id);
+  return [...rows].sort((a, b) => at(a) - at(b));
+}
+
 /** The strip's order: the same as the list's, with no search. */
 export function stripOrder<T extends PotatoBotView>(bots: readonly T[]): T[] {
   const { needs, rest } = listSections(bots);
@@ -129,12 +143,13 @@ export function stripOrder<T extends PotatoBotView>(bots: readonly T[]): T[] {
 const DAY_MS = 86_400_000;
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// Both lists are read through t() at the call (the language can change).
 
 /** `3:10 AM`: the clock, with a plain space before AM or PM. */
 export function clockLabel(at: number): string {
   const d = new Date(at);
   const h = d.getHours();
-  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  return t('{clock} {half}', { clock: `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`, half: h < 12 ? t('AM') : t('PM') });
 }
 
 /** The time on a row, like the hero picture: the clock today, `Yesterday`, a weekday within the week, then `Oct 28`. */
@@ -144,10 +159,11 @@ export function listTime(at: number, now: number): string {
   const dayOf = (d: Date) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY_MS);
   const days = dayOf(today) - dayOf(when);
   if (days <= 0) return clockLabel(at);
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return WEEKDAYS[when.getDay()];
-  const year = when.getFullYear() === today.getFullYear() ? '' : `, ${when.getFullYear()}`;
-  return `${MONTHS[when.getMonth()]} ${when.getDate()}${year}`;
+  if (days === 1) return t('Yesterday');
+  if (days < 7) return t(WEEKDAYS[when.getDay()]);
+  const month = t(MONTHS[when.getMonth()]);
+  if (when.getFullYear() === today.getFullYear()) return t('{month} {day}', { month, day: when.getDate() });
+  return t('{month} {day}, {year}', { month, day: when.getDate(), year: when.getFullYear() });
 }
 
 // ---- activity -----------------------------------------------------------------------------------
@@ -179,13 +195,17 @@ export function activityEvents<T extends PotatoBotView>(bots: readonly T[], quer
 
 // ---- the row menu -------------------------------------------------------------------------------
 
-export type BotMenuAction = 'pause' | 'resume' | 'markRead' | 'archive' | 'restore';
+export type BotMenuAction = 'pause' | 'resume' | 'markRead' | 'archive' | 'restore' | 'delete';
 
 export interface BotMenuItem {
   action: BotMenuAction;
   label: string;
   disabled: boolean;
+  /** Drawn in the danger colour (Delete bot…). */
+  danger?: boolean;
 }
+
+const deleteItem = (): BotMenuItem => ({ action: 'delete', label: LIST_COPY.deleteBot, disabled: false, danger: true });
 
 const RUNNING: readonly BrainState[] = ['ready', 'starting', 'restarting'];
 const HALTED: readonly BrainState[] = ['idle', 'stopped'];
@@ -200,11 +220,13 @@ export function botMenuItems(bot: Pick<PotatoBotView, 'brainState' | 'unread' | 
   // An archived chat has one action: Restore. Its brain stays stopped until the next message.
   if (bot.archived) {
     if (available.includes('restore')) items.push({ action: 'restore', label: LIST_COPY.restore, disabled: false });
+    if (available.includes('delete')) items.push(deleteItem());
     return items;
   }
   if (RUNNING.includes(bot.brainState) && available.includes('pause')) items.push({ action: 'pause', label: LIST_COPY.pause, disabled: false });
   if (HALTED.includes(bot.brainState) && available.includes('resume')) items.push({ action: 'resume', label: LIST_COPY.resume, disabled: false });
   if (available.includes('markRead')) items.push({ action: 'markRead', label: LIST_COPY.markRead, disabled: bot.unread === 0 });
   if (available.includes('archive')) items.push({ action: 'archive', label: LIST_COPY.archive, disabled: false });
+  if (available.includes('delete')) items.push(deleteItem());
   return items;
 }

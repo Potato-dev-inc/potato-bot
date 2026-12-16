@@ -4,6 +4,7 @@
 // sidebar's API orchestrator whose LLM loop runs in this webview (documented in docs/features/trust-fixes.md).
 import { invoke } from '@tauri-apps/api/core';
 import type { LlmProvider, Settings } from '@puppet-master/shared';
+import { t } from './i18n';
 
 /** The three provider keys, which also have a fallback field in the settings file. */
 export type ProviderSecretName = 'anthropic_api_key' | 'openai_api_key' | 'openrouter_api_key';
@@ -11,7 +12,9 @@ export type ProviderSecretName = 'anthropic_api_key' | 'openai_api_key' | 'openr
 export type BotProviderSecretName = `potato_provider_key_${string}`;
 /** One value an agent asks for (`[env] secret`): `potato_agent_secret_<bot>_<agent>_<NAME>`. The page sets it; Rust hands it to that agent only. */
 export type AgentSecretName = `potato_agent_secret_${string}`;
-export type SecretName = ProviderSecretName | 'deepseek_api_key' | 'potato_provider_key' | 'potato_go_key' | BotProviderSecretName | AgentSecretName;
+/** An AI provider's key for agents in the sandbox: `potato_relay_key_<provider id>`. The page sets it and sees it masked; only the PC's relay reads it. */
+export type RelayKeyName = `potato_relay_key_${string}`;
+export type SecretName = ProviderSecretName | 'deepseek_api_key' | 'potato_provider_key' | 'potato_go_key' | 'potato_anthropic_key' | BotProviderSecretName | AgentSecretName | RelayKeyName;
 
 export interface SecretMask {
   set: boolean;
@@ -53,12 +56,12 @@ export function maskLocal(value: string | undefined): SecretMask {
 /** Plain, true-in-every-state line describing a key. */
 export function describeKeyState(mask: SecretMask, info: SecretStorageInfo): string {
   if (!mask.set) {
-    return info.secure ? `Not set. It will be stored in ${info.label}.` : 'Not set.';
+    return info.secure ? t('Not set. It will be stored in {label}.', { label: info.label }) : t('Not set.');
   }
   const dots = mask.last4 ? `•••• ${mask.last4}` : '••••';
   return info.secure
-    ? `${dots} · Stored in ${info.label}`
-    : `${dots} · Saved in a plain settings file (not secure)`;
+    ? `${dots} · ${t('Stored in {label}', { label: info.label })}`
+    : `${dots} · ${t('Saved in a plain settings file (not secure)')}`;
 }
 
 export const NO_SECURE_STORAGE_WARNING =

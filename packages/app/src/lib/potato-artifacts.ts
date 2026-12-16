@@ -3,6 +3,7 @@
 // `fakeArtifactTransport` is the in-memory twin for tests. HTML is never run here: the page shows it in a sandboxed frame
 // with no scripts (`artifactFrameDoc`).
 import { invoke } from '@tauri-apps/api/core';
+import { localized, t } from './i18n';
 
 export type ArtifactKind = 'image' | 'text' | 'markdown' | 'html' | 'pdf' | 'other';
 
@@ -68,19 +69,19 @@ export const tauriArtifactTransport: ArtifactTransport = {
 
 // ---- copy and small helpers ---------------------------------------------------------------------
 
-export const KIND_LABEL: Record<ArtifactKind, string> = {
+export const KIND_LABEL: Record<ArtifactKind, string> = localized({
   image: 'Image',
   text: 'Text',
   markdown: 'Markdown',
   html: 'Web page',
   pdf: 'PDF',
   other: 'File',
-};
+});
 
 /** The kinds in the order the filter offers them. */
 export const KIND_ORDER: ArtifactKind[] = ['image', 'markdown', 'text', 'html', 'pdf', 'other'];
 
-export const ARTIFACT_COPY = {
+export const ARTIFACT_COPY = localized({
   title: 'Artifacts',
   empty: 'No artifacts found.',
   emptyFiltered: 'No artifacts match these filters.',
@@ -99,14 +100,14 @@ export const ARTIFACT_COPY = {
   truncated: 'Only the start is shown. Download the file to see all of it.',
   back: 'Back to chat',
   saveAsFile: 'Save as file',
-  saved: (name: string) => `Saved as ${name}. Find it in Artifacts.`,
-  downloaded: (name: string) => `Saved a copy of ${name}.`,
-  deleted: (name: string) => `Deleted ${name}.`,
+  saved: (name: string) => t('Saved as {name}. Find it in Artifacts.', { name }),
+  downloaded: (name: string) => t('Saved a copy of {name}.', { name }),
+  deleted: (name: string) => t('Deleted {name}.', { name }),
   asGrid: 'Show as grid',
   asList: 'Show as list',
   loading: 'Loading…',
   pick: 'Pick a file to see it here.',
-} as const;
+} as const);
 
 /** Bytes as a short size: `812 B`, `4.2 KB`, `1.3 MB`. */
 export function sizeLabel(bytes: number): string {

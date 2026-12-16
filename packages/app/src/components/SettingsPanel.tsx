@@ -86,6 +86,13 @@ const IconSearch = () => (
     <path d="m10.5 10.5 3 3" />
   </svg>
 );
+const IconVault = () => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M8 1.8 3 3.7v4c0 3 2.1 5.2 5 6.5 2.9-1.3 5-3.5 5-6.5v-4z" />
+    <circle cx="8" cy="7" r="1.3" />
+    <path d="M8 8.3v2" />
+  </svg>
+);
 const IconLater = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <circle cx="8" cy="8" r="5.5" />
@@ -126,6 +133,7 @@ export function SettingsPanel({
   const reloadAfter = useRef(false);
   const tickTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const scrollRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const apiRef = useRef(api);
   apiRef.current = api;
 
@@ -162,6 +170,20 @@ export function SettingsPanel({
   useEffect(() => {
     scrollRef.current?.scrollTo?.({ top: 0 });
   }, [page, query]);
+
+  // "/" jumps to the search box, the way it does on GitHub and in chat apps. Not while typing in a field.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
 
   const ready = open && settings !== null && query.trim() === '';
   // Blocks above the target (Team, the Ask bar) fill in a moment after the page opens and push it down, so the
@@ -246,7 +268,7 @@ export function SettingsPanel({
         markSaved(rowId);
         onSaved?.();
       } catch (error) {
-        setRowError(rowId, `Not saved: ${errorText(error)}`);
+        setRowError(rowId, t('Not saved: {error}', { error: errorText(error) }));
         reloadAfter.current = true; // drop the optimistic value and show what is really saved
       } finally {
         inflight.current -= 1;
@@ -316,14 +338,18 @@ export function SettingsPanel({
       <aside className="st-side">
         <div className="st-side-top">
           {onClose && (
-            <button type="button" className="st-back" aria-label={t(inline ? 'Back' : 'Close settings')} onClick={onClose}>
+            <button type="button" className="st-back" aria-label={t(inline ? 'Back' : 'Close settings')} title={inline ? t('Back to chats (Esc)') : undefined} onClick={onClose}>
               <IconBack />
+              {inline && <span className="st-back-word">{t('Chats')}</span>}
             </button>
           )}
           <label className="st-search">
             <IconSearch />
             <input
+              ref={searchRef}
               type="search"
+              aria-keyshortcuts="/"
+              title={t('Press / to search')}
               aria-label={t('Search settings')}
               placeholder={t('Search')}
               value={query}
@@ -346,7 +372,8 @@ export function SettingsPanel({
                 setQuery('');
               }}
             >
-              {t(item.title)}
+              {item.icon === 'vault' && <IconVault />}
+              <span>{t(item.title)}</span>
             </button>
           ))}
         </nav>
@@ -367,18 +394,21 @@ export function SettingsPanel({
               ))}
             </select>
           </label>
-          <button
-            type="button"
-            className="st-nav-row"
-            aria-current={!trimmed && page === 'later' ? 'page' : undefined}
-            onClick={() => {
-              setPage('later');
-              setQuery('');
-            }}
-          >
-            <IconLater />
-            <span>{t('Coming later')}</span>
-          </button>
+          {/* Nothing is planned in the list now, so the page would be empty: no button until there is something to read. */}
+          {(LATER_ITEMS.length > 0 || page === 'later') && (
+            <button
+              type="button"
+              className="st-nav-row"
+              aria-current={!trimmed && page === 'later' ? 'page' : undefined}
+              onClick={() => {
+                setPage('later');
+                setQuery('');
+              }}
+            >
+              <IconLater />
+              <span>{t('Coming later')}</span>
+            </button>
+          )}
         </div>
       </aside>
 

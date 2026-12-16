@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::jobs::{self, reason, Job, Status};
+use super::rooms::store as rstore;
 use super::store::{self, files_lock, DecisionCard, FromKind, Message, MsgKind, StoreError, StoreResult};
 use crate::secure_file;
 
@@ -34,6 +35,8 @@ pub const FILE: &str = "cards.json";
 pub const ASIDE_FILE: &str = "cards.broken.json";
 /// Open cards per bot.
 pub const MAX_OPEN: usize = 5;
+/// Open questions about phone notifications per bot (they also count for `MAX_OPEN`). wake-core
+pub const MAX_OPEN_WAKE: usize = 3;
 /// Cards kept in the file; the oldest closed ones go first.
 const KEPT: usize = 60;
 /// A command the owner said no to is refused, not asked again, for this long.
@@ -48,13 +51,15 @@ const MAX_ID_CHARS: usize = 40;
 
 /// The two buttons of a Keep going card, in order.
 pub const KEEP_GOING: &str = "Keep going";
+/// The first button of a daily-limit or action-limit card: it raises today's limit, then the job goes on.
+pub const RAISE_TODAY: &str = "Raise limit";
 pub const STOP: &str = "Stop";
 
 const NONE: &str = "POTATO_CARD_NONE";
 const ANSWERED: &str = "POTATO_CARD_ANSWERED";
 const CANCELLED: &str = "POTATO_CARD_CANCELLED";
-const BAD_ANSWER: &str = "POTATO_CARD_BAD_ANSWER";
-const TOO_MANY: &str = "POTATO_CARD_TOO_MANY";
+pub const BAD_ANSWER: &str = "POTATO_CARD_BAD_ANSWER";
+pub const TOO_MANY: &str = "POTATO_CARD_TOO_MANY";
 const INVALID: &str = "POTATO_CARD_INVALID";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +84,98 @@ pub enum State {
 pub struct McpAdd {
     pub name: String,
     pub url: String,
+}
+
+/// A Vault card: the bot asks to use the owner's saved payment card on a page, or a saved identity. `kind` is `payment` or
+/// `identity`. A payment card is answered only by the app after it filled the page (`answer_signed_in`); an identity card's
+/// Allow is the owner's own button, and the app then remembers the approval for this bot (`potato/vault.rs`).
+/// `site` and `amount` are the bot's words (the site is normalized): the card shows them as the bot's claim.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VaultAsk {
+    pub kind: String,
+    pub site: Option<String>,
+    pub amount: Option<String>,
+    /// Identity: the saved identity's id.
+    pub item: Option<String>,
+}
+
+impl VaultAsk {
+    pub fn is_payment(&self) -> bool {
+        self.kind == "payment"
+    }
+}
+
+/// wake-core: what a question about a phone notification needs when the owner answers it (`service/wake_flow.rs`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WakeAsk {
+    pub app: String,
+    /// The to-do line that is kept when the owner presses No.
+    pub todo: String,
+    pub notebook: Option<String>,
+    /// The notebook's title, for the card (`notebook` is its id).
+    pub notebook_title: Option<String>,
+    pub due: Option<String>,
+    /// The watch's job, in the owner's words.
+    pub job: String,
+    /// The owner's standing orders for this app, word for word. Empty: none.
+    pub orders: String,
+    /// The line in the thread that shows the notification.
+    pub line_id: Option<String>,
+}
+
+/// The part of it the card in the thread shows.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeCardView {
+    pub app: String,
+    pub todo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notebook: Option<String>,
+}
+
+impl WakeAsk {
+    pub fn view(&self) -> WakeCardView {
+        WakeCardView { app: self.app.clone(), todo: self.todo.clone(), notebook: self.notebook_title.clone() }
+    }
+}
+
+/// wake-core: a wake-up the bot proposes in the chat. Only the owner's button saves it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WatchDraft {
+    /// The watch that is changed. `None`: a new one.
+    pub watch: Option<String>,
+    pub app: String,
+    /// Only in a card from an older version.
+    pub job: String,
+    /// The whole orders as the card shows them.
+    pub orders: String,
+    pub keywords: Vec<String>,
+    pub notebook: Option<String>,
+}
+
+/// A workflow the bot wants to save from a turn that read text from elsewhere: kept in the card, saved only on the owner's tap.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WfSave {
+    pub folder: String,
+    pub text: String,
+}
+
+/// A card raised by a workflow run (`workflow/live.rs`). It is answered only by the person's tap and the answer goes to the
+/// runner, never to a brain turn. No Allow-for-job and no Always: it is a Question card with fixed choices.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WfGate {
+    pub folder: String,
+    pub run: String,
+    pub node: usize,
+    /// `ask`, `send` or `limit`.
+    pub kind: String,
+    /// For a send: sha256 of the text the card shows.
+    pub text_hash: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -113,6 +210,18 @@ pub struct Card {
     pub login: Option<String>,
     /// An add-a-tool-server card: the name and https link the bot suggested. The first button adds it, with no token.
     pub mcp_add: Option<McpAdd>,
+    /// A Vault card (a payment card to fill, or an identity to share).
+    pub vault: Option<VaultAsk>,
+    pub wake: Option<WakeAsk>,         // wake-core
+    pub watch_add: Option<WatchDraft>, // wake-core
+    /// Raised by a workflow run: its answer goes to the runner.
+    pub workflow: Option<WfGate>,
+    /// A "Save this workflow?" card: the workflow the owner may save with the first button.
+    pub wf_save: Option<WfSave>,
+    /// wake-core: raised by a turn whose work comes from a notification: the turn of its answer is marked too.
+    pub from_wake: bool,
+    /// Raised by a turn that had read a line from a notification back (a weaker mark, `BotRt::read_back`): its answer keeps it.
+    pub read_back: bool,
     /// The approval may be answered "Always allow": it names exactly one command class and that class may be always
     /// allowed (`risk::always_allowable`). Never true for rm, force-push or a question.
     pub can_always_allow: bool,
@@ -138,6 +247,13 @@ impl Default for Card {
             connector: None,
             login: None,
             mcp_add: None,
+            vault: None,
+            wake: None,      // wake-core
+            watch_add: None, // wake-core
+            workflow: None,
+            wf_save: None,
+            from_wake: false, // wake-core
+            read_back: false,
             can_always_allow: false,
         }
     }
@@ -150,6 +266,7 @@ fn always_ok(card: &Card) -> bool {
         && card.keep_going.is_none()
         && card.connector.is_none()
         && card.login.is_none()
+        && card.vault.is_none()
         && card.command_hash.is_some()
         && card.classes.len() == 1
         && super::risk::always_allowable(&card.classes[0])
@@ -255,6 +372,7 @@ pub struct New {
     pub login: Option<String>,
     /// Set for an add-a-tool-server card (`add_mcp_server` with a link).
     pub mcp_add: Option<McpAdd>,
+    pub vault: Option<VaultAsk>,
     /// The bot's name, for the thread row.
     pub speaker: String,
     /// The bot's home folder, taken out of any text that is kept.
@@ -293,18 +411,43 @@ fn aside_path(root: &std::path::Path, bot: &str) -> StoreResult<PathBuf> {
     Ok(store::state_dir(root, bot)?.join(ASIDE_FILE))
 }
 
-/// The bot's cards and grants. A file that cannot be read is moved aside and reads as empty: no open card, nothing
+/// The bot's cards and grants. A file that does not parse is moved aside and reads as empty: no open card, nothing
 /// allowed. That is the safe direction.
+/// Files that could not be read after the retries. `save` refuses to write over them until a read works again,
+/// so a busy file is never replaced by an empty one.
+static UNREAD: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashSet<PathBuf>>> = once_cell::sync::Lazy::new(Default::default);
+
 pub fn load(root: &std::path::Path, bot: &str) -> File {
     let _files = files_lock();
     let Ok(file) = path(root, bot) else { return File::default() };
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return File::default(),
-        Err(e) => {
-            tracing::warn!(%bot, %e, "could not read the cards file");
-            put_aside(root, bot);
-            return File::default();
+    let mut tries = 0;
+    let text = loop {
+        match fs::read_to_string(&file) {
+            Ok(text) => {
+                UNREAD.lock().remove(&file);
+                break text;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                UNREAD.lock().remove(&file);
+                return File::default();
+            }
+            // Not valid text: the file itself is bad, so it is kept aside like a parse error.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                tracing::warn!(%bot, %e, "the cards file is unreadable data; it was kept aside");
+                put_aside(root, bot);
+                return File::default();
+            }
+            // A busy file (scanner, sync) is not a damaged one: retry, then read as empty without touching the file.
+            Err(e) if tries < 3 => {
+                tries += 1;
+                tracing::debug!(%bot, %e, "retrying the cards file");
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Err(e) => {
+                tracing::warn!(%bot, %e, "could not read the cards file; left in place");
+                UNREAD.lock().insert(file);
+                return File::default();
+            }
         }
     };
     match serde_json::from_str::<File>(&text) {
@@ -338,6 +481,9 @@ fn save(root: &std::path::Path, bot: &str, file: &mut File) -> StoreResult<()> {
         }
     }
     let target = path(root, bot)?;
+    if UNREAD.lock().contains(&target) {
+        return Err(StoreError::new(INVALID, "The cards file could not be read just now, so it was not changed. Try again."));
+    }
     let text = serde_json::to_string_pretty(file).map_err(|e| StoreError::new(INVALID, format!("Could not save the card: {e}.")))?;
     secure_file::write_private(&target, &text).map_err(|e| StoreError::new(INVALID, e))
 }
@@ -361,6 +507,18 @@ pub fn command_hash(command: &str, cwd: Option<&str>) -> String {
     sha.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A question about a notification that a group watches is a line of that group. It holds the card's id only; `room_lines` reads
+/// the rest, so the answer needs no row of its own.
+fn post_in_room(root: &std::path::Path, bot: &str, home: Option<&str>, card: &Card, name: &str, now: i64) -> bool {
+    let Some(room) = store::app_room_of(&card.conversation).filter(|_| card.wake.is_some()) else { return false };
+    let from = rstore::RoomFrom { kind: rstore::Speaker::Bot, id: bot.to_string(), name: name.to_string() };
+    let line = rstore::RoomLine { card: Some(rstore::RoomCard { id: card.id.clone(), view: None }), ..rstore::RoomLine::note(from, &card.action, now) };
+    if let Err(e) = rstore::append_line(root, room, line, home) {
+        tracing::debug!(?e, "could not save a card line of a group");
+    }
+    true
+}
+
 fn post(root: &std::path::Path, home: Option<&str>, conversation: &str, message: Message) {
     if let Err(e) = store::append_message(root, conversation, message, home) {
         tracing::debug!(error = %e.message, "could not save a card row");
@@ -372,6 +530,52 @@ fn post(root: &std::path::Path, home: Option<&str>, conversation: &str, message:
 /// Makes a card, writes its row in the thread, and puts a running job to `waiting` (the job's clock stops). An open card
 /// for the same command is returned instead of a second one.
 pub fn raise(root: &std::path::Path, bot: &str, new: New, now: i64) -> StoreResult<Raised> {
+    raise_with(root, bot, new, None, None, None, None, now)
+}
+
+/// wake-core: a question about a phone notification. It belongs to no job: a running job goes on and is not put to waiting.
+pub fn raise_wake(root: &std::path::Path, bot: &str, new: New, ask: WakeAsk, now: i64) -> StoreResult<Raised> {
+    raise_with(root, bot, new, Some(ask), None, None, None, now)
+}
+
+/// wake-core: a wake-up the bot proposes. It belongs to no job either.
+pub fn raise_watch(root: &std::path::Path, bot: &str, new: New, draft: WatchDraft, now: i64) -> StoreResult<Raised> {
+    raise_with(root, bot, new, None, Some(draft), None, None, now)
+}
+
+/// A card for a workflow run. It belongs to no job: a running job goes on.
+pub fn raise_workflow(root: &std::path::Path, bot: &str, new: New, gate: WfGate, now: i64) -> StoreResult<Raised> {
+    raise_with(root, bot, new, None, None, Some(gate), None, now)
+}
+
+/// A "Save this workflow?" card for the owner to confirm. It belongs to no job.
+pub fn raise_wf_save(root: &std::path::Path, bot: &str, new: New, save: WfSave, now: i64) -> StoreResult<Raised> {
+    raise_with(root, bot, new, None, None, None, Some(save), now)
+}
+
+// wake-core: is the tool call that runs on this thread part of work that comes from a notification? Every card it raises carries
+// the mark, whichever tool raises it; a tool call runs on one thread from its start to its answer.
+thread_local! {
+    /// (from_wake, read_back) of the turn that raises a card on this thread.
+    static FROM_WAKE: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+/// Holds the mark for cards raised on this thread, until it is dropped.
+pub struct WakeMark((bool, bool));
+
+impl WakeMark {
+    pub fn set(from_wake: bool, read_back: bool) -> WakeMark {
+        WakeMark(FROM_WAKE.with(|mark| mark.replace((from_wake, read_back))))
+    }
+}
+
+impl Drop for WakeMark {
+    fn drop(&mut self) {
+        FROM_WAKE.with(|mark| mark.set(self.0));
+    }
+}
+
+fn raise_with(root: &std::path::Path, bot: &str, new: New, wake: Option<WakeAsk>, watch_add: Option<WatchDraft>, workflow: Option<WfGate>, wf_save: Option<WfSave>, now: i64) -> StoreResult<Raised> {
     let _files = files_lock();
     store::require_bot(root, bot)?;
     let mut file = load(root, bot);
@@ -379,6 +583,10 @@ pub fn raise(root: &std::path::Path, bot: &str, new: New, now: i64) -> StoreResu
         if let Some(open) = file.cards.iter().find(|c| c.state == State::Open && c.command_hash.as_ref() == Some(hash)) {
             return Ok(Raised { card: open.clone() });
         }
+    }
+    // wake-core: notifications must not fill the list.
+    if wake.is_some() && file.cards.iter().filter(|c| c.state == State::Open && c.wake.is_some() && c.conversation == new.conversation).count() >= MAX_OPEN_WAKE {
+        return Err(StoreError::new(TOO_MANY, "There are already too many open questions about notifications."));
     }
     if file.cards.iter().filter(|c| c.state == State::Open).count() >= MAX_OPEN {
         return Err(StoreError::new(TOO_MANY, "There are already too many open cards. Answer or stop them first."));
@@ -393,7 +601,7 @@ pub fn raise(root: &std::path::Path, bot: &str, new: New, now: i64) -> StoreResu
     } else if choices.is_empty() {
         return Err(StoreError::new(INVALID, "A question card needs at least one choice."));
     }
-    let job = jobs::load(root, bot).filter(|j| j.status == Status::Running);
+    let job = jobs::load(root, bot).filter(|j| j.status == Status::Running && wake.is_none() && watch_add.is_none() && workflow.is_none() && wf_save.is_none()); // wake-core
     let mut card = Card {
         id: new_id(),
         kind: new.kind,
@@ -409,6 +617,13 @@ pub fn raise(root: &std::path::Path, bot: &str, new: New, now: i64) -> StoreResu
         connector: new.connector.clone(),
         login: new.login.clone(),
         mcp_add: new.mcp_add.clone(),
+        vault: new.vault.clone(),
+        wake,
+        watch_add,
+        workflow,
+        wf_save,
+        from_wake: FROM_WAKE.with(std::cell::Cell::get).0,
+        read_back: FROM_WAKE.with(std::cell::Cell::get).1,
         ..Card::default()
     };
     card.can_always_allow = always_ok(&card);
@@ -424,9 +639,12 @@ pub fn raise(root: &std::path::Path, bot: &str, new: New, now: i64) -> StoreResu
             tracing::warn!(%bot, error = %e.message, "could not put the job to waiting");
         }
     }
+    if post_in_room(root, bot, new.home.as_deref(), &card, &new.speaker, now) {
+        return Ok(Raised { card });
+    }
     let mut row = Message::new(now, FromKind::Bot, Some(&new.speaker), MsgKind::DecisionCard, &card.action);
     row.request_id = Some(card.id.clone());
-    row.card = Some(DecisionCard { kind: card.kind, why: card.why.clone(), choices: card.choices.clone(), keep_going: card.keep_going.is_some(), connector: card.connector.clone(), login: card.login.clone(), can_always_allow: card.can_always_allow, answer: None });
+    row.card = Some(DecisionCard { kind: card.kind, why: card.why.clone(), choices: card.choices.clone(), keep_going: card.keep_going.is_some(), connector: card.connector.clone(), login: card.login.clone(), vault: card.vault.clone(), wake: card.wake.as_ref().map(WakeAsk::view), can_always_allow: card.can_always_allow, detail: card.wf_save.as_ref().map(|s| s.text.clone()), answer: None });
     post(root, new.home.as_deref(), &card.conversation, row);
     Ok(Raised { card })
 }
@@ -451,6 +669,7 @@ fn decision_text(card: &Card, answer: Answer) -> String {
             card.action
         ),
         (Answer::Choice(n), _) if card.login.is_some() => login_decision(card, n),
+        (Answer::Choice(n), _) if card.vault.as_ref().is_some_and(VaultAsk::is_payment) => payment_decision(card, n),
         (Answer::Choice(n), _) => {
             let choice = card.choices.get(n).map_or("", String::as_str);
             if matches!(card.keep_going.as_deref(), Some(reason::DAILY_LIMIT | reason::ACTION_LIMIT)) {
@@ -480,12 +699,27 @@ fn login_decision(card: &Card, n: usize) -> String {
             "Your owner chose Take over: they are signing in to {site} themselves on the screen (a code or a check). Your computer calls will say the person is using the screen until they hand it back. Do not ask for the password. When you can use the computer again, look at the page."
         ),
         _ => format!(
-            "Your owner chose Not now for signing in to {site}. Do not ask again and do not look for another way in. Do something else, or tell your owner what you could not do."
+            "Your owner chose Not now for signing in to {site}. Do not ask again in this turn and do not look for another way in. If your owner asks for this site again in a later message, you may raise a new card."
         ),
     }
 }
 
+/// What the bot is told about a payment card. Never a number, a code or a name on the card.
+fn payment_decision(card: &Card, n: usize) -> String {
+    let site = card.vault.as_ref().and_then(|v| v.site.as_deref()).map_or("", super::login::display_site);
+    match n {
+        0 => format!(
+            "Your owner chose a saved card and the app filled it into the payment form on {site} and submitted the form. You never see the card number. Look at the page with browser_snapshot to see what happened, and only say the payment went through if the page says so."
+        ),
+        _ => format!("Your owner declined to pay on {site}. Do not ask again and do not look for another way to pay. Do something else, or tell your owner what you could not do."),
+    }
+}
+
 fn result_line(card: &Card, answer: Answer) -> String {
+    if let (Some(v), Answer::Choice(n)) = (card.vault.as_ref().filter(|v| v.is_payment()), answer) {
+        let site = v.site.as_deref().map_or("", super::login::display_site);
+        return if n == 0 { format!("You filled in your card on {site}.") } else { "You chose: Not now.".to_string() };
+    }
     if let (Some(site), Answer::Choice(n)) = (&card.login, answer) {
         let site = super::login::display_site(site);
         return match n {
@@ -544,11 +778,13 @@ fn answer_with(root: &std::path::Path, bot: &str, card_id: &str, text: &str, hom
     } else {
         Answer::parse(text, &card)?
     };
-    if card.login.is_some() && answer == Answer::Choice(0) && !signed_in {
-        return Err(StoreError::new(BAD_ANSWER, "Sign in works only from the Sign in button, which fills the page. Nothing was answered."));
+    // A card the app fills a page for (sign in, pay): its first button is answered only by the app, after the page was filled.
+    let fills_page = card.login.is_some() || card.vault.as_ref().is_some_and(VaultAsk::is_payment);
+    if fills_page && answer == Answer::Choice(0) && !signed_in {
+        return Err(StoreError::new(BAD_ANSWER, "That button works only from the card's own button, which fills the page. Nothing was answered."));
     }
-    if signed_in && (card.login.is_none() || answer != Answer::Choice(0)) {
-        return Err(StoreError::new(BAD_ANSWER, "That card is not a sign-in card."));
+    if signed_in && (!fills_page || answer != Answer::Choice(0)) {
+        return Err(StoreError::new(BAD_ANSWER, "That card does not fill a page."));
     }
     let decision = decision_text(&card, answer);
     {
@@ -613,10 +849,14 @@ fn answer_with(root: &std::path::Path, bot: &str, card_id: &str, text: &str, hom
     // The job that waited for this card.
     let job = settle_job(root, bot, &card, answer, &decision, now)?;
 
-    let mut row = Message::new(now, FromKind::Note, None, MsgKind::DecisionResult, &result_line(&card, answer));
-    row.request_id = Some(card.id.clone());
-    row.card = Some(DecisionCard { kind: card.kind, why: String::new(), choices: Vec::new(), keep_going: card.keep_going.is_some(), connector: card.connector.clone(), login: card.login.clone(), can_always_allow: false, answer: Some(answer.wire()) });
-    post(root, home, &card.conversation, row);
+    if !in_room(&card) {
+        let mut row = Message::new(now, FromKind::Note, None, MsgKind::DecisionResult, &result_line(&card, answer));
+        // A fixed app line is the app's own; a plain choice quotes a label the bot wrote, so it is not.
+        row.clean = card.login.is_some() || card.vault.as_ref().is_some_and(|v| v.is_payment()) || !matches!(answer, Answer::Choice(_));
+        row.request_id = Some(card.id.clone());
+        row.card = Some(DecisionCard { kind: card.kind, why: String::new(), choices: Vec::new(), keep_going: card.keep_going.is_some(), connector: card.connector.clone(), login: card.login.clone(), vault: card.vault.clone(), wake: card.wake.as_ref().map(WakeAsk::view), can_always_allow: false, detail: None, answer: Some(answer.wire()) });
+        post(root, home, &card.conversation, row);
+    }
     let mut closed = card;
     closed.state = State::Answered;
     closed.answer = Some(answer.wire());
@@ -677,29 +917,41 @@ pub fn recover_waiting(root: &std::path::Path, bot: &str, now: i64) -> Option<Jo
 
 /// Closes every open card as cancelled and forgets everything that was allowed (Stop, Pause all). Returns how many.
 pub fn cancel_all(root: &std::path::Path, bot: &str, home: Option<&str>, now: i64) -> usize {
+    cancel_matching(root, bot, home, now, |_| true, true)
+}
+
+/// Closes one open card as cancelled (a workflow run was stopped). Nothing that was allowed is forgotten.
+pub fn cancel_one(root: &std::path::Path, bot: &str, card_id: &str, home: Option<&str>, now: i64) -> bool {
+    cancel_matching(root, bot, home, now, |c| c.id == card_id, false) > 0
+}
+
+fn cancel_matching(root: &std::path::Path, bot: &str, home: Option<&str>, now: i64, which: impl Fn(&Card) -> bool, forget_grants: bool) -> usize {
     let _files = files_lock();
     let mut file = load(root, bot);
     let mut closed = Vec::new();
-    for card in file.cards.iter_mut().filter(|c| c.state == State::Open) {
+    for card in file.cards.iter_mut().filter(|c| c.state == State::Open && which(c)) {
         card.state = State::Cancelled;
         card.answer = Some("cancelled".to_string());
         card.answered_ms = Some(now);
         closed.push(card.clone());
     }
-    let had_grants = !file.once.is_empty() || !file.job_grants.is_empty();
+    let had_grants = forget_grants && (!file.once.is_empty() || !file.job_grants.is_empty());
     if closed.is_empty() && !had_grants {
         return 0;
     }
-    file.once.clear();
-    file.job_grants.clear();
+    if forget_grants {
+        file.once.clear();
+        file.job_grants.clear();
+    }
     if let Err(e) = save(root, bot, &mut file) {
         tracing::warn!(%bot, error = %e.message, "could not cancel the cards");
         return 0;
     }
-    for card in &closed {
+    for card in closed.iter().filter(|c| !in_room(c)) {
         let mut row = Message::new(now, FromKind::Note, None, MsgKind::DecisionResult, "Cancelled.");
+        row.clean = true;
         row.request_id = Some(card.id.clone());
-        row.card = Some(DecisionCard { kind: card.kind, why: String::new(), choices: Vec::new(), keep_going: card.keep_going.is_some(), connector: card.connector.clone(), login: card.login.clone(), can_always_allow: false, answer: Some("cancelled".to_string()) });
+        row.card = Some(DecisionCard { kind: card.kind, why: String::new(), choices: Vec::new(), keep_going: card.keep_going.is_some(), connector: card.connector.clone(), login: card.login.clone(), vault: card.vault.clone(), wake: card.wake.as_ref().map(WakeAsk::view), can_always_allow: false, detail: None, answer: Some("cancelled".to_string()) });
         post(root, home, &card.conversation, row);
     }
     closed.len()
@@ -735,6 +987,17 @@ pub fn job_allows(root: &std::path::Path, bot: &str, job: &str, classes: &[&str]
 /// Did the owner say no to exactly this command, not long ago?
 pub fn is_denied(root: &std::path::Path, bot: &str, hash: &str, now: i64) -> bool {
     load(root, bot).denied.iter().any(|d| d.hash == hash && now - d.at <= DENY_MEMORY_MS)
+}
+
+/// A card about a notification in a group's chat: it is drawn there, not in the bot's private chat.
+pub fn in_room(card: &Card) -> bool {
+    card.wake.is_some() && store::app_room_of(&card.conversation).is_some()
+}
+
+/// The card as a group's chat draws it, with its answer. `None`: it is not kept any more.
+pub fn room_view(root: &std::path::Path, bot: &str, id: &str) -> Option<DecisionCard> {
+    let card = load(root, bot).cards.into_iter().find(|c| c.id == id)?;
+    Some(DecisionCard { kind: card.kind, why: card.why.clone(), choices: card.choices.clone(), keep_going: false, connector: None, login: None, vault: None, wake: card.wake.as_ref().map(WakeAsk::view), can_always_allow: false, detail: card.wf_save.as_ref().map(|s| s.text.clone()), answer: card.answer })
 }
 
 /// The cards still waiting for an answer, oldest first.

@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ use parking_lot::{Condvar, Mutex};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::anthropic_cli;
 use super::auth::{self, Brains};
 use super::cost::{self, Budget};
 use super::env::{self, Brain, HostEnv};
@@ -38,27 +39,39 @@ use super::log::{self, LogRing};
 use super::protocol::{self, ErrorCode, Event, HelperStatus, PauseReason, Tools, Trust};
 
 mod card_flow;
+mod life_flow;
+mod acp_flow;
 mod agent_flow;
 mod chart;
 mod file_flow;
 mod job_flow;
 mod login_flow;
+mod vault_flow;
 mod room_flow;
 mod space_flow;
+mod handoff_flow; // handoff: jobs from other AIs
 mod self_flow;
 mod peer_flow;
 mod wait_flow;
+mod wake_flow; // wake-core
+mod today_flow;
+mod workflow_flow;
+mod template_flow; // templates: AI adapt turn and the app commands
+mod template_lock_flow; // locked templates: keys, unlock, lease
 pub mod portable;
 #[cfg(test)]
 #[path = "portable_tests.rs"]
 mod portable_tests;
 pub use agent_flow::AgentsView;
+use acp_flow::setup_done as acp_setup_done;
 pub use card_flow::AnswerOutcome;
 pub use space_flow::SpacePort;
 pub use login_flow::{ForgetOutcome, LoginOrigin};
+pub use vault_flow::SavedLogin;
 use job_flow::{JobAfter, JobTurn};
 use super::reply_cost;
 use super::reactions;
+use super::vault;
 use super::rooms;
 use super::rules::{self, Caps, Channel, Decision, Facts, Sender};
 use super::history;
@@ -80,6 +93,23 @@ pub const SECRET_DEEPSEEK: &str = "deepseek_api_key";
 pub const SECRET_PROVIDER: &str = "potato_provider_key";
 /// The Go plan key the person pasted in Settings. In the brain's environment only; the sign-in the plan's own tool keeps is the fallback.
 pub const SECRET_GO: &str = "potato_go_key";
+/// The Anthropic API key the person pasted for the Anthropic brain. In the brain's environment only.
+pub const SECRET_ANTHROPIC: &str = "potato_anthropic_key";
+
+/// The model name the Anthropic brain is started with. The API key brain takes a full model id (the tier `sonnet` is Sonnet 5.5, the default);
+/// the plan brain takes the tier word its program knows, and a full id is turned back into its tier.
+pub fn anthropic_model_for(kind: BrainKind, chosen: &str) -> &str {
+    let chosen = chosen.trim();
+    let tier = ["haiku", "sonnet", "opus"].into_iter().find(|t| chosen.eq_ignore_ascii_case(t) || chosen.contains(t));
+    match (kind, tier) {
+        (BrainKind::AnthropicPlan, Some(t)) => t,
+        (BrainKind::AnthropicPlan, None) => "sonnet",
+        (_, _) if chosen.starts_with(anthropic_cli::MODEL_PREFIX) => chosen,
+        (_, Some("haiku")) => anthropic_cli::HAIKU,
+        (_, Some("opus")) => anthropic_cli::OPUS,
+        _ => anthropic_cli::SONNET,
+    }
+}
 
 /// The credential-store name of one bot's own provider key. The UI may set it and the bot's brain reads it;
 /// the webview can never read it back (`secrets::is_sidecar_secret` allows this shape).
@@ -117,6 +147,10 @@ pub trait Host: Send + Sync {
     fn now_ms(&self) -> i64;
     /// The local date `YYYY-MM-DD` of an instant.
     fn local_day(&self, ms: i64) -> String;
+    /// The local minute of the day (0..1439) of an instant, for quiet hours. wake-core
+    fn local_minute(&self, ms: i64) -> u32 {
+        super::watch::local_now(ms).1
+    }
     /// `http://127.0.0.1:PORT`, once the bridge is listening.
     fn bridge_url(&self) -> Option<String>;
     fn profile(&self, bot: &str) -> Option<BotProfile>;
@@ -124,8 +158,26 @@ pub trait Host: Send + Sync {
     fn secret(&self, name: &str) -> Option<String>;
     /// Removes a secret this app stored for an agent (its owner removed the agent). Nothing by default.
     fn delete_secret(&self, _name: &str) {}
+    /// The key relay's forwarder (it adds a provider's key on this PC for a program in the sandbox). `None`: this host has none.
+    fn relay_forward(&self) -> Option<Arc<dyn super::sandbox::relay_pipe::Forward>> {
+        None
+    }
+    /// A token for one turn of one agent, bound to one provider. `None`: no relay here.
+    fn relay_token_mint(&self, _bot: &str, _agent: &str, _provider: &str) -> Option<String> {
+        None
+    }
+    /// Like `relay_token_mint`, for a program that lives longer than one turn (an agent brain); the token dies after `life_ms`.
+    fn relay_token_mint_for(&self, _bot: &str, _agent: &str, _provider: &str, _life_ms: i64) -> Option<String> {
+        None
+    }
+    /// The turn ended: the token stops working.
+    fn relay_token_revoke(&self, _token: &str) {}
     /// The active Go plan key from the agent's own store; used only for the Go brain.
     fn go_key(&self) -> Option<String> {
+        None
+    }
+    /// The person's own the program program on this PC, when there is one (the Anthropic plan brain runs it). Nothing by default.
+    fn plan_program(&self) -> Option<PathBuf> {
         None
     }
     /// The `potato-brain` resource folder (`brain.mjs`, `persona/`).
@@ -134,8 +186,13 @@ pub trait Host: Send + Sync {
     fn changed(&self, bot: &str);
     /// A group changed: tell the windows (`potato://room-changed`). Nothing by default.
     fn room_changed(&self, _room_id: &str) {}
+    /// A handoff job or connection changed: tell the windows (`potato://handoff-changed`). Nothing by default.
+    fn handoff_changed(&self) {} // handoff:
     /// A reply went into a bot's thread. `on`: the bot's "When it replies" setting (the phones get a push).
     fn reply_pushed(&self, _bot: &str, _name: &str, _text: &str, _on: bool) {}
+    /// A routine run ended (`ok` or failed). `on`: the bot's "When it replies" setting. Tells the desktop and the phones;
+    /// no reply text. Nothing by default.
+    fn routine_ended(&self, _bot: &str, _name: &str, _routine: &str, _ok: bool, _on: bool) {}
     /// Gives the bot a new name (the companion's name, so it stays one name everywhere). Used by a bot's own name change
     /// and its Undo; the Advanced tab's Rename does the same in its command. Refuses by default.
     fn rename(&self, _bot: &str, _name: &str) -> std::result::Result<(), String> {
@@ -156,6 +213,8 @@ pub struct BotProfile {
 pub enum Blocked {
     NeedsKey,
     NeedsNode,
+    /// An agent brain cannot start: its computer is off, it is not set up, or another agent holds the computer (`service/acp_flow.rs` says which).
+    NeedsAgent,
     /// The brain program is not installed (a broken install).
     MissingProgram,
     /// The bridge is not listening yet.
@@ -179,6 +238,8 @@ pub enum BrainState {
     NeedsKey,
     NeedsNode,
     MissingProgram,
+    /// An agent brain is not ready: its computer is off, the agent is not set up, or another agent holds the computer.
+    NeedsAgent,
     DailyLimit,
     /// "Through my agents": no brain process of its own.
     Agents,
@@ -209,6 +270,8 @@ pub struct BotView {
     pub typing: bool,
     /// The steps of the turn running now, or of the turn that just failed. None: no steps to show.
     pub work: Option<super::work::WorkRun>,
+    /// The reply text the running turn has written so far (live; the saved reply replaces it). None: nothing streaming.
+    pub partial: Option<String>,
     pub mood: Option<MoodNow>,
     pub provider: Option<String>,
     pub unread: u32,
@@ -250,12 +313,18 @@ pub(super) enum Origin<'a> {
     /// The bot's turn after the owner answered a card, when no job was waiting for it: the decision is the text. Not a line
     /// in the thread (the card shows the answer).
     Answer,
+    /// wake-core: the owner pressed Yes on a question about a phone notification (`wake_flow.rs`). Like `Answer`, plus the
+    /// notification's record as context; the turn counts as one that read outside text.
+    WakeAnswer { context: &'a str },
     /// A message of the person that was already in the thread when the app was closed, sent to the brain again with its own
     /// id (`jobs::QueuedSend`). Not saved a second time.
     Queued { id: &'a str },
     /// Another of the owner's bots wrote to this bot (`message_bot`, `peer_flow.rs`). Shown as a peer card. It runs as a turn nobody trusted
     /// (no owner tools, no computer, no memory), whatever the message says.
     Peer { from_id: &'a str, from_name: &'a str },
+    /// One step of a workflow run (`workflow_flow.rs`): the app's own turn, not a line in the thread. It runs like a routine
+    /// (no routines, waits, settings or workflow_save) and, when the run came from a notification, counts as outside text.
+    Workflow { context: &'a str, tainted: bool, chat: &'a str },
 }
 
 impl<'a> Origin<'a> {
@@ -265,7 +334,8 @@ impl<'a> Origin<'a> {
             Origin::Person => Message::new(at, FromKind::You, None, MsgKind::Text, text),
             Origin::Routine { title, .. } => Message::new(at, FromKind::Note, Some("routine"), MsgKind::Text, &format!("Routine: {title}\n\n{text}")),
             Origin::Job { .. } => Message::new(at, FromKind::Note, Some("job"), MsgKind::Note, text),
-            Origin::Answer => Message::new(at, FromKind::Note, Some("answer"), MsgKind::Note, text),
+            Origin::Answer | Origin::WakeAnswer { .. } => Message::new(at, FromKind::Note, Some("answer"), MsgKind::Note, text),
+            Origin::Workflow { .. } => Message::new(at, FromKind::Note, Some("workflow"), MsgKind::Note, text),
             Origin::Queued { id } => {
                 let mut message = Message::new(at, FromKind::You, None, MsgKind::Text, text);
                 message.id = id.to_string();
@@ -281,16 +351,17 @@ impl<'a> Origin<'a> {
 
     fn from_id(self) -> &'a str {
         match self {
-            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::Queued { .. } => "owner",
-            Origin::Routine { .. } => "routine",
+            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } => "owner",
+            Origin::Routine { .. } | Origin::Workflow { .. } => "routine",
             Origin::Peer { from_id, .. } => from_id,
         }
     }
 
     fn from_name(self) -> &'a str {
         match self {
-            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::Queued { .. } => "you",
+            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } => "you",
             Origin::Routine { .. } => "routine",
+            Origin::Workflow { .. } => "workflow",
             Origin::Peer { from_name, .. } => from_name,
         }
     }
@@ -299,7 +370,7 @@ impl<'a> Origin<'a> {
         match self {
             Origin::Person | Origin::Answer | Origin::Queued { .. } | Origin::Peer { .. } => None,
             Origin::Routine { context, .. } => context,
-            Origin::Job { context } => Some(context),
+            Origin::Job { context } | Origin::WakeAnswer { context } | Origin::Workflow { context, .. } => Some(context),
         }
     }
 }
@@ -361,6 +432,9 @@ struct Session {
     send_index: HashMap<String, u64>,
 }
 
+/// Stands in for a reply that was stopped or is not kept, so the message before it stays its own turn.
+const UNKEPT_REPLY: &str = "(Handled earlier. That reply is not kept.)";
+
 struct BotRt {
     keeper: Keeper,
     session: Option<Session>,
@@ -370,6 +444,11 @@ struct BotRt {
     typing: HashMap<String, i64>,
     /// The live step list of each running turn, by conversation (see work.rs).
     work: HashMap<String, super::work::WorkRun>,
+    /// The reply text so far of each running turn, by conversation: shown live, never saved (the final reply replaces it).
+    partial: HashMap<String, String>,
+    /// (request id + reply text, when) of the replies saved in the last half minute: the brain posts a batch again when the first post
+    /// timed out on its side (a Stop kills its connection), so the same reply can arrive twice a few ms apart. A repeat is dropped.
+    recent_replies: Vec<(String, i64)>,
     last_error: Option<ErrorCode>,
     /// Steps the last failed turn had run (0: it did no work). With a code in `job_stopped`, the thread says so.
     last_steps: u64,
@@ -382,6 +461,10 @@ struct BotRt {
     space_lines: HashMap<String, String>,
     /// Conversations whose current turn is a routine's own run (not a person's message).
     turn_routine: HashSet<String>,
+    /// The one workflow step whose brain turn is open for this bot (`workflow_flow.rs`).
+    workflow_turn: Option<workflow_flow::WfTurn>,
+    /// Failed `workflow_save` tries of this turn, by folder.
+    wf_save_fails: HashMap<String, u32>,
     /// The day on which the bot was paused for its limit.
     paused_for_limit: Option<String>,
     last_surface: String,
@@ -402,16 +485,40 @@ struct BotRt {
     job_after: Option<JobAfter>,
     /// The person's messages sent while a turn was running that the bot has not picked up yet: the thread shows "Queued".
     queued_ids: HashSet<String>,
+    /// The person pressed Stop: when the brain ends, their unanswered messages in the chat are cancelled, not carried over.
+    person_stopped: bool,
     /// When the app last answered a status question itself (`steer.rs`).
     last_status_note_ms: i64,
     /// Conversations whose current turn has read text from outside the chat (a page, a file, a command, a tool, an old
     /// chat). Such a turn cannot change the bot's own settings (`self_flow.rs`). Cleared when a new turn starts.
     turn_tainted: HashSet<String>,
+    /// Conversations whose current turn read the chat history back (any line). Settings, peer, life and wake treat it like
+    /// `turn_tainted`; only `workflow_save` tells a read of the owner's own lines from a read of outside text (`history.rs`).
+    turn_read_history: HashSet<String>,
+    /// Helper reports being relayed: the helper's request id to the conversation. Unlike `turn_tainted` an owner's new message does not
+    /// clear it; the relay turn's own reply (to that id) or the end of the session does.
+    helper_relays: HashMap<String, String>,
+    /// Ids of the owner's own message sends (a typed message or one sent again): only a reply to one of these may be saved `clean`.
+    clean_sends: HashSet<String>,
     /// A change was made in a turn that needs the brain to start again: it stops when the turn's usage comes in.
     restart_after_turn: bool,
     /// Messages another bot wrote to this one that have not been answered: this bot's saved message id to the bot that wrote it.
     /// The answer is copied to that bot's chat as a peer card (`peer_flow.rs`).
     peer_asks: HashMap<String, String>,
+    // wake-core (`wake_flow.rs`): the notification turn now running, the "Other" record the owner's next message takes, whether
+    // the private chat's work comes from a notification, and the day the "enough for today" note was given.
+    wake: Option<wake_flow::WakeRun>,
+    wake_other: Option<wake_flow::WakeOther>,
+    wake_taint: bool,
+    /// The private chat's work has read a line that came from a notification (a notebook, the to-do list). Weaker than
+    /// `wake_taint`: the owner started it, so it may still act, but what it keeps is marked and it changes nothing lasting about itself.
+    read_back: bool,
+    /// What could not be looked at and why, as it was said last, with the day.
+    wake_told: String,
+    /// Groups (conversation ids) whose open work here comes from a notification: `wake_taint` for a group.
+    room_taint: HashSet<String>,
+    /// Why the brain is leaving, when the app knows (set before it asks it to leave); `end_session` writes it to the log.
+    stop_reason: Option<String>,
 }
 
 /// One accepted send's hold on the day's limit.
@@ -446,6 +553,8 @@ impl BotRt {
             provider: None,
             typing: HashMap::new(),
             work: HashMap::new(),
+            partial: HashMap::new(),
+            recent_replies: Vec::new(),
             last_error: None,
             last_steps: 0,
             mood: None,
@@ -454,6 +563,8 @@ impl BotRt {
             turn_trust: HashMap::new(),
             space_lines: HashMap::new(),
             turn_routine: HashSet::new(),
+            workflow_turn: None,
+            wf_save_fails: HashMap::new(),
             paused_for_limit: None,
             last_surface: "app".into(),
             last_reply_id: None,
@@ -464,10 +575,21 @@ impl BotRt {
             job_turn: None,
             job_after: None,
             queued_ids: HashSet::new(),
+            person_stopped: false,
             last_status_note_ms: i64::MIN / 2,
             turn_tainted: HashSet::new(),
+            turn_read_history: HashSet::new(),
+            helper_relays: HashMap::new(),
+            clean_sends: HashSet::new(),
             restart_after_turn: false,
             peer_asks: HashMap::new(),
+            wake: None, // wake-core, and the next three
+            wake_other: None,
+            wake_taint: false,
+            read_back: false,
+            wake_told: String::new(),
+            room_taint: HashSet::new(),
+            stop_reason: None,
         }
     }
 }
@@ -500,6 +622,8 @@ pub struct Service {
     port: Mutex<Option<Port>>,
     sandbox_on: AtomicBool,
     spawner: Mutex<Spawner>,
+    /// bit 0: paying with a saved card, bit 1: auto sign-in (see `vault::VAULT_PAYMENTS_ENABLED`).
+    vault_switches: AtomicU8,
     /// The helpers' world (`helpers.rs`): what starts them, and the ones now running.
     pub(super) helpers: super::helpers::HelperState,
     /// When the job files were last looked at for a job nobody is running (`job_flow.rs`).
@@ -512,6 +636,15 @@ pub struct Service {
     agent_grace_ms: std::sync::atomic::AtomicU64,
     /// Where a bot's answer to a Space line goes (`space_flow.rs`). None while Spaces is off.
     space_port: Mutex<Option<Arc<dyn SpacePort>>>,
+    /// wake-core: when `watches.json` is read next, and whether this run of the app has looked for wakes cut off by a close.
+    watch_look: AtomicI64,
+    watch_started: AtomicBool,
+    /// Tests of the old question card for the private chat: a look that asks raises a card in `cards.json` instead of tidying the live card.
+    legacy_cards: AtomicBool,
+    #[cfg(test)]
+    pub(super) wake_life_fake: Mutex<Option<wake_flow::LifeFake>>,
+    /// Where the answer of a handoff run goes (`handoff_flow.rs`); its deliveries are told apart by their id.
+    handoff_port: Mutex<Option<Arc<dyn SpacePort>>>, // handoff:
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -534,12 +667,19 @@ impl Service {
             port: Mutex::new(None),
             sandbox_on: AtomicBool::new(false),
             spawner: Mutex::new(thread_spawner()),
+            vault_switches: AtomicU8::new(u8::from(vault::VAULT_PAYMENTS_ENABLED) | (u8::from(vault::VAULT_AUTO_SIGNIN_ENABLED) << 1)),
             helpers: super::helpers::HelperState::default(),
             job_scan_ms: AtomicI64::new(i64::MIN),
             agent_runs: Mutex::new(HashMap::new()),
             agent_turn_seconds: std::sync::atomic::AtomicU64::new(super::custom_agents::TURN_SECONDS),
             agent_grace_ms: std::sync::atomic::AtomicU64::new(20_000),
             space_port: Mutex::new(None),
+            watch_look: AtomicI64::new(0), // wake-core, and the next two
+            watch_started: AtomicBool::new(false),
+            legacy_cards: AtomicBool::new(false),
+            #[cfg(test)]
+            wake_life_fake: Mutex::new(None),
+            handoff_port: Mutex::new(None), // handoff:
         })
     }
 
@@ -558,6 +698,25 @@ impl Service {
     /// Whether a brain is told it has a computer: Potato Bot on, the Labs switch on, and a sandbox wired in.
     pub fn sandbox_offered(&self) -> bool {
         self.brains.enabled() && self.sandbox_on.load(Ordering::SeqCst) && self.port.lock().is_some()
+    }
+
+    pub(super) fn vault_payments_on(&self) -> bool {
+        self.vault_switches.load(Ordering::SeqCst) & 1 != 0
+    }
+
+    pub(super) fn vault_auto_on(&self) -> bool {
+        self.vault_switches.load(Ordering::SeqCst) & 2 != 0
+    }
+
+    /// Tests only: the switches are consts in the app.
+    #[cfg(test)]
+    pub(super) fn set_vault_switches(&self, payments: bool, auto: bool) {
+        self.vault_switches.store(u8::from(payments) | (u8::from(auto) << 1), Ordering::SeqCst);
+    }
+
+    /// For Settings > Vault: what is switched on.
+    pub fn vault_switches(&self) -> (bool, bool) {
+        (self.vault_payments_on(), self.vault_auto_on())
     }
 
     #[cfg(test)]
@@ -612,10 +771,23 @@ impl Service {
         }
     }
 
+    /// A fixed line the app writes itself (no text from elsewhere): it counts as inside when the history is read (`history.rs`).
+    pub(super) fn inside_note(&self, bot: &str, text: &str) {
+        let mut message = Message::new(self.host.now_ms(), FromKind::Note, None, MsgKind::Note, text);
+        message.clean = true;
+        if let Err(e) = self.save(bot, &store::app_conversation(bot), message) {
+            tracing::debug!(%e, "could not save a Potato Bot note");
+        }
+    }
+
     pub fn messages(&self, bot: &str, limit: usize) -> Result<Vec<Message>> {
         self.require_bot(bot)?;
         let mut messages = store::read_messages(&self.root, &store::app_conversation(bot), limit.clamp(1, 5000), self.home_of(bot).as_deref())?;
+        // Old "Now using ..." notes stay in the file but are not shown (the composer's model menu says it now).
+        messages.retain(|m| !(m.kind == MsgKind::Note && m.text.starts_with("Now using ")));
         let costs = reply_cost::load(&self.root);
+        let backups = reply_cost::load_backup(&self.root);
+        let models = reply_cost::load_models(&self.root);
         let queued = self.inner.lock().bots.get(bot).map(|rt| rt.queued_ids.clone()).unwrap_or_default();
         let reacted = reactions::load(&self.root);
         let undone = super::self_settings::undone_ids(&self.root);
@@ -624,6 +796,8 @@ impl Service {
                 change.undone = undone.contains(&change.id);
             }
             m.cost_nano = costs.get(&m.id).copied();
+            m.answered_by = backups.get(&m.id).cloned();
+            m.model = models.get(&m.id).cloned();
             m.queued = queued.contains(&m.id);
             m.reactions = reacted.get(&m.id).cloned().unwrap_or_default();
         }
@@ -642,7 +816,7 @@ impl Service {
         if !reactions::allowed(emoji) {
             return Err(err("POTATO_REACTION_INVALID", "That reaction is not one of the choices."));
         }
-        let thread = store::read_messages(&self.root, &store::app_conversation(bot), 500, None)?;
+        let thread = store::read_messages(&self.root, &store::app_conversation(bot), usize::MAX, None)?;
         if !thread.iter().any(|m| m.id == message_id) {
             return Err(err("POTATO_MESSAGE_NOT_FOUND", "That message is not in this chat any more."));
         }
@@ -697,6 +871,9 @@ impl Service {
         if let Some(model) = bot_own.go_model.filter(|m| !m.is_empty()) {
             own.go_model = model;
         }
+        if let Some(model) = bot_own.anthropic_model.filter(|m| !m.is_empty()) {
+            own.anthropic_model = model;
+        }
         own
     }
 
@@ -710,7 +887,6 @@ impl Service {
             Ok(())
         })?;
         if before != saved.custom {
-            self.note(bot, "Now using its own provider.");
             self.stop_bot(bot);
         }
         self.host.changed(bot);
@@ -733,6 +909,37 @@ impl Service {
         Ok(saved)
     }
 
+    /// Picks the Anthropic tier the bot uses (`None`: the default in Settings). A running brain is stopped, so the next message starts on it.
+    pub fn set_anthropic_model(&self, bot: &str, model: Option<String>) -> Result<BotSettings> {
+        self.require_bot(bot)?;
+        let before = bot_settings::load(&self.root, bot)?.anthropic_model;
+        let saved = bot_settings::update(&self.root, bot, |s| {
+            s.anthropic_model = store::clean_model_id(model.as_deref());
+            Ok(())
+        })?;
+        if before != saved.anthropic_model {
+            self.stop_bot(bot);
+        }
+        self.host.changed(bot);
+        Ok(saved)
+    }
+
+    /// Saves the model this bot's chat (ACP) sessions start on (`None`: the agent's own). Only chat sessions read it; a
+    /// running brain is not touched.
+    pub fn set_acp_model(&self, bot: &str, model: Option<bot_settings::AcpModel>) -> Result<BotSettings> {
+        self.require_bot(bot)?;
+        let saved = bot_settings::update(&self.root, bot, |s| {
+            s.acp_model = model;
+            Ok(())
+        })?;
+        // An agent brain reads its model when it starts: the next message starts it again with the new one.
+        if saved.brain == Some(BrainKind::Acp) {
+            self.stop_bot(bot);
+        }
+        self.host.changed(bot);
+        Ok(saved)
+    }
+
     /// Picks the bot's own talk brain (`None`: the default in Settings). A running brain is stopped, so the
     /// next message starts it on the new one.
     pub fn set_talk_brain(&self, bot: &str, brain: Option<BrainKind>) -> Result<BotSettings> {
@@ -743,12 +950,11 @@ impl Service {
             Ok(())
         })?;
         if before != brain {
-            let line = match brain {
-                Some(kind) => format!("Now using {}.", bot_settings::brain_name(kind)),
-                None => "Now using the default brain.".to_string(),
-            };
-            self.note(bot, &line);
             self.stop_bot(bot);
+            // The last error was the old brain's.
+            if let Some(rt) = self.inner.lock().bots.get_mut(bot) {
+                rt.last_error = None;
+            }
         }
         self.host.changed(bot);
         Ok(saved)
@@ -831,7 +1037,9 @@ impl Service {
     pub fn bot_options(&self, bot: &str) -> Result<BotOptions> {
         self.require_bot(bot)?;
         let settings = bot_settings::load(&self.root, bot)?;
-        Ok(bot_settings::options_of(&settings, self.sandbox_on.load(Ordering::SeqCst)))
+        let mut options = bot_settings::options_of(&settings, self.sandbox_on.load(Ordering::SeqCst));
+        options.acp_agents = crate::acp::brains::AGENTS.iter().map(|a| bot_settings::AcpAgentView { id: a.id.to_string(), label: a.label.to_string(), setup_done: acp_setup_done(&self.root, a.id) }).collect();
+        Ok(options)
     }
 
     /// The bot's chat as Markdown (the text only; the save goes through the page's save path).
@@ -852,6 +1060,7 @@ impl Service {
         let now = self.host.now_ms();
         let name = self.name_of(bot);
         self.stop_all_of(bot, Duration::from_millis(500));
+        self.drop_wake(bot); // wake-core: no notification text stays behind
         // Moved into Recently deleted (potato/trash.rs): kept for 7 days, brought back by `potato_trash_restore`.
         super::trash::trash_bot(&self.root, bot, &name, now)?;
         self.inner.lock().bots.remove(bot);
@@ -859,13 +1068,55 @@ impl Service {
         Ok(())
     }
 
+    /// Deletes a bot for good (nothing goes to Recently deleted, no Undo): its brain and any agent run are stopped, its
+    /// agents' saved spaces and its keys in the OS store are removed, then its files (see `erase.rs`). The shared main
+    /// sandbox is never touched. The companion and its home folder stay.
+    pub fn erase_bot(&self, bot: &str) -> Result<()> {
+        self.require_bot(bot)?;
+        let settings = bot_settings::load(&self.root, bot).unwrap_or_default();
+        self.stop_all_of(bot, Duration::from_millis(500));
+        if self.sandbox_offered() {
+            if let Some(port) = self.port.lock().clone() {
+                for a in &settings.custom_agents {
+                    // Best effort: a saved space that cannot be deleted is left in the sandbox, it never blocks the delete.
+                    if let Err(e) = port.sandbox.agent_home_remove(&super::custom_agents::home_image(bot, &a.id)) {
+                        tracing::warn!(error = %e.message, "an agent's saved space was left in the sandbox");
+                    }
+                }
+            }
+        }
+        // An older copy of the bot in Recently deleted uses the same key names; its "Delete now" removes them later.
+        let older_copy = super::trash::list(&self.root).map(|l| l.iter().any(|i| i.kind == "bot" && i.bot == bot)).unwrap_or(true);
+        if !older_copy {
+            self.forget_keys(&super::erase::secret_names(bot, &settings));
+        }
+        // A step that fails still leaves the bot off the list, so the runtime goes and the views hear of it either way.
+        let erased = super::erase::bot(&self.root, bot);
+        self.inner.lock().bots.remove(bot);
+        for room in erased.as_deref().unwrap_or_default() {
+            self.host.room_changed(room);
+        }
+        self.host.changed(bot);
+        erased.map(|_| ())
+    }
+
+    /// Removes keys from the OS store (a bot deleted for good from Recently deleted).
+    pub fn forget_keys(&self, names: &[String]) {
+        for name in names {
+            self.host.delete_secret(name);
+        }
+    }
+
     pub fn set_settings(&self, new: store::Settings) -> Result<store::Settings> {
         let old = store::load_settings(&self.root)?;
         store::save_settings(&self.root, &new)?;
         let saved = store::load_settings(&self.root)?;
         if old.brain != saved.brain {
-            // A different brain starts fresh.
+            // A different brain starts fresh: the last error was the old brain's.
             self.stop_all(Duration::from_millis(300));
+            for rt in self.inner.lock().bots.values_mut() {
+                rt.last_error = None;
+            }
         }
         self.recheck_limits();
         Ok(saved)
@@ -910,8 +1161,11 @@ impl Service {
     fn preflight(&self, bot: &str, settings: &store::Settings) -> Option<Blocked> {
         match settings.brain {
             BrainKind::Agents => None,
+            BrainKind::Acp => self.acp_preflight(bot),
             BrainKind::Custom if !self.has_provider_key(bot) || !settings.custom.ready() => Some(Blocked::NeedsKey),
             BrainKind::Deepseek if !self.has_key() => Some(Blocked::NeedsKey),
+            BrainKind::Anthropic if !self.has_anthropic_key() => Some(Blocked::NeedsKey),
+            BrainKind::AnthropicPlan if self.host.plan_program().is_none() => Some(Blocked::NeedsKey),
             _ => {
                 if !self.launcher.node().is_ready() {
                     return Some(Blocked::NeedsNode);
@@ -927,8 +1181,17 @@ impl Service {
         }
     }
 
+    /// The brain a bot's next run starts on (its own, else the default).
+    fn brain_of(&self, bot: &str) -> BrainKind {
+        store::load_settings(&self.root).map(|s| self.settings_for(bot, &s).brain).unwrap_or(BrainKind::Deepseek)
+    }
+
     fn has_key(&self) -> bool {
         self.host.secret(SECRET_DEEPSEEK).is_some_and(|k| !k.trim().is_empty())
+    }
+
+    fn has_anthropic_key(&self) -> bool {
+        self.host.secret(SECRET_ANTHROPIC).is_some_and(|k| !k.trim().is_empty())
     }
 
     /// The bot's own provider key, else the app-wide one (a bot made before per-bot providers keeps working).
@@ -942,8 +1205,13 @@ impl Service {
     fn blocked_note(&self, bot: &str, blocked: Blocked) -> String {
         let name = self.name_of(bot);
         match blocked {
-            Blocked::NeedsKey => format!("Add this bot's model key in Settings to talk with {name}."),
+            Blocked::NeedsKey => match self.brain_of(bot) {
+                BrainKind::Anthropic => format!("Add your Anthropic key in the brain picker to talk with {name}."),
+                BrainKind::AnthropicPlan => format!("{name} needs the Anthropic program on this PC, signed in. Open the brain picker and tap Set up."),
+                _ => format!("Add this bot's model key in Settings to talk with {name}."),
+            },
             Blocked::NeedsNode => "Potato Bot needs Node.js 20 or newer.".to_string(),
+            Blocked::NeedsAgent => self.acp_blocked_words(bot),
             Blocked::MissingProgram => "Potato Bot's brain program is missing. Reinstall Puppet Master.".to_string(),
             Blocked::NoBridge => "Puppet Master is still starting. Try again in a moment.".to_string(),
         }
@@ -957,17 +1225,24 @@ impl Service {
     /// A message for a bot's brain, from the person (`Origin::Person`) or from a due routine (`Origin::Routine`).
     /// Both are trusted as the owner at this computer; the routine's late note travels as the item's `context`.
     pub(super) fn send_as(&self, bot: &str, text: &str, origin: Origin<'_>) -> Result<SendOutcome> {
-        self.send_as_with(bot, text, origin, &[])
+        self.send_as_with(bot, text, origin, &[], None)
     }
 
     /// One message from the person with pictures they attached. The pictures travel to the brain beside the text (for a model
     /// that can look at them); the thread, the history and the log keep the text only.
+    #[cfg(test)]
     pub fn send_with_images(&self, bot: &str, text: &str, images: &[super::attachment_images::ImagePart]) -> Result<SendOutcome> {
-        self.send_as_with(bot, text, Origin::Person, images)
+        self.send_as_with(bot, text, Origin::Person, images, None)
+    }
+
+    /// A message with attached files: the bot gets `text` (the words, the file lines and the quoted text); the thread shows only
+    /// `shown` (the person's own words) and a chip per file.
+    pub fn send_with_files(&self, bot: &str, p: &super::attachments::Prepared) -> Result<SendOutcome> {
+        self.send_as_with(bot, &p.message, Origin::Person, &p.images, Some((&p.shown, &p.chips)))
     }
 
     /// `images` are used only on the owner's own message (`Origin::Person`); any other turn gets none.
-    fn send_as_with(&self, bot: &str, text: &str, origin: Origin<'_>, images: &[super::attachment_images::ImagePart]) -> Result<SendOutcome> {
+    fn send_as_with(&self, bot: &str, text: &str, origin: Origin<'_>, images: &[super::attachment_images::ImagePart], shown: Option<(&str, &[store::AttachChip])>) -> Result<SendOutcome> {
         self.require_bot(bot)?;
         let now = self.host.now_ms();
         let settings = self.settings_for(bot, &store::load_settings(&self.root)?);
@@ -976,10 +1251,17 @@ impl Service {
         let over = cost::budget_with(used, settings.daily_limit()) == Budget::Over;
         let held = hold::is_held(&self.root);
         let text = text.trim();
-        let conversation = store::app_conversation(bot);
+        // A workflow step runs in a chat of its own with no history (the notification chat, or the workflow chat when it needs the computer), never in the owner's chat.
+        let conversation = match origin {
+            Origin::Workflow { chat, .. } => chat.to_string(),
+            _ => store::app_conversation(bot),
+        };
         let name = self.name_of(bot);
         // Asked of the PC before the lock is taken: finding Node can take a moment.
         let blocked = if self.brains.enabled() { self.preflight(bot, &settings) } else { None };
+        // The Life notebooks' index line, read before the engine lock is taken (`Some` only on a turn that may use them).
+        let life_text = (matches!(origin, Origin::Person | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. }) && self.brains.enabled() && super::labs::life_on()).then(|| self.life_context(bot));
+        let wake_job = matches!(origin, Origin::Job { .. }) && jobs::load(&self.root, bot).is_some_and(|j| j.from_wake); // wake-core
 
         let mut g = self.inner.lock();
         let rt = g.bots.entry(bot.to_string()).or_insert_with(BotRt::new);
@@ -992,7 +1274,7 @@ impl Service {
             paused: held,
             over_limit: over || reserve_over,
             // A job turn is the app's own, one at a time: it is not part of the person's 20 sends a minute.
-            sends_last_minute: if matches!(origin, Origin::Job { .. } | Origin::Queued { .. }) { 0 } else { Self::rate_ok(rt, now) },
+            sends_last_minute: if matches!(origin, Origin::Job { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) { 0 } else { Self::rate_ok(rt, now) },
         };
         let facts = Facts {
             surface: "app",
@@ -1015,17 +1297,17 @@ impl Service {
             Decision::Drop(rules::Why::Paused) => return Err(err("POTATO_PAUSED", "Bots are paused. Press Start bots again to resume.")),
             Decision::Drop(rules::Why::RateLimited) => return Err(err("POTATO_RATE", "That is too fast. Wait a moment, then try again.")),
             // A job turn past the day's limit is not saved or noted here: the job says so when it stops.
-            Decision::Drop(rules::Why::OverLimit) if matches!(origin, Origin::Job { .. } | Origin::Queued { .. }) => {
+            Decision::Drop(rules::Why::OverLimit) if matches!(origin, Origin::Job { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) => {
                 return Ok(SendOutcome { id: String::new(), state: BrainState::DailyLimit, delivered: false });
             }
             Decision::Drop(rules::Why::OverLimit) => {
                 drop(g);
                 // A job's turn or the owner's card answer is the model's own context, not a line of the chat: it is not shown.
                 let mine = origin.message(now, text);
-                let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer) { mine } else { self.save(bot, &conversation, mine)? };
+                let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
                 match origin {
                     Origin::Routine { title, .. } => self.note(bot, &format!("Skipped: daily limit reached: {title}")),
-                    Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::Queued { .. } | Origin::Peer { .. } => self.note(bot, &format!("{name} has used today's limit ({}). Raise it in Settings or wait until tomorrow.", cost::dollars(settings.daily_limit_cents))),
+                    Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Peer { .. } | Origin::Workflow { .. } => self.note(bot, &format!("{name} has used today's limit ({}). Raise it in Settings or wait until tomorrow.", cost::dollars(settings.daily_limit_cents))),
                 }
                 self.host.changed(bot);
                 return Ok(SendOutcome { id: saved.id, state: BrainState::DailyLimit, delivered: false });
@@ -1033,12 +1315,20 @@ impl Service {
             Decision::Drop(_) | Decision::Pending => return Err(err("POTATO_REFUSED", "That message was not sent.")),
         };
 
-        let mine = origin.message(now, text);
+        let mut mine = origin.message(now, shown.map_or(text, |s| s.0));
+        if let Some((_, chips)) = shown {
+            mine.attachments = chips.to_vec();
+        }
         // A job's next turn is not a line in the thread: the job's own notes tell what it does.
-        let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::Queued { .. }) { mine } else { self.save(bot, &conversation, mine)? };
+        let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
         // A routine run is written as "due, not yet taken" before it goes to the queue; the brain's reply clears it.
         if let Origin::Routine { title, .. } = origin {
             super::routines::add_pending(&self.root, super::routines::PendingRun { id: saved.id.clone(), bot: bot.to_string(), title: title.to_string(), at_ms: now });
+        }
+        // A new message from the owner starts over: an error from an earlier turn must not show again if this one is stopped.
+        if matches!(origin, Origin::Person) {
+            rt.last_error = None;
+            rt.wf_save_fails.clear();
         }
         let sent_text = crate::redact::text(&store::clean_text(text, self.home_of(bot).as_deref())).into_inner();
 
@@ -1057,7 +1347,7 @@ impl Service {
             drop(g);
             self.note(bot, &line);
             self.host.changed(bot);
-            let state = if blocked == Blocked::NeedsKey { BrainState::NeedsKey } else if blocked == Blocked::NeedsNode { BrainState::NeedsNode } else { BrainState::MissingProgram };
+            let state = if blocked == Blocked::NeedsKey { BrainState::NeedsKey } else if blocked == Blocked::NeedsNode { BrainState::NeedsNode } else if blocked == Blocked::NeedsAgent { BrainState::NeedsAgent } else { BrainState::MissingProgram };
             return Ok(SendOutcome { id: saved.id, state, delivered: false });
         }
         if rt.keeper.is_stopped() {
@@ -1087,7 +1377,13 @@ impl Service {
             }
         }
         rt.reserved.push_back(Reservation { id: saved.id.clone(), nano: estimate });
-        if !matches!(origin, Origin::Job { .. } | Origin::Queued { .. }) {
+        if matches!(origin, Origin::Person | Origin::Queued { .. }) && trust.is_owner() {
+            if rt.clean_sends.len() > 200 {
+                rt.clean_sends.clear(); // a steered message never gets its own reply: keep the set small
+            }
+            rt.clean_sends.insert(saved.id.clone());
+        }
+        if !matches!(origin, Origin::Job { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) {
             rt.sends_ms.push_back(now);
         }
         // The person writes while a turn for this chat is running: the bot reads the message between its tool rounds, and
@@ -1110,16 +1406,32 @@ impl Service {
         let running_now = rt.typing.contains_key(&conversation) || rt.session.as_ref().is_some_and(|s| s.in_flight.values().any(|c| *c == conversation));
         if !running_now {
             rt.turn_tainted.remove(&conversation);
+            rt.turn_read_history.remove(&conversation);
+            // A helper's report is still being relayed in this chat: the new message does not lift its lock.
+            if rt.helper_relays.values().any(|c| *c == conversation) {
+                rt.turn_tainted.insert(conversation.clone());
+                rt.turn_read_history.insert(conversation.clone());
+            }
         }
+        let wake_record = wake_flow::taint_turn(rt, origin, &conversation, running_now, wake_job, now); // wake-core
         if let Origin::Peer { from_id, .. } = origin {
             rt.peer_asks.insert(saved.id.clone(), from_id.to_string());
         }
         rt.turn_trust.insert(conversation.clone(), trust);
-        if matches!(origin, Origin::Routine { .. }) {
+        if matches!(origin, Origin::Routine { .. } | Origin::Workflow { .. }) {
             rt.turn_routine.insert(conversation.clone());
         } else {
             rt.turn_routine.remove(&conversation);
         }
+        // Life: the owner's own private chat only. The index text joins the origin's context, one line each.
+        let life_on = life_text.is_some() && rules::tool_access(trust).sandbox;
+        // wake-core: the record of a card answered "Other" stands in for the origin's context.
+        let context = match (origin.context().or(wake_record.as_deref()), life_text.flatten().filter(|_| life_on)) {
+            (Some(a), Some(b)) => Some(format!("{a}
+{b}")),
+            (Some(a), None) => Some(a.to_string()),
+            (None, b) => b,
+        };
         let item = protocol::send_item(&protocol::SendFacts {
             id: &saved.id,
             conversation_id: &conversation,
@@ -1128,7 +1440,7 @@ impl Service {
             from_name: origin.from_name(),
             trust,
             text: &sent_text,
-            context: origin.context(),
+            context: context.as_deref(),
             tools,
         });
         // The computer is offered only to a turn whose trust allows it (never `others`).
@@ -1136,6 +1448,11 @@ impl Service {
         let item = protocol::with_capabilities(item, self.sandbox_offered() && rules::tool_access(trust).sandbox);
         // The owner's lent apps need no sandbox: only Potato Bot on, the Lend an App flag, and the owner's turn.
         let item = protocol::with_lend(item, self.brains.enabled() && super::live::lend_labs_on() && rules::tool_access(trust).sandbox);
+        let item = protocol::with_life(item, life_on);
+        // wake-core: the owner may ask for a wake-up on this turn.
+        let item = protocol::with_watch(item, trust.is_owner() && super::labs::watch_on() && matches!(origin, Origin::Person | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. }));
+        let item = protocol::with_workflow(item, matches!(origin, Origin::Workflow { .. }));
+        let item = protocol::with_outside(item, conversation == store::app_conversation(bot) && (rt.wake_taint || rt.read_back));
         self.deliver(rt, &saved.id, &conversation, item);
         if matches!(origin, Origin::Job { .. }) {
             rt.job_turn = Some(JobTurn::Turn(saved.id.clone()));
@@ -1203,6 +1520,7 @@ impl Service {
         let mut g = self.inner.lock();
         if let Some(rt) = g.bots.get_mut(bot) {
             rt.keeper.person_stop();
+            rt.stop_reason = Some("stopped_by_you".into());
             let actions = rt.keeper.step(now);
             self.run_actions(&mut g, bot, actions);
         }
@@ -1214,6 +1532,9 @@ impl Service {
     /// restarts of the brain (a new persona, a new key) use `stop_bot` and leave the job running.
     pub fn stop_bot_by_person(&self, bot: &str) {
         self.stop_job(bot, jobs::reason::STOPPED_BY_YOU);
+        if let Some(rt) = self.inner.lock().bots.get_mut(bot) {
+            rt.person_stopped = true;
+        }
         self.stop_bot(bot);
     }
 
@@ -1243,6 +1564,8 @@ impl Service {
         let mut g = self.inner.lock();
         if let Some(rt) = g.bots.get_mut(bot) {
             rt.keeper.person_stop();
+            // Stop all, the Potato Bot switch, the app closing or updating: all of them come through here.
+            rt.stop_reason = Some("update_or_stop_all".into());
             let actions = rt.keeper.step(now);
             self.run_actions(&mut g, bot, actions);
         }
@@ -1313,7 +1636,7 @@ impl Service {
     // ---- views ---------------------------------------------------------------------------------
 
     pub(super) fn open_card_ids(&self, bot: &str) -> Vec<String> {
-        let Ok(messages) = store::read_messages(&self.root, &store::app_conversation(bot), 500, None) else { return Vec::new() };
+        let Ok(messages) = store::read_helper_messages(&self.root, &store::app_conversation(bot)) else { return Vec::new() };
         let closed: Vec<&str> = messages.iter().filter(|m| m.kind == MsgKind::HelperResult).filter_map(|m| m.request_id.as_deref()).collect();
         messages
             .iter()
@@ -1339,6 +1662,7 @@ impl Service {
                 Some(Blocked::NeedsKey) => BrainState::NeedsKey,
                 Some(Blocked::NeedsNode) => BrainState::NeedsNode,
                 Some(Blocked::MissingProgram) => BrainState::MissingProgram,
+                Some(Blocked::NeedsAgent) => BrainState::NeedsAgent,
                 _ if over => BrainState::DailyLimit,
                 _ => BrainState::Idle,
             };
@@ -1356,6 +1680,7 @@ impl Service {
             Some(Blocked::NeedsKey) => BrainState::NeedsKey,
             Some(Blocked::NeedsNode) => BrainState::NeedsNode,
             Some(Blocked::MissingProgram) => BrainState::MissingProgram,
+                Some(Blocked::NeedsAgent) => BrainState::NeedsAgent,
             _ if over => BrainState::DailyLimit,
             _ => BrainState::Idle,
         }
@@ -1366,7 +1691,10 @@ impl Service {
     fn preflight_cheap(&self, bot: &str, settings: &store::Settings) -> Option<Blocked> {
         match settings.brain {
             BrainKind::Deepseek if !self.has_key() => Some(Blocked::NeedsKey),
+            BrainKind::Anthropic if !self.has_anthropic_key() => Some(Blocked::NeedsKey),
+            BrainKind::AnthropicPlan if self.host.plan_program().is_none() => Some(Blocked::NeedsKey),
             BrainKind::Custom if !self.has_provider_key(bot) || !settings.custom.ready() => Some(Blocked::NeedsKey),
+            BrainKind::Acp => self.acp_preflight(bot),
             _ => None,
         }
     }
@@ -1408,6 +1736,7 @@ impl Service {
                     w.continues = job_running;
                     w
                 }),
+                partial: rt.and_then(|r| r.partial.get(&store::app_conversation(&bot.id)).filter(|t| !t.is_empty()).cloned()),
                 mood: rt.and_then(|r| r.mood.clone()),
                 provider: rt.and_then(|r| r.provider.clone()),
                 unread,
@@ -1416,7 +1745,7 @@ impl Service {
                 used_today_nano: used,
                 limit_cents: settings.daily_limit_cents,
                 limit_off: settings.daily_limit_off,
-                open_cards: (self.open_card_ids(&bot.id).len() + crate::potato::cards::open_cards(&self.root, &bot.id).len()) as u32,
+                open_cards: (self.open_card_ids(&bot.id).len() + crate::potato::cards::open_cards(&self.root, &bot.id).iter().filter(|c| !crate::potato::cards::in_room(c)).count()) as u32,
                 id: bot.id,
             };
             drop(g);
@@ -1429,6 +1758,14 @@ impl Service {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn brain_pid(&self, bot: &str) -> Option<u32> {
         self.inner.lock().bots.get(bot).and_then(|rt| rt.session.as_ref()).map(|s| s.child.pid())
+    }
+
+    /// One line the app itself writes into the bot's log (who answered a card, why the brain stopped, how long a reply took).
+    /// Never call this with the service lock held.
+    pub(super) fn log_note(&self, bot: &str, line: &str) {
+        if let Some(rt) = self.inner.lock().bots.get(bot) {
+            rt.log.lock().push(line, &[]);
+        }
     }
 
     /// The cleaned lines of the brain's log (200 at most).
@@ -1497,8 +1834,9 @@ impl Service {
                     }
                 }
                 Action::Kill => {
-                    if let Some(rt) = g.bots.get(bot) {
+                    if let Some(rt) = g.bots.get_mut(bot) {
                         rt.log.lock().push("the brain did not say hello in time", &[]);
+                        rt.stop_reason = Some("no_hello".into());
                     }
                     if let Some(session) = g.bots.get_mut(bot).and_then(|rt| rt.session.as_mut()) {
                         session.child.kill_tree();
@@ -1535,7 +1873,10 @@ impl Service {
         let now = self.host.now_ms();
         let rt = g.bots.entry(bot.to_string()).or_insert_with(BotRt::new);
         match self.try_spawn(rt, bot) {
-            Ok(()) => rt.keeper.spawned(now),
+            Ok(()) => {
+                rt.stop_reason = None;
+                rt.keeper.spawned(now);
+            }
             Err(Some(blocked)) => {
                 // Not a crash: it waits for the person.
                 rt.blocked = Some(blocked);
@@ -1558,6 +1899,11 @@ impl Service {
         if settings.brain == BrainKind::Agents {
             return Err(None);
         }
+        if settings.brain == BrainKind::Acp {
+            let child = self.start_acp_brain(bot, &bot_own)?;
+            self.attach_session(rt, bot, child, Vec::new());
+            return Ok(());
+        }
         let node = match self.launcher.node() {
             NodeState::Ready { path, .. } => path,
             _ => return Err(Some(Blocked::NeedsNode)),
@@ -1578,7 +1924,16 @@ impl Service {
             .then(|| self.host.secret(SECRET_GO).filter(|k| !k.trim().is_empty()).or_else(|| self.host.go_key()))
             .flatten()
             .filter(|k| !k.trim().is_empty());
+        let api_key = (kind == BrainKind::Anthropic).then(|| self.host.secret(SECRET_ANTHROPIC).filter(|k| !k.trim().is_empty())).flatten();
+        let plan_bin = (kind == BrainKind::AnthropicPlan).then(|| self.host.plan_program()).flatten();
         if kind == BrainKind::Deepseek && key.is_none() {
+            return Err(Some(Blocked::NeedsKey));
+        }
+        if kind == BrainKind::Anthropic && api_key.is_none() {
+            return Err(Some(Blocked::NeedsKey));
+        }
+        // The person's own program is missing: the same stop as a missing key, with its own plain sentence in the picker.
+        if kind == BrainKind::AnthropicPlan && plan_bin.is_none() {
             return Err(Some(Blocked::NeedsKey));
         }
         if kind == BrainKind::Custom && (provider_key.is_none() || !settings.custom.ready()) {
@@ -1601,12 +1956,15 @@ impl Service {
             brain: match kind {
                 BrainKind::Go => Brain::Go,
                 BrainKind::Custom => Brain::Custom,
+                BrainKind::Anthropic => Brain::Anthropic,
+                BrainKind::AnthropicPlan => Brain::AnthropicPlan,
                 _ => Brain::DeepSeek,
             },
             pack: &pack,
             model: match kind {
                 BrainKind::Custom => Some(settings.custom.model.as_str()),
                 BrainKind::Go => Some(settings.go_model.as_str()),
+                BrainKind::Anthropic | BrainKind::AnthropicPlan => Some(anthropic_model_for(kind, &settings.anthropic_model)),
                 _ => None,
             },
             vault: &vault,
@@ -1616,10 +1974,13 @@ impl Service {
             url: &url,
             token: &token,
             bot,
+            session_salt: &store::session_salt(&self.root),
             deepseek_key: key.as_deref(),
             go_key: go_key.as_deref(),
             custom_base_url: Some(settings.custom.base_url.as_str()),
             custom_key: provider_key.as_deref(),
+            anthropic_key: api_key.as_deref(),
+            plan_bin: plan_bin.as_ref().map(|p| p.to_string_lossy()).as_deref(),
             host: &host_env,
         });
         let secret_values = brain_env.secrets();
@@ -1639,42 +2000,7 @@ impl Service {
         match self.launcher.spawn(&spec, sink) {
             Ok(child) => {
                 self.brains.set_pid(bot, child.pid());
-                let mut inbox = Inbox::default();
-                // Paused for the daily limit: the new brain hears about it before any message it is given.
-                if rt.paused_for_limit.is_some() {
-                    inbox.push(protocol::pause_item(PauseReason::DailyLimit));
-                }
-                let mut session = Session {
-                    child,
-                    inbox: Inbox::default(),
-                    secrets: secret_values,
-                    shutdown_at: None,
-                    in_flight: HashMap::new(),
-                    send_index: HashMap::new(),
-                };
-                // A send that comes back from a dead session holds its place on the limit again, once.
-                let estimate = rt.reserve_estimate();
-                for item in rt.queued.drain(..) {
-                    // A Space line that waited too long for a brain is history by now, not a question.
-                    if item.get("type").and_then(Value::as_str) == Some("space") {
-                        let at = item.pointer("/line/at").and_then(Value::as_i64).unwrap_or(0);
-                        if self.host.now_ms() - at > SPACE_LINE_MAX_AGE_MS {
-                            continue;
-                        }
-                    }
-                    if let (Some(id), Some(conversation)) = (item.get("id").and_then(Value::as_str), item.get("conversationId").and_then(Value::as_str)) {
-                        session.send_index.insert(id.to_string(), inbox.end());
-                        session.in_flight.insert(id.to_string(), conversation.to_string());
-                        if !rt.reserved.iter().any(|r| r.id == id) {
-                            rt.reserved.push_back(Reservation { id: id.to_string(), nano: estimate });
-                        }
-                    }
-                    inbox.push(item);
-                }
-                session.inbox = inbox;
-                rt.session = Some(session);
-                rt.provider = None;
-                self.cv.notify_all();
+                self.attach_session(rt, bot, child, secret_values);
                 Ok(())
             }
             Err(e) => {
@@ -1686,12 +2012,102 @@ impl Service {
         }
     }
 
+    /// Makes the new process the bot's session: what waited for a brain is handed to it, in order.
+    fn attach_session(&self, rt: &mut BotRt, bot: &str, child: Box<dyn Child>, secret_values: Vec<String>) {
+        let mut inbox = Inbox::default();
+        // Paused for the daily limit: the new brain hears about it before any message it is given.
+        if rt.paused_for_limit.is_some() {
+            inbox.push(protocol::pause_item(PauseReason::DailyLimit));
+        }
+        // The brain keeps the chat only in its memory: a new one is first told the last turns, before any send.
+        let pending: Vec<&str> = rt.queued.iter().filter_map(|i| i.get("id").and_then(Value::as_str)).collect();
+        let turns = self.recent_turns(bot, &pending);
+        if !turns.is_empty() {
+            inbox.push(protocol::history_item(&store::app_conversation(bot), &turns));
+        }
+        let mut session = Session {
+            child,
+            inbox: Inbox::default(),
+            secrets: secret_values,
+            shutdown_at: None,
+            in_flight: HashMap::new(),
+            send_index: HashMap::new(),
+        };
+        // A send that comes back from a dead session holds its place on the limit again, once.
+        let estimate = rt.reserve_estimate();
+        for item in rt.queued.drain(..) {
+            // A Space line that waited too long for a brain is history by now, not a question.
+            // (handoff: a job the owner accepted is still wanted, and says so itself when it took too long.)
+            if item.get("type").and_then(Value::as_str) == Some("space") && item.get("handoff").is_none() {
+                let at = item.pointer("/line/at").and_then(Value::as_i64).unwrap_or(0);
+                if self.host.now_ms() - at > SPACE_LINE_MAX_AGE_MS {
+                    continue;
+                }
+            }
+            if let (Some(id), Some(conversation)) = (item.get("id").and_then(Value::as_str), item.get("conversationId").and_then(Value::as_str)) {
+                session.send_index.insert(id.to_string(), inbox.end());
+                session.in_flight.insert(id.to_string(), conversation.to_string());
+                if !rt.reserved.iter().any(|r| r.id == id) {
+                    rt.reserved.push_back(Reservation { id: id.to_string(), nano: estimate });
+                }
+            }
+            inbox.push(item);
+        }
+        session.inbox = inbox;
+        rt.session = Some(session);
+        rt.provider = None;
+        self.cv.notify_all();
+    }
+
+    /// A helper's report is outside text: mark the private chat's turn like a page read, so nothing lasting follows from it.
+    pub(super) fn lock_turn_for_helper_report(&self, bot: &str, request_id: &str) {
+        let conversation = store::app_conversation(bot);
+        if let Some(rt) = self.inner.lock().bots.get_mut(bot) {
+            if rt.helper_relays.len() > 50 {
+                rt.helper_relays.clear();
+            }
+            rt.helper_relays.insert(request_id.to_string(), conversation.clone());
+            rt.turn_tainted.insert(conversation.clone());
+            rt.turn_read_history.insert(conversation);
+        }
+    }
+
+    /// The owner's chat as `(role, text)`: his own lines and the bot's clean replies (never a sandbox agent's, a notification's or a crash's text), the last 20 turns (40 lines), without
+    /// the lines still waiting to be sent. Notes, cards, other speakers and routine or job lines are left out.
+    fn recent_turns(&self, bot: &str, pending: &[&str]) -> Vec<(&'static str, String)> {
+        let rows = store::read_messages(&self.root, &store::app_conversation(bot), 40, self.home_of(bot).as_deref()).unwrap_or_default();
+        let mut turns: Vec<(&'static str, String)> = Vec::new();
+        for m in rows.into_iter().filter(|m| m.kind == MsgKind::Text && !pending.contains(&m.id.as_str())) {
+            let line = match m.from.kind {
+                FromKind::You => ("user", m.text),
+                FromKind::Bot if m.clean => ("assistant", m.text),
+                _ => continue,
+            };
+            // A message with no kept reply (stopped, or answered by a line that is not kept) must not run into the next one.
+            if line.0 == "user" && turns.last().is_some_and(|t| t.0 == "user") {
+                turns.push(("assistant", UNKEPT_REPLY.to_string()));
+            }
+            turns.push(line);
+        }
+        if turns.last().is_some_and(|t| t.0 == "user") {
+            turns.push(("assistant", UNKEPT_REPLY.to_string()));
+        }
+        turns
+    }
+
     /// The session is over (the process left or was killed): forget its token, keep what was not
     /// handed to it for the next one, and say so for what it never answered.
     fn end_session(&self, g: &mut Inner, bot: &str, asked: bool) {
         let now = self.host.now_ms();
         let Some(rt) = g.bots.get_mut(bot) else { return };
         let Some(session) = rt.session.take() else { return };
+        rt.clean_sends.clear();
+        rt.helper_relays.clear();
+        let person_stopped = std::mem::take(&mut rt.person_stopped);
+        // Why it ended, in the app log and in the bot's own log: a stop that nobody explained was a guess before.
+        let reason = rt.stop_reason.take().unwrap_or_else(|| if rt.keeper.stopped_idle() { "idle".into() } else if asked { "stopped".into() } else { "crashed".into() });
+        tracing::info!(%bot, reason = %reason, "brain stopped");
+        rt.log.lock().push(&format!("brain stopped: {reason}"), &[]);
         // Whatever the dead session had in flight is not charged by it: its holds go back. A requeued send holds
         // its place again when it is handed to the next session.
         rt.reserved.retain(|r| !session.in_flight.contains_key(&r.id));
@@ -1699,11 +2115,15 @@ impl Service {
         let _ = &session.secrets;
         rt.typing.clear();
         rt.work.clear();
+        let mut partial = std::mem::take(&mut rt.partial);
         self.calls.end_bot(self.port.lock().as_ref(), bot);
         let mut lost: Vec<(String, String)> = Vec::new();
         for (id, conversation) in &session.in_flight {
             let index = session.send_index.get(id).copied().unwrap_or(0);
-            if index >= session.inbox.handed {
+            // The person's Stop cancels every message of theirs in the chat that is not answered yet, handed or not: none is answered later
+            // unless sent again. Only what arrived after the Stop (it was queued, not in flight) goes on to the next brain.
+            let cancelled = person_stopped && *conversation == store::app_conversation(bot);
+            if index >= session.inbox.handed && !cancelled {
                 // Never handed to the brain: it goes to the next one.
                 if let Some(item) = session.inbox.items.get((index.saturating_sub(session.inbox.base)) as usize) {
                     rt.queued.push(item.clone());
@@ -1713,6 +2133,7 @@ impl Service {
                 }
             } else {
                 lost.push((id.clone(), conversation.clone()));
+                rt.queued_ids.remove(id);
             }
         }
         // The job turn the dead brain was running is gone (unless it waits in the queue for the next brain): the job
@@ -1724,13 +2145,38 @@ impl Service {
         rt.job_after = None;
         if !lost.is_empty() {
             let name = self.name_of(bot);
+            let mut noted: std::collections::HashSet<String> = std::collections::HashSet::new();
             for (id, conversation) in &lost {
+                // wake-core: the next tick says it (`clean_lost_wakes`).
+                if conversation.starts_with(store::WAKE_PREFIX) || conversation.starts_with(store::WF_PREFIX) {
+                    continue;
+                }
                 if store::app_space_of(conversation).is_some() {
-                    if let Some(port) = self.space_port.lock().clone() {
+                    if let Some(port) = self.port_for(id) { // handoff: the port by delivery id (its `ended` only touches files)
                         port.ended(bot, id);
                     }
                 }
-                self.conversation_note(bot, conversation, now, &format!("{name}'s brain stopped before it answered."));
+                // What it had already written is kept, marked as cut short, so Stop does not throw the text away.
+                let mut kept_text = false;
+                // Taken, not copied: two lost messages in one chat must not each keep the same half answer. A tiny one (under 40
+                // characters or fewer than two words: "#", "Vol") is no answer: it is dropped and only a short "Stopped." shows.
+                let half = partial.remove(conversation).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                let tiny = half.as_ref().is_some_and(|t| t.chars().count() < 40 || t.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() < 2);
+                if let Some(text) = half.as_ref().filter(|_| !tiny) {
+                    let kept = Message::new(now, FromKind::Bot, Some(&name), MsgKind::Text, &format!("{text}
+
+(Stopped before it finished.)"));
+                    match self.save(bot, conversation, kept) {
+                        Ok(_) => kept_text = true,
+                        Err(e) => tracing::debug!(%e, "could not save a stopped reply"),
+                    }
+                }
+                // One note per chat, however many of its messages were lost with the brain. "Before it answered" would contradict
+                // a half answer that was just kept.
+                if !kept_text && noted.insert(conversation.clone()) {
+                    let line = if tiny { "Stopped.".to_string() } else { format!("{name}'s brain stopped before it answered.") };
+                    self.conversation_note(bot, conversation, now, &line);
+                }
             }
         }
         let actions = if rt.keeper.is_alive() { rt.keeper.exited(now, asked) } else { Vec::new() };
@@ -1761,8 +2207,9 @@ impl Service {
             let exited = g.bots.get_mut(&bot).and_then(|rt| rt.session.as_mut()).and_then(|s| s.child.try_wait().map(|code| (code, s.shutdown_at.is_some())));
             if let Some((code, asked)) = exited {
                 if !asked {
-                    if let Some(rt) = g.bots.get(&bot) {
+                    if let Some(rt) = g.bots.get_mut(&bot) {
                         rt.log.lock().push(&format!("the brain exited with code {code}"), &[]);
+                        rt.stop_reason = Some(format!("crashed({code})"));
                     }
                 }
                 self.end_session(&mut g, &bot, asked);
@@ -1789,6 +2236,8 @@ impl Service {
             }
         }
         self.job_tick(now);
+        self.wake_tick(now); // wake-core
+        self.today_tick(now);
     }
 
     /// A raised limit lifts the pause at once.
@@ -1799,6 +2248,10 @@ impl Service {
         let bots: Vec<String> = g.bots.keys().cloned().collect();
         for bot in bots {
             let used = cost::day_of(&self.root, &day, &bot).map(|d| d.cost_nano()).unwrap_or(0);
+            // A raised limit can be passed again: the warning and the pause note come once more.
+            if let Err(e) = cost::rearm_limit_notes(&self.root, &day, &bot, settings.daily_limit()) {
+                tracing::debug!(%bot, %e, "could not re-arm the limit notes");
+            }
             if let Some(rt) = g.bots.get_mut(&bot) {
                 if rt.paused_for_limit.is_some() && cost::budget_with(used, settings.daily_limit()) != Budget::Over {
                     rt.paused_for_limit = None;
@@ -1850,6 +2303,14 @@ impl Service {
         if store::app_space_of(conversation).is_some() {
             return self.own_space_turn(bot, conversation);
         }
+        // wake-core: only this bot's own, and only while a wake runs.
+        if conversation.starts_with(store::WAKE_PREFIX) {
+            return self.own_wake(bot, conversation) || conversation.starts_with(&format!("{}{bot}:", store::WAKE_PREFIX));
+        }
+        // A workflow step's chat of this bot: a stale one is let in only to be refused with an answer (`workflow_chat_tool`).
+        if conversation.starts_with(store::WF_PREFIX) {
+            return conversation.starts_with(&format!("{}{bot}:", store::WF_PREFIX));
+        }
         if let Some(room) = store::app_room_of(conversation) {
             return rooms::store::load_rooms(&self.root).map(|rooms| rooms.iter().any(|r| r.id == room && r.bot_ids.iter().any(|b| b == bot))).unwrap_or(false);
         }
@@ -1860,6 +2321,10 @@ impl Service {
         // Only a bot that is known and running may post.
         if self.require_bot(bot).is_err() {
             return false;
+        }
+        // wake-core: what a wake conversation says is handled in one place.
+        if let Some(changed) = self.on_wake_event(bot, &event, now) {
+            return changed;
         }
         match event {
             Event::Hello { protocol: version, provider, .. } => {
@@ -1887,8 +2352,28 @@ impl Service {
                         w.finish(now);
                     }
                     rt.typing.remove(&conversation_id);
+                    rt.partial.remove(&conversation_id);
                 }
                 true
+            }
+            Event::Partial { conversation_id, text } => {
+                // Only a private chat streams: a group line or a Space answer is shown when it is whole.
+                if store::app_bot_of(&conversation_id) != Some(bot) || !self.own_conversation(bot, &conversation_id) {
+                    return false;
+                }
+                let mut g = self.inner.lock();
+                let Some(rt) = g.bots.get_mut(bot) else { return false };
+                // A late piece of a turn that has ended is not shown.
+                if !rt.typing.contains_key(&conversation_id) {
+                    return false;
+                }
+                rt.keeper.touch(now);
+                if text.is_empty() {
+                    rt.partial.remove(&conversation_id).is_some()
+                } else {
+                    rt.partial.insert(conversation_id, text);
+                    true
+                }
             }
             Event::Progress { conversation_id, id, tool, phase, ok, log, info } => {
                 if !self.own_conversation(bot, &conversation_id) {
@@ -1898,6 +2383,8 @@ impl Service {
                 let Some(rt) = g.bots.get_mut(bot) else { return false };
                 rt.keeper.touch(now);
                 rt.typing.insert(conversation_id.clone(), now);
+                // The round was a tool call: the text it wrote first is not the reply.
+                rt.partial.remove(&conversation_id);
                 rt.work.entry(conversation_id).or_insert_with(|| super::work::WorkRun::new(now)).apply_with(&id, &tool, phase, ok, log.as_deref(), &info, now);
                 true
             }
@@ -1915,8 +2402,25 @@ impl Service {
                 }
                 // A note (message_user) is still part of a running turn: the screen, the in-flight turn and the
                 // pending routine stay as they are, and the final reply still ends them. The owner still gets it.
+                if !note && !in_reply_to.is_empty() {
+                    let key = format!("{in_reply_to}
+{}
+{}", segments.join("
+"), kaomoji.as_deref().unwrap_or(""));
+                    let mut g = self.inner.lock();
+                    if let Some(rt) = g.bots.get_mut(bot) {
+                        rt.recent_replies.retain(|(_, at)| now - at < 30_000);
+                        if rt.recent_replies.iter().any(|(k, _)| *k == key) {
+                            return false;
+                        }
+                        rt.recent_replies.push((key, now));
+                    }
+                }
                 let name = self.name_of(bot);
-                let mut was_routine_run = false;
+                let mut routine_run: Option<String> = None;
+                // A reply is `clean` only when it answers the owner's own message turn that read no outside text. Decided under
+                // the same lock that takes the turn out of `in_flight`, so nothing can change between the two.
+                let mut clean = false;
                 let mood = if note {
                     let mut g = self.inner.lock();
                     let Some(rt) = g.bots.get_mut(bot) else { return false };
@@ -1929,17 +2433,27 @@ impl Service {
                     let Some(rt) = g.bots.get_mut(bot) else { return false };
                     rt.keeper.touch(now);
                     rt.last_error = None;
+                    let was_open = rt.session.as_ref().is_some_and(|s| s.in_flight.contains_key(&in_reply_to));
+                    rt.helper_relays.remove(&in_reply_to);
+                    let owner_send = rt.clean_sends.remove(&in_reply_to);
+                    clean = was_open && owner_send && !rt.turn_tainted.contains(&conversation_id) && !rt.wake_taint && !rt.read_back;
                     if let Some(session) = rt.session.as_mut() {
                         session.in_flight.remove(&in_reply_to);
                     }
                     rt.queued_ids.remove(&in_reply_to);
-                    was_routine_run = super::routines::clear_pending(&self.root, &in_reply_to);
+                    rt.partial.remove(&conversation_id);
+                    routine_run = super::routines::clear_pending(&self.root, &in_reply_to);
                     rt.mood.as_ref().map(|m| m.mood.clone())
                 };
                 if !note {
                     jobs::unqueue(&self.root, bot, &in_reply_to);
+                    // A workflow step's reply is the app's own: silent. The runner goes on.
+                    if self.workflow_turn_ended(bot, &in_reply_to) {
+                        return true;
+                    }
                 }
                 let said = crate::companion::view::scrub(&segments.join(" "), None);
+                // `clean` (decided above): only the owner's own message turn, with no outside text, makes a reply the bot's own word (`history.rs`).
                 let last = segments.len().saturating_sub(1);
                 let mut last_id = None;
                 for (i, mut segment) in segments.into_iter().enumerate() {
@@ -1950,6 +2464,7 @@ impl Service {
                         }
                     }
                     let mut message = Message::new(now, FromKind::Bot, Some(&name), MsgKind::Text, &segment);
+                    message.clean = clean;
                     if i == last {
                         message.mood = mood.clone();
                     }
@@ -1959,7 +2474,7 @@ impl Service {
                         Err(e) => tracing::debug!(%e, "could not save a reply"),
                     }
                 }
-                if was_routine_run {
+                if routine_run.is_some() {
                     // The routine's history line links to the reply in the thread.
                     super::routines::record_reply(&self.root, &in_reply_to, last_id.as_deref());
                 }
@@ -1974,7 +2489,12 @@ impl Service {
                 if !note {
                     self.relay_peer_reply(bot, &in_reply_to, &said, now);
                 }
-                self.host.reply_pushed(bot, &name, &said, super::notify::pushes_replies(&self.root, bot));
+                let on = super::notify::pushes_replies(&self.root, bot);
+                match routine_run.as_deref() {
+                    // One notification for a routine run: it names the routine and carries no reply text.
+                    Some(routine) => self.host.routine_ended(bot, &name, routine, true, on),
+                    None => self.host.reply_pushed(bot, &name, &said, on),
+                }
                 true
             }
             Event::Pass { conversation_id, in_reply_to, reason } => {
@@ -1999,8 +2519,8 @@ impl Service {
                 rt.mood = Some(MoodNow { mood, intensity, energy, hunger });
                 true
             }
-            Event::Usage { model, prompt_tokens, completion_tokens, cache_hit_tokens, cache_miss_tokens } => {
-                self.on_usage(bot, now, &model, cost::Tokens { prompt: prompt_tokens, completion: completion_tokens, cache_hit: cache_hit_tokens, cache_miss: cache_miss_tokens });
+            Event::Usage { model, prompt_tokens, completion_tokens, cache_hit_tokens, cache_miss_tokens, timing } => {
+                self.on_usage(bot, now, &model, cost::Tokens { prompt: prompt_tokens, completion: completion_tokens, cache_hit: cache_hit_tokens, cache_miss: cache_miss_tokens }, &timing);
                 // The turn that just ended is paid for: now the job can decide whether to go on.
                 self.job_after_turn(bot, now);
                 true
@@ -2042,14 +2562,17 @@ impl Service {
                 // A turn that already did work is not started again on another brain: the files are on the computer.
                 if !job_stopped(code, steps) && self.fall_back(bot, now, code, in_reply_to.as_deref()) {
                     let name = self.name_of(bot);
-                    let why = if code == ErrorCode::ProviderLimit { "model is busy or out of balance" } else { "model is not answering" };
-                    let line = format!("{name}'s {why}. Trying your next fallback.");
+                    let line = if code == ErrorCode::ProviderLimit {
+                        format!("{name}'s model is busy or out of balance. Trying your next fallback.")
+                    } else {
+                        format!("{name}'s model is not answering. Trying your next fallback.")
+                    };
                     let conversation = conversation_id.filter(|c| self.own_conversation(bot, c)).unwrap_or_else(|| store::app_conversation(bot));
                     self.conversation_note(bot, &conversation, now, &line);
                     return true;
                 }
                 let name = self.name_of(bot);
-                let was_routine_run = in_reply_to.as_deref().is_some_and(|id| super::routines::clear_pending(&self.root, id));
+                let routine_run = in_reply_to.as_deref().and_then(|id| super::routines::clear_pending(&self.root, id));
                 // Paused for the daily limit: the message is refused with the same note the pause gave.
                 let paused = self.inner.lock().bots.get(bot).is_some_and(|rt| rt.paused_for_limit.is_some());
                 let line = match code {
@@ -2057,6 +2580,7 @@ impl Service {
                         let limit = store::load_settings(&self.root).map(|s| cost::dollars(s.daily_limit_cents)).unwrap_or_default();
                         format!("{name} has used today's limit ({limit}). Raise it in Settings or wait until tomorrow.")
                     }
+                    ErrorCode::ProviderAuth if self.brain_of(bot) == BrainKind::AnthropicPlan => format!("{name} could not use your Anthropic plan. Open the brain picker and tap Set up to sign in."),
                     ErrorCode::ProviderAuth => format!("{name} could not use the model key. Check it in Settings."),
                     // A job goes on by itself after a failed turn: it must not tell the person to say continue.
                     _ if job_stopped(code, steps) && jobs::load(&self.root, bot).is_some_and(|j| j.is_running()) => {
@@ -2080,6 +2604,7 @@ impl Service {
                     if let Some(w) = rt.work.get_mut(&own) {
                         w.fail(now);
                     }
+                    rt.partial.remove(&own);
                     if let (Some(session), Some(id)) = (rt.session.as_mut(), in_reply_to.as_deref()) {
                         session.in_flight.remove(id);
                     }
@@ -2091,9 +2616,13 @@ impl Service {
                 }
                 if let Some(id) = in_reply_to.as_deref() {
                     jobs::unqueue(&self.root, bot, id);
+                    if self.workflow_turn_ended(bot, id) {
+                        return true;
+                    }
                 }
-                if let (true, Some(id)) = (was_routine_run, in_reply_to.as_deref()) {
+                if let (Some(routine), Some(id)) = (routine_run.as_deref(), in_reply_to.as_deref()) {
                     super::routines::record_failure(&self.root, id, &line);
+                    self.host.routine_ended(bot, &name, routine, false, super::notify::pushes_replies(&self.root, bot));
                 }
                 let conversation = conversation_id.filter(|c| self.own_conversation(bot, c)).unwrap_or_else(|| store::app_conversation(bot));
                 self.conversation_note(bot, &conversation, now, &line);
@@ -2108,19 +2637,28 @@ impl Service {
         }
     }
 
-    fn on_usage(&self, bot: &str, now: i64, model: &str, tokens: cost::Tokens) {
+    fn on_usage(&self, bot: &str, now: i64, model: &str, tokens: cost::Tokens, timing: &protocol::ReplyTiming) {
         let Ok(settings) = store::load_settings(&self.root) else { return };
         let day = self.host.local_day(now);
         let surface = self.inner.lock().bots.get(bot).map(|rt| rt.last_surface.clone()).unwrap_or_else(|| "app".into());
-        let charged = match cost::charge_with(&self.root, &day, bot, &surface, model, tokens, settings.daily_limit()) {
-            Ok(charged) => charged,
-            Err(e) => {
-                tracing::warn!(%bot, error = %e, "could not save usage");
-                return;
+        // The person's own plan pays for these turns: they are not counted toward the daily limit or a job's cap. The estimate is still shown.
+        let on_plan = self.brain_of(bot) == BrainKind::AnthropicPlan;
+        let charged = if on_plan {
+            cost::Charged { cost_nano: cost::price_tokens(model, tokens), used_nano: 0, budget: Budget::Under, warn_now: false, limit_now: false }
+        } else {
+            match cost::charge_with(&self.root, &day, bot, &surface, model, tokens, settings.daily_limit()) {
+                Ok(charged) => charged,
+                Err(e) => {
+                    tracing::warn!(%bot, error = %e, "could not save usage");
+                    return;
+                }
             }
         };
+        let shown_model = if on_plan { format!("{model} {}", anthropic_cli::PLAN_NOTE) } else { model.to_string() };
         // A running job is charged what the bot spends: its own turns and the person's messages in between.
-        jobs::add_spend(&self.root, bot, charged.cost_nano);
+        if !on_plan {
+            jobs::add_spend(&self.root, bot, charged.cost_nano);
+        }
         if charged.cost_nano > 0 && jobs::load(&self.root, bot).is_some_and(|j| matches!(j.status, jobs::Status::Running | jobs::Status::Waiting)) {
             self.host.changed(bot);
         }
@@ -2133,7 +2671,7 @@ impl Service {
             if restart {
                 rt.restart_after_turn = false;
             }
-            rt.recent_turn_nano.push_back(charged.cost_nano);
+            rt.recent_turn_nano.push_back(if on_plan { 0 } else { charged.cost_nano });
             while rt.recent_turn_nano.len() > RECENT_TURNS {
                 rt.recent_turn_nano.pop_front();
             }
@@ -2144,9 +2682,15 @@ impl Service {
         }
         // The turn's reply (saved just before this usage) carries the turn's cost: an estimate, shown as "about".
         if let Some(id) = reply {
-            if let Err(e) = reply_cost::record(&self.root, &id, charged.cost_nano) {
+            if let Err(e) = reply_cost::record_with(&self.root, &id, charged.cost_nano, &reply_cost::Detail { model: shown_model, timing: timing.clone() }) {
                 tracing::debug!(%e, "could not save a reply's cost");
             }
+        }
+        if timing.total_ms.is_some() {
+            let ms = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+            tracing::info!(%bot, model, first_token_ms = ?timing.first_token_ms, total_ms = ?timing.total_ms, temperature = ?timing.temperature, backup = ?timing.backup_model, "reply timing");
+            let temp = timing.temperature.map_or_else(|| "-".to_string(), |t| t.to_string());
+            self.log_note(bot, &format!("reply timing: model={model} first_token_ms={} total_ms={} temperature={temp}", ms(timing.first_token_ms), ms(timing.total_ms)));
         }
         let name = self.name_of(bot);
         let limit = cost::dollars(settings.daily_limit_cents);
@@ -2193,6 +2737,7 @@ impl Service {
         session.in_flight.remove(id);
         session.send_index.remove(id);
         session.child.kill_tree();
+        rt.stop_reason = Some("turn_stopped".into());
         // The hold goes and comes back once: the message waits for the next brain, so it keeps its place on the limit.
         rt.reserved.retain(|r| r.id != id);
         rt.queued.push(item);
@@ -2247,7 +2792,8 @@ impl Service {
             let mut g = self.inner.lock();
             let Some(rt) = g.bots.get_mut(bot) else { return false };
             rt.keeper.touch(now);
-            rt.turn_trust.get(&conversation_id).copied().unwrap_or(Trust::Others)
+            let trust = rt.turn_trust.get(&conversation_id).copied().unwrap_or(Trust::Others);
+            if wake_flow::only_a_wake(rt, bot, &conversation_id) { Trust::Others } else { trust } // wake-core
         };
         let Some(me) = self.me.upgrade() else { return false };
         let ctx = sandbox_calls::Context { bot: bot.to_string(), conversation: conversation_id, trust, want_image: image };
@@ -2257,6 +2803,26 @@ impl Service {
     }
 
     fn run_sandbox_call(&self, ctx: sandbox_calls::Context, call_id: String, tool: String, args: Value) {
+        // wake-core: THE gate. A wake conversation has an allow list of its own and never reaches anything below.
+        // A step's own chat (`app:wf:..`, or `app:wake:<bot>:<token>`); a stale id that names no open step gets a refusal here and never
+        // reaches the notification tools.
+        if ctx.conversation.starts_with(store::WF_PREFIX) || (ctx.conversation.starts_with(store::WAKE_PREFIX) && store::app_wake_of(&ctx.conversation).is_none()) {
+            let item = self.workflow_chat_tool(&ctx, &call_id, &tool, &args);
+            self.push_to_brain(&ctx.bot, item);
+            self.keep_awake(&ctx.bot);
+            return;
+        }
+        if ctx.conversation.starts_with(store::WAKE_PREFIX) {
+            let item = self.wake_tool_item(&ctx, &call_id, &tool, &args);
+            self.push_to_brain(&ctx.bot, item);
+            self.keep_awake(&ctx.bot);
+            return;
+        }
+        // handoff: a job handed over by another AI has no tool at all (checked before any other branch).
+        if let Some(item) = self.handoff_tool_refusal(&ctx, &call_id, &tool) {
+            self.push_to_brain(&ctx.bot, item);
+            return;
+        }
         // A Space turn: a guest has no tool, an owner has the computer's tools only (`space_flow.rs`).
         if store::app_space_of(&ctx.conversation).is_some() {
             if let Some(item) = self.space_tool_refusal(&ctx, &call_id, &tool) {
@@ -2265,16 +2831,22 @@ impl Service {
             }
         }
         // A tool that brings in text from outside the chat marks the turn: it can no longer change the bot's own settings.
-        if sandbox_calls::Tool::parse(&tool).is_some_and(sandbox_calls::Tool::reads_outside) || history::is_tool(&tool) {
+        if sandbox_calls::Tool::parse(&tool).is_some_and(sandbox_calls::Tool::reads_outside) {
             if let Some(rt) = self.inner.lock().bots.get_mut(&ctx.bot) {
                 rt.turn_tainted.insert(ctx.conversation.clone());
             }
         }
+        // wake-core: work that comes from a notification sets nothing up for later, and its cards carry its mark.
+        let from_wake = self.is_wake_work(&ctx);
+        let _mark = super::cards::WakeMark::set(from_wake, self.has_read_back(&ctx));
         // The to-do tools (`scratchpad_*`) are not the bot's computer: they need the owner's turn, no switch and no lab.
-        let item = if open_work::is_tool(&tool) {
+        let item = if from_wake && wake_flow::LASTING_TOOLS.contains(&tool.as_str()) {
+            protocol::sandbox_result_err(&call_id, "TOOL_NOT_ALLOWED", wake_flow::LASTING_REFUSED, false)
+        } else if open_work::is_tool(&tool) {
             if !ctx.trust.is_owner() {
                 protocol::sandbox_result_err(&call_id, "TOOL_NOT_ALLOWED", "Only the owner can use the to-do list in this chat.", false)
             } else {
+                let args = if from_wake || self.has_read_back(&ctx) { wake_flow::marked_todo(args) } else { args }; // wake-core
                 match open_work::call(&self.root, &ctx.bot, &tool, &args) {
                     Ok(result) => protocol::sandbox_result_ok(&call_id, result),
                     Err(e) => protocol::sandbox_result_err(&call_id, e.code, &e.message, false),
@@ -2284,6 +2856,8 @@ impl Service {
             self.job_tool_item(&ctx, &call_id, &tool, &args)
         } else if tool == super::login::TOOL {
             self.login_tool_item(&ctx, &call_id, &args)
+        } else if tool == super::pay::TOOL || tool == vault_flow::IDENTITY_TOOL {
+            self.vault_tool_item(&ctx, &call_id, &tool, &args)
         } else if matches!(tool.as_str(), "request_approval" | "ask_user" | mcp::CONNECTOR_TOOL) {
             self.card_tool_item(&ctx, &call_id, &tool, &args)
         } else if routines::is_tool(&tool) {
@@ -2299,8 +2873,18 @@ impl Service {
                     Err(e) => protocol::sandbox_result_err(&call_id, e.code, &e.message, false),
                 }
             }
+        } else if super::life::is_tool(&tool) {
+            self.life_tool_item(&ctx, &call_id, &tool, &args)
+        } else if super::watch::is_tool(&tool) || wake_flow::WAKE_ONLY.contains(&tool.as_str()) {
+            // life-base: wake-up tools (owner: wake-core).
+            self.watch_tool_item(&ctx, &call_id, &tool, &args)
+        } else if super::handoff::is_tool(&tool) {
+            // life-base: handoff tools (owner: handoff).
+            super::handoff::tool_item(&call_id, &tool)
         } else if waits::is_tool(&tool) {
             self.wait_tool_item(&ctx, &call_id, &tool, &args)
+        } else if super::workflow::is_tool(&tool) {
+            self.workflow_tool_item(&ctx, &call_id, &tool, &args)
         } else if chart::is_tool(&tool) {
             // render_plot: a chart in the owner's private chat. No card at any level (it reads and sends nothing).
             if !ctx.trust.is_owner() {
@@ -2326,7 +2910,17 @@ impl Service {
                 protocol::sandbox_result_err(&call_id, "TOOL_NOT_ALLOWED", "Only the owner can search this bot's chats.", false)
             } else {
                 match history::call(&self.root, &ctx.bot, &tool, &args) {
-                    Ok(result) => protocol::sandbox_result_ok(&call_id, result),
+                    Ok((result, outside)) => {
+                        // Any history read locks the turn for settings, peers, life and wake. A line that is not the owner's own or
+                        // this bot's clean reply also locks workflow_save (`turn_tainted`).
+                        if let Some(rt) = self.inner.lock().bots.get_mut(&ctx.bot) {
+                            rt.turn_read_history.insert(ctx.conversation.clone());
+                            if outside {
+                                rt.turn_tainted.insert(ctx.conversation.clone());
+                            }
+                        }
+                        protocol::sandbox_result_ok(&call_id, result)
+                    }
                     Err(e) => protocol::sandbox_result_err(&call_id, e.code, &e.message, false),
                 }
             }
@@ -2367,6 +2961,8 @@ impl Service {
                 Err(e) => protocol::sandbox_result_err(&call_id, e.code, &e.message, e.needs_you),
             }
         };
+        self.mark_read_back(&ctx, &tool, &item); // wake-core
+        let item = protocol::with_outside(item, self.is_wake_work(&ctx) || self.has_read_back(&ctx));
         // A brain that left meanwhile does not get it: a new brain knows nothing of the call.
         self.push_to_brain(&ctx.bot, item);
         self.keep_awake(&ctx.bot);
@@ -2377,7 +2973,7 @@ impl Service {
             return false;
         }
         // A helper card is a line in a thread: a Space conversation never has one, whoever asks.
-        if store::app_space_of(&conversation_id).is_some() {
+        if store::app_space_of(&conversation_id).is_some() || conversation_id.starts_with(store::WAKE_PREFIX) /* wake-core */ || conversation_id.starts_with(store::WF_PREFIX) {
             let mut g = self.inner.lock();
             if let Some(session) = g.bots.get_mut(bot).and_then(|rt| rt.session.as_mut()) {
                 session.inbox.push(protocol::helper_update_item(&request_id, HelperStatus::Refused, ""));
@@ -2385,7 +2981,7 @@ impl Service {
             }
             return false;
         }
-        let trust = self.inner.lock().bots.get(bot).and_then(|rt| rt.turn_trust.get(&conversation_id).copied()).unwrap_or(Trust::Others);
+        let trust = self.inner.lock().bots.get(bot).filter(|rt| !wake_flow::only_a_wake(rt, bot, &conversation_id) /* wake-core */).and_then(|rt| rt.turn_trust.get(&conversation_id).copied()).unwrap_or(Trust::Others);
         let refuse = |status: HelperStatus, summary: &str| {
             let mut g = self.inner.lock();
             if let Some(session) = g.bots.get_mut(bot).and_then(|rt| rt.session.as_mut()) {

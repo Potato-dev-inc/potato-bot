@@ -108,3 +108,23 @@ export function redactSecrets(value: string, secrets: readonly string[]): string
   }
   return output + value.slice(offset);
 }
+
+/** The shortest start of a secret worth holding back from a live text (shorter ones are ordinary letters). */
+const MIN_HELD_PREFIX = 4;
+
+/**
+ * Like redactSecrets, for a text still being written: a tail that is only the START of a secret (the rest has not
+ * arrived yet) is cut off too, so a secret never shows piece by piece. The next, longer text shows what is safe.
+ */
+export function redactPartial(value: string, secrets: readonly string[]): string {
+  let cut = value.length;
+  for (const secret of matchValues(secrets)) {
+    if (secret.length <= MIN_HELD_PREFIX) continue;
+    const head = secret.slice(0, MIN_HELD_PREFIX);
+    const from = Math.max(0, value.length - secret.length + 1);
+    for (let at = value.indexOf(head, from); at !== -1 && at < cut; at = value.indexOf(head, at + 1)) {
+      if (secret.startsWith(value.slice(at))) cut = at;
+    }
+  }
+  return redactSecrets(value.slice(0, cut), secrets);
+}

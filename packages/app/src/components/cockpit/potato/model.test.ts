@@ -49,6 +49,16 @@ describe('totalUnread and pickOpenBot', () => {
     expect(totalUnread([bot({ unread: 2 }), bot({ id: 'b', unread: 1 })])).toBe(3);
   });
 
+  it('does not count an archived chat as unread', () => {
+    expect(totalUnread([bot({ unread: 2 }), bot({ id: 'b', unread: 5, archived: true })])).toBe(2);
+  });
+
+  it('falls back to the newest chat the list shows, not an archived one', () => {
+    const bots = [bot({ id: 'old', lastAt: 1 }), bot({ id: 'gone', lastAt: 9, archived: true }), bot({ id: 'new', lastAt: 5 })];
+    expect(pickOpenBot(bots, 'x')?.id).toBe('new');
+    expect(pickOpenBot([bots[1]], 'x')?.id).toBe('gone');
+  });
+
   it('opens the remembered bot, else the first, else none', () => {
     const bots = [bot({ id: 'a' }), bot({ id: 'b' })];
     expect(pickOpenBot(bots, 'b')?.id).toBe('b');

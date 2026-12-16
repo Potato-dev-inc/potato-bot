@@ -195,6 +195,9 @@ pub fn start_embedded_bridge(
     let (listener, port) = bind_listener()?;
     let url = format!("http://{HOST}:{port}");
     crate::potato::live::set_bridge_port(port);
+    // A new launch has no outside-agent link until Computer mode is turned on again.
+    crate::potato::computer_agent::disable();
+    crate::potato::handoff::refresh_link(); // handoff: the link file follows the new port
     // S3: this launch's local secret, written before the port file so a client that finds the new
     // port also finds the new secret. Log-only for now, so a failure here never stops the bridge.
     if let Err(err) = mobile_pairing::local_secret::init(&port_file) {

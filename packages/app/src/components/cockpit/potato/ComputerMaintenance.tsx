@@ -2,6 +2,7 @@
 // the way to Settings > Potato Bot > Sandbox. Also the friendly "Set up the computer" card while there is none yet. All of it
 // goes through the potato_sandbox_* commands (the SandboxTransport), the same ones the settings rows use.
 import { useState } from 'react';
+import { t } from '../../../lib/i18n';
 import { COMPUTER_COPY, sandboxLine } from '../../../lib/potato-computer';
 import { REMOVE_WORD, plainSandboxError, type SandboxTransport, type SandboxView } from '../../../lib/potato-sandbox';
 import { ConfirmSheet } from '../../settings/controls';
@@ -47,7 +48,7 @@ export function ComputerMaintenance({ transport, view, refresh, onOpenSettings, 
   const running = view.state === 'running';
   const idle = view.state === 'stopped' || view.state === 'failed';
   const starting = view.state === 'starting' || busy === 'start';
-  const line = busy === 'stop' ? 'Stopping…' : busy === 'restart' ? 'Restarting…' : starting ? 'Starting…' : sandboxLine(view);
+  const line = busy === 'stop' ? t('Stopping…') : busy === 'restart' ? t('Restarting…') : starting ? t('Starting…') : sandboxLine(view);
   return (
     <section className="ck-potato-maint" aria-label={COMPUTER_COPY.sectionTitle}>
       <h3 className="ck-potato-maint-title">{COMPUTER_COPY.sectionTitle}</h3>

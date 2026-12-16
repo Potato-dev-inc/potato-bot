@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { ARTIFACT_COPY, type ArtifactTransport } from '../../../lib/potato-artifacts';
 import { plainError } from '../../../lib/potato';
+import { t } from '../../../lib/i18n';
 
 export interface SaveAsFileProps {
   botId: string;
@@ -21,7 +22,7 @@ export function SaveAsFile({ botId, messageId, files }: SaveAsFileProps) {
       const saved = await files.saveMessage(botId, messageId);
       setState({ kind: 'saved', name: saved.name });
     } catch (error) {
-      setState({ kind: 'failed', text: plainError(error, 'Could not save the file.') });
+      setState({ kind: 'failed', text: plainError(error, t('Could not save the file.')) });
     }
   };
 

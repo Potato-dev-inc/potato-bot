@@ -8,7 +8,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PotatoDecisionCard, PotatoLoginOrigin } from '../../../lib/potato';
-import { LoginCard, LOGIN_COPY, type LoginCardProps } from './LoginCard';
+import { LoginCard, LOGIN_COPY, shortUser, type LoginCardProps } from './LoginCard';
 import { buttonByText } from './test-helpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -277,5 +277,42 @@ describe('LoginCard', () => {
     const loadOrigin = vi.fn(() => Promise.resolve(FRONT));
     await show(props({ answer: 'choice:2', loadOrigin }));
     expect(loadOrigin).not.toHaveBeenCalled();
+  });
+});
+
+describe('LoginCard with a saved login', () => {
+  const savedButton = () => [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Use saved login'));
+  const SAVED = [{ id: 'v1', title: 'Example', username: 'pat@example.com', autoSignIn: false }];
+
+  it('offers Use saved login (user@…) when the page in front is the site, and one click sends only the id', async () => {
+    const onUseSaved = vi.fn(() => Promise.resolve());
+    await show(props({ loadSaved: () => Promise.resolve(SAVED), onUseSaved }));
+    const use = savedButton()!;
+    expect(use.textContent).toBe('Use saved login (pat@…)');
+    expect(host.textContent).not.toContain('pat@example.com');
+    await act(async () => use.click());
+    expect(onUseSaved).toHaveBeenCalledWith('v1');
+    expect(passwordBox().value).toBe('');
+  });
+
+  it('does not offer it when the page in front is another site, or when nothing is saved', async () => {
+    await show(props({ loadSaved: () => Promise.resolve(SAVED), onUseSaved: vi.fn(), loadOrigin: () => Promise.resolve({ site: SITE, origin: 'https://evil.example.com', matches: false }) }));
+    expect(savedButton()).toBeUndefined();
+    await show(props({ loadSaved: () => Promise.resolve([]), onUseSaved: vi.fn() }));
+    expect(savedButton()).toBeUndefined();
+  });
+
+  it('shows a sentence and keeps the card open when the saved login fails', async () => {
+    const onUseSaved = vi.fn(() => Promise.reject(new Error('LOGIN_WRONG_SITE: The page in front is not that site, so nothing was filled.')));
+    await show(props({ loadSaved: () => Promise.resolve(SAVED), onUseSaved }));
+    await act(async () => savedButton()!.click());
+    expect(host.textContent).toContain('nothing was filled');
+    expect(savedButton()).toBeDefined();
+  });
+
+  it('shortens a user name without showing the whole address', () => {
+    expect(shortUser('pat@example.com')).toBe('pat@…');
+    expect(shortUser('a-very-long-user-name-here')).toBe('a-very-long-…');
+    expect(shortUser('pat')).toBe('pat');
   });
 });

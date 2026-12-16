@@ -1,0 +1,22 @@
+[
+  {
+    "tool": "life_propose",
+    "args": {
+      "title": "School",
+      "summary": "NTU classes and exams"
+    }
+  },
+  {
+    "tool": "life_write",
+    "args": {
+      "id": "lf-3f9a1c2e",
+      "op": "add",
+      "section": "todos",
+      "fields": {
+        "text": "Exam prep",
+        "due": "2026-12-20"
+      },
+      "guess": true
+    }
+  }
+]

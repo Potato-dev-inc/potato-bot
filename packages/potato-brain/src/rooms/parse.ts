@@ -16,6 +16,8 @@ function clean(x: unknown, max: number): string | null {
 }
 
 export const MAX_INSTRUCTIONS = 2000;
+/** The app cuts a record itself (`MAX_RECORD` in wake_flow.rs) so that its closing fence is kept; this is only a roof above that. */
+const MAX_RECORD = 6000;
 const FOLDER = /^\/home\/pm\/groups\/[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** Text with line breaks kept and other control characters taken out. */
@@ -90,6 +92,7 @@ export function parseRoomItem(raw: unknown): ParsedRoomItem | null {
   const current = line(raw["line"]);
   if (!current) return null;
   const caps = raw["capabilities"];
+  const awake = Array.isArray(raw["awake"]) ? raw["awake"].filter((x): x is string => typeof x === "string").slice(0, MAX_ROOM_BOTS) : [];
   return {
     id,
     conversationId,
@@ -98,11 +101,15 @@ export function parseRoomItem(raw: unknown): ParsedRoomItem | null {
       mode: (raw["mode"] === "mentions" ? "mentions" : "listen") satisfies RoomMode,
       instructions: cleanBlock(raw["instructions"], MAX_INSTRUCTIONS),
       folder: cleanFolder(raw["folder"]),
+      ...(awake.length > 0 ? { awake } : {}),
     },
     meta: {
       tools: raw["tools"] === "no_memory" ? "no_memory" : "full",
       sandbox: isRecord(caps) && caps["sandbox"] === true,
       sandboxOnly: raw["sandboxOnly"] === true,
+      ...(raw["outside"] === true ? { outside: true } : {}),
+      ...(typeof raw["record"] === "string" ? { record: cleanBlock(raw["record"], MAX_RECORD) } : {}),
+      ...(raw["only"] === true && current.from.kind === "person" ? { only: true } : {}),
     },
   };
 }

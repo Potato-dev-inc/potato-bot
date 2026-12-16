@@ -89,17 +89,17 @@ fn argv(parts: &[&str]) -> Step {
 #[test]
 fn every_action_becomes_a_shape_the_guest_allows() {
     let d = "DISPLAY=:99";
-    assert_eq!(steps_for(&Action::Move { x: 5, y: 6 }).unwrap(), vec![argv(&["env", d, "xdotool", "mousemove", "--", "5", "6"])]);
+    assert_eq!(steps_for(Backend::X11, &Action::Move { x: 5, y: 6 }).unwrap(), vec![argv(&["env", d, "xdotool", "mousemove", "--", "5", "6"])]);
     assert_eq!(
-        steps_for(&Action::Click { x: 5, y: 6, button: Button::Left }).unwrap(),
+        steps_for(Backend::X11, &Action::Click { x: 5, y: 6, button: Button::Left }).unwrap(),
         vec![argv(&["env", d, "xdotool", "mousemove", "--", "5", "6", "click", "1"])]
     );
     assert_eq!(
-        steps_for(&Action::Click { x: 5, y: 6, button: Button::Right }).unwrap(),
+        steps_for(Backend::X11, &Action::Click { x: 5, y: 6, button: Button::Right }).unwrap(),
         vec![argv(&["env", d, "xdotool", "mousemove", "--", "5", "6", "click", "3"])]
     );
     assert_eq!(
-        steps_for(&Action::DoubleClick { x: 1, y: 2 }).unwrap(),
+        steps_for(Backend::X11, &Action::DoubleClick { x: 1, y: 2 }).unwrap(),
         vec![
             argv(&["env", d, "xdotool", "mousemove", "--", "1", "2", "click", "1"]),
             Step::Wait(60),
@@ -107,7 +107,7 @@ fn every_action_becomes_a_shape_the_guest_allows() {
         ]
     );
     assert_eq!(
-        steps_for(&Action::Drag { from: (1, 2), to: (30, 40) }).unwrap(),
+        steps_for(Backend::X11, &Action::Drag { from: (1, 2), to: (30, 40) }).unwrap(),
         vec![
             argv(&["env", d, "xdotool", "mousemove", "--", "1", "2", "mousedown", "1"]),
             argv(&["env", d, "xdotool", "mousemove", "--", "30", "40"]),
@@ -115,34 +115,34 @@ fn every_action_becomes_a_shape_the_guest_allows() {
         ]
     );
     assert_eq!(
-        steps_for(&Action::Scroll { x: 7, y: 8, direction: Direction::Down, amount: 3 }).unwrap(),
+        steps_for(Backend::X11, &Action::Scroll { x: 7, y: 8, direction: Direction::Down, amount: 3 }).unwrap(),
         vec![argv(&["env", d, "xdotool", "mousemove", "--", "7", "8", "click", "--repeat", "3", "5"])]
     );
     assert_eq!(
-        steps_for(&Action::Scroll { x: 7, y: 8, direction: Direction::Up, amount: 500 }).unwrap(),
+        steps_for(Backend::X11, &Action::Scroll { x: 7, y: 8, direction: Direction::Up, amount: 500 }).unwrap(),
         vec![argv(&["env", d, "xdotool", "mousemove", "--", "7", "8", "click", "--repeat", "20", "4"])],
         "the wheel count is held to the guest's limit"
     );
     assert_eq!(
-        steps_for(&Action::Scroll { x: 0, y: 0, direction: Direction::Left, amount: 0 }).unwrap(),
+        steps_for(Backend::X11, &Action::Scroll { x: 0, y: 0, direction: Direction::Left, amount: 0 }).unwrap(),
         vec![argv(&["env", d, "xdotool", "mousemove", "--", "0", "0", "click", "--repeat", "1", "6"])]
     );
     assert_eq!(
-        steps_for(&Action::Type { text: "-rf hello".into() }).unwrap(),
+        steps_for(Backend::X11, &Action::Type { text: "-rf hello".into() }).unwrap(),
         vec![argv(&["env", d, "xdotool", "type", "--clearmodifiers", "--", "-rf hello"])]
     );
     assert_eq!(
-        steps_for(&Action::Key { combo: "ctrl+Return".into() }).unwrap(),
+        steps_for(Backend::X11, &Action::Key { combo: "ctrl+Return".into() }).unwrap(),
         vec![argv(&["env", d, "xdotool", "key", "--clearmodifiers", "ctrl+Return"])]
     );
-    assert_eq!(steps_for(&Action::Wait { ms: 250 }).unwrap(), vec![Step::Wait(250)]);
-    assert_eq!(steps_for(&Action::Wait { ms: 999_999 }).unwrap(), vec![Step::Wait(5000)]);
+    assert_eq!(steps_for(Backend::X11, &Action::Wait { ms: 250 }).unwrap(), vec![Step::Wait(250)]);
+    assert_eq!(steps_for(Backend::X11, &Action::Wait { ms: 999_999 }).unwrap(), vec![Step::Wait(5000)]);
     assert_eq!(
-        steps_for(&Action::Launch { app: "chrome".into(), arg: None }).unwrap(),
+        steps_for(Backend::X11, &Action::Launch { app: "chrome".into(), arg: None }).unwrap(),
         vec![argv(&["env", d, "pm-sbx-focus-or-launch", "chrome"])]
     );
     assert_eq!(
-        steps_for(&Action::Launch { app: "chrome".into(), arg: Some("https://example.com".into()) }).unwrap(),
+        steps_for(Backend::X11, &Action::Launch { app: "chrome".into(), arg: Some("https://example.com".into()) }).unwrap(),
         vec![argv(&["env", d, "pm-sbx-focus-or-launch", "chrome", "https://example.com"])]
     );
 }
@@ -167,11 +167,11 @@ fn an_action_the_guest_would_refuse_is_not_sent() {
         Action::Launch { app: "chrome".into(), arg: Some(String::new()) },
     ];
     for action in bad {
-        assert!(matches!(steps_for(&action), Err(ControlError::Invalid(_))), "{action:?}");
+        assert!(matches!(steps_for(Backend::X11, &action), Err(ControlError::Invalid(_))), "{action:?}");
     }
     // 65 steps are too many for one request; 64 are fine
-    assert!(plan(&vec![Action::Wait { ms: 1 }; 64]).is_ok());
-    assert!(matches!(plan(&vec![Action::Wait { ms: 1 }; 65]), Err(ControlError::Invalid(_))));
+    assert!(plan(Backend::X11, &vec![Action::Wait { ms: 1 }; 64]).is_ok());
+    assert!(matches!(plan(Backend::X11, &vec![Action::Wait { ms: 1 }; 65]), Err(ControlError::Invalid(_))));
 }
 
 #[test]
@@ -319,4 +319,112 @@ fn a_png_or_jpeg_is_the_only_picture_a_frame_can_be() {
     assert_eq!(picture_size(&png), Some((1280, 800)));
     assert_eq!(picture_size(b"GIF89a            "), None);
     assert_eq!(picture_size(&[0xFF, 0xD8, 0xFF, 0xD9]), None, "a JPEG with no frame header has no size");
+}
+
+// ---- Panacea (labwc): the Wayland forms ----
+
+fn wl(command: &str, parts: &[&str]) -> Step {
+    let mut v = vec!["env".to_string(), "PM_SBX_WAYLAND=1".to_string(), command.to_string()];
+    v.extend(parts.iter().map(|p| p.to_string()));
+    Step::Argv(v)
+}
+
+fn wayland(action: &Action) -> Vec<Step> {
+    steps_for(Backend::Wayland, action).unwrap()
+}
+
+#[test]
+fn every_action_becomes_a_wayland_shape_the_guest_allows() {
+    assert_eq!(wayland(&Action::Move { x: 5, y: 6 }), vec![wl("pm-sbx-pointer", &["move", "5", "6"])]);
+    assert_eq!(wayland(&Action::Click { x: 5, y: 6, button: Button::Left }), vec![wl("pm-sbx-pointer", &["click", "5", "6", "1"])]);
+    assert_eq!(wayland(&Action::Click { x: 5, y: 6, button: Button::Middle }), vec![wl("pm-sbx-pointer", &["click", "5", "6", "2"])]);
+    assert_eq!(wayland(&Action::Click { x: 5, y: 6, button: Button::Right }), vec![wl("pm-sbx-pointer", &["click", "5", "6", "3"])]);
+    assert_eq!(
+        wayland(&Action::DoubleClick { x: 1, y: 2 }),
+        vec![wl("pm-sbx-pointer", &["click", "1", "2", "1", "2"])]
+    );
+    assert_eq!(wayland(&Action::Drag { from: (1, 2), to: (30, 40) }), vec![wl("pm-sbx-pointer", &["drag", "1", "2", "30", "40"])]);
+    for (direction, word) in [(Direction::Up, "up"), (Direction::Down, "down"), (Direction::Left, "left"), (Direction::Right, "right")] {
+        assert_eq!(
+            wayland(&Action::Scroll { x: 7, y: 8, direction, amount: 3 }),
+            vec![wl("pm-sbx-pointer", &["scroll", "7", "8", word, "3"])]
+        );
+    }
+    assert_eq!(wayland(&Action::Scroll { x: 7, y: 8, direction: Direction::Up, amount: 500 }), vec![wl("pm-sbx-pointer", &["scroll", "7", "8", "up", "20"])]);
+    assert_eq!(wayland(&Action::Type { text: "-rf hello".into() }), vec![wl("wtype", &["--", "-rf hello"])]);
+    assert_eq!(wayland(&Action::Wait { ms: 999_999 }), vec![Step::Wait(5000)]);
+    assert_eq!(wayland(&Action::Launch { app: "terminal".into(), arg: None }), vec![wl("pm-sbx-focus-or-launch", &["terminal"])]);
+    assert_eq!(
+        wayland(&Action::Launch { app: "browser".into(), arg: Some("https://example.com".into()) }),
+        vec![wl("pm-sbx-focus-or-launch", &["browser", "https://example.com"])]
+    );
+}
+
+#[test]
+fn xdotool_key_names_become_the_names_wtype_takes() {
+    let key = |combo: &str| wtype_combo(combo).unwrap().join(" ");
+    assert_eq!(key("Return"), "-k Return");
+    assert_eq!(key("enter"), "-k Return");
+    assert_eq!(key("ctrl+shift+t"), "-M ctrl -M shift -k t -m shift -m ctrl");
+    assert_eq!(key("super+a"), "-M logo -k a -m logo");
+    assert_eq!(key("alt+F4"), "-M alt -k F4 -m alt");
+    assert_eq!(key("Control+Alt+Delete"), "-M ctrl -M alt -k Delete -m alt -m ctrl");
+    assert_eq!(key("Page_Down"), "-k Next");
+    assert_eq!(key("pageup"), "-k Prior");
+    assert_eq!(key("Escape"), "-k Escape");
+    assert_eq!(key("BackSpace"), "-k BackSpace");
+    assert_eq!(key("Tab"), "-k Tab");
+    assert_eq!(key("ctrl+comma"), "-M ctrl -k comma -m ctrl");
+    for bad in ["ctrl+", "+a", "ctrl+ctrl+a", "hyper+a", "ctrl+a+b", ""] {
+        assert!(matches!(wtype_combo(bad), Err(ControlError::Invalid(_))), "{bad}");
+    }
+    assert_eq!(
+        wayland(&Action::Key { combo: "ctrl+Return".into() }),
+        vec![wl("wtype", &["-M", "ctrl", "-k", "Return", "-m", "ctrl"])]
+    );
+}
+
+#[test]
+fn a_wayland_action_the_guest_would_refuse_is_not_sent() {
+    for action in [
+        Action::Move { x: -1, y: 0 },
+        Action::Click { x: 0, y: 20_000, button: Button::Left },
+        Action::Type { text: String::new() },
+        Action::Type { text: "a\0b".into() },
+        Action::Key { combo: "ctrl+;".into() },
+        Action::Key { combo: "hyper+a".into() },
+        Action::Launch { app: "/bin/sh".into(), arg: None },
+        Action::Launch { app: "terminal".into(), arg: Some("-e".into()) },
+    ] {
+        assert!(matches!(steps_for(Backend::Wayland, &action), Err(ControlError::Invalid(_))), "{action:?}");
+    }
+}
+
+#[test]
+fn mint_keeps_its_forms_and_has_no_middle_click() {
+    let click = Action::Click { x: 1, y: 2, button: Button::Middle };
+    assert!(matches!(steps_for(Backend::X11, &click), Err(ControlError::Invalid(_))));
+    assert_eq!(Backend::default(), Backend::X11);
+    let steps = steps_for(Backend::X11, &Action::Key { combo: "ctrl+Return".into() }).unwrap();
+    assert_eq!(steps, vec![argv(&["env", "DISPLAY=:99", "xdotool", "key", "--clearmodifiers", "ctrl+Return"])]);
+}
+
+#[test]
+fn a_panacea_client_sends_the_wayland_steps() {
+    let reply = json!({ "completed": 2, "observation": observation_json() }).to_string();
+    let (port, seen) = serve(200, reply);
+    let (client, _token) = client(port);
+    let client = client.with_backend(Backend::Wayland);
+    client.act(&[Action::Click { x: 10, y: 20, button: Button::Left }, Action::Type { text: "hi".into() }], 0, true).unwrap();
+    let seen = seen.join().unwrap();
+    assert_eq!(seen.body["steps"][0]["argv"], json!(["env", "PM_SBX_WAYLAND=1", "pm-sbx-pointer", "click", "10", "20", "1"]));
+    assert_eq!(seen.body["steps"][1]["argv"], json!(["env", "PM_SBX_WAYLAND=1", "wtype", "--", "hi"]));
+}
+
+#[test]
+fn a_middle_click_passes_the_early_check_but_is_not_sent_to_mint() {
+    let middle = Action::Click { x: 1, y: 2, button: Button::Middle };
+    assert!(check(&[middle.clone()]).is_ok(), "the computer is not known yet when the call is read");
+    assert!(check(&[Action::Type { text: String::new() }]).is_err(), "the other rules still apply");
+    assert!(plan(Backend::X11, &[middle]).is_err());
 }

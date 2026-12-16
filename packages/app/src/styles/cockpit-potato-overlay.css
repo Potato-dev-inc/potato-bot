@@ -161,6 +161,9 @@
   font: inherit;
   outline: none;
 }
+.cockpit .ck-potato-palette-input:focus-visible {
+  box-shadow: none; /* the ring is clipped by the box and showed as an orange bar under the input */
+}
 .cockpit .ck-potato-palette-list {
   margin: 0;
   padding: 6px;
@@ -188,9 +191,19 @@
 .cockpit .ck-potato-palette-hint,
 .cockpit .ck-potato-palette-empty {
   color: var(--label-2, inherit);
-  opacity: 0.6;
+  opacity: 0.8;
   font-size: 12px;
 }
 .cockpit .ck-potato-palette-empty {
   padding: 10px;
+}
+
+/* Shortcuts sheet and the key caps in the palette. */
+.cockpit .ck-potato-shortcuts { max-width: 420px; width: 92vw; }
+.cockpit .ck-potato-shortcuts-list { margin: 8px 0 12px; display: grid; gap: 6px; }
+.cockpit .ck-potato-shortcuts-list > div { display: flex; justify-content: space-between; gap: 16px; }
+.cockpit .ck-potato-shortcuts-list dt, .cockpit .ck-potato-shortcuts-list dd { margin: 0; }
+.cockpit .ck-potato-shortcuts-list dd { opacity: 0.75; text-align: right; }
+.cockpit .ck-potato-shortcuts kbd, .cockpit .ck-potato-palette-hint kbd {
+  font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--sep); border-radius: 4px; background: var(--bg-side);
 }

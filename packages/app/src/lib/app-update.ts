@@ -1,6 +1,7 @@
 // One-click update. The app asks its own backend (Tauri updater: a signed MSI named in the GitHub release's latest.json);
 // this file is the page's side: what the backend answers, how to read versions, and plain words for what went wrong.
 import { invoke } from '@tauri-apps/api/core';
+import { t } from './i18n';
 
 /** What the backend found when it checked. `null` means this version is the newest. */
 export interface UpdateOffer {
@@ -66,12 +67,13 @@ const FALLBACK = 'The update could not be installed. Your current version keeps 
 export function plainUpdateError(error: unknown): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const text = raw.replace(/^[A-Z_]{3,}:\s*/, '').trim();
-  if (!text || /[\\/]|Error:|at \w/.test(text)) return FALLBACK;
-  return text;
+  if (!text || /[\\/]|Error:|at \w/.test(text)) return t(FALLBACK);
+  return t(text);
 }
 
 /** The sentence when a job is running: the person is told before anything starts. */
 export function runningJobWarning(bots: string[]): string {
-  const who = bots.length === 1 ? 'A bot is' : `${bots.length} bots are`;
-  return `${who} working on a job. Updating stops it for a moment: it is saved and carries on after Potato Bot restarts.`;
+  return bots.length === 1
+    ? t('A bot is working on a job. Updating stops it for a moment: it is saved and carries on after Potato Bot restarts.')
+    : t('{count} bots are working on a job. Updating stops them for a moment: they are saved and carry on after Potato Bot restarts.', { count: bots.length });
 }

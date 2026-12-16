@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakePotatoTransport, type FakePotatoTransport } from '../../../lib/potato';
 import type { AttachTransport } from '../../../lib/potato-attach';
-import { POTATO_QUOTE_EVENT } from '../../../lib/potato-thread';
+import { POTATO_EDIT_EVENT, POTATO_QUOTE_EVENT } from '../../../lib/potato-thread';
 import { LS_COMPOSER_DRAFTS } from '../../../lib/composerDraft';
 import { Composer, type ComposerProps } from './Composer';
 import { bot, typeInto } from './test-helpers';
@@ -98,6 +98,27 @@ describe('send and newline', () => {
     expect(onSent).toHaveBeenCalled();
   });
 
+  it('brings the last message back on Up arrow in an empty box, and only then', async () => {
+    const { props } = setup();
+    await render({ ...props, lastSent: 'my last words' });
+    const e = key('ArrowUp');
+    expect(e.defaultPrevented).toBe(true);
+    expect(field().value).toBe('my last words');
+    expect(key('ArrowUp').defaultPrevented).toBe(false);
+  });
+
+  it('puts an edited message into an empty box, but never over words already typed', async () => {
+    const onNotify = vi.fn();
+    const { props } = setup();
+    await render({ ...props, onNotify });
+    const edit = (text: string) => act(() => void window.dispatchEvent(new CustomEvent(POTATO_EDIT_EVENT, { detail: { botId: 'fish', text } })));
+    edit('old words');
+    expect(field().value).toBe('old words');
+    edit('other');
+    expect(field().value).toBe('old words');
+    expect(onNotify).toHaveBeenCalledWith('Clear the message box first, then press Edit.');
+  });
+
   it('adds a line on Shift+Enter and sends nothing', async () => {
     const { props, transport } = setup();
     await render(props);
@@ -157,6 +178,15 @@ describe('the @ picker', () => {
     key('Enter');
     expect(field().value).toBe('hey @Mochi ');
     expect(rows()).toEqual([]);
+  });
+
+  it('sends on Enter when the @name is already typed out in full', async () => {
+    const { props, transport } = setup({ bots: [{ id: 'nimbus', name: 'Nimbus' }, { id: 'mochi', name: 'Mochi' }] });
+    await render(props);
+    typeInto(field(), 'hey @Mochi');
+    expect(rows()).toHaveLength(1);
+    await act(async () => key('Enter'));
+    expect(sends(transport)).toEqual([['fish', 'hey @Mochi']]);
   });
 
   it('filters while typing, picks with the mouse, and closes on Escape', async () => {
@@ -295,11 +325,20 @@ describe('attachments', () => {
     const plain = event('paste', { clipboardData: { files: [] } });
     act(() => void field().dispatchEvent(plain));
     expect(plain.defaultPrevented).toBe(false);
-    const pasted = event('paste', { clipboardData: { files: [fileOf('image.png', 'image/png')] } });
+    const pasted = event('paste', { clipboardData: { files: [fileOf('image.png', 'image/png')], getData: () => '' } });
     await act(async () => void field().dispatchEvent(pasted));
     await sleep(40);
     expect(pasted.defaultPrevented).toBe(true);
     expect(chips()).toEqual(['image.png']);
+  });
+
+  it('keeps the text that was copied together with a pasted file', async () => {
+    const { props } = setup();
+    await render(props);
+    await act(async () => void field().dispatchEvent(event('paste', { clipboardData: { files: [fileOf('image.png', 'image/png')], getData: () => 'see this' } })));
+    await sleep(40);
+    expect(chips()).toEqual(['image.png']);
+    expect(field().value).toBe('see this');
   });
 
   it('takes files dropped on the box and lights it while they hang over', async () => {
@@ -595,5 +634,70 @@ describe('hold to talk', () => {
     await render(props);
     await sleep(10);
     expect(host.querySelector('[data-testid="potato-mic"]')).not.toBeNull();
+  });
+});
+
+describe('Stop while the bot answers', () => {
+  const stopButton = () => host.querySelector<HTMLButtonElement>('[data-testid="potato-stop"]');
+
+  it('turns the round button into Stop when the bot is answering and the box is empty; Stop asks the bot to stop', async () => {
+    const { props, transport } = setup();
+    const onChanged = vi.fn();
+    await render({ ...props, bot: bot({ typing: true }), onChanged });
+    expect(sendButton()).toBeUndefined();
+    await act(async () => stopButton()!.click());
+    expect(transport.calls.filter((c) => c.method === 'stopBot').map((c) => c.args)).toEqual([['fish']]);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('is Send again as soon as there are words in the box, and never shows while the bot is quiet', async () => {
+    const { props } = setup();
+    await render({ ...props, bot: bot({ typing: true }) });
+    typeInto(field(), 'and one more thing');
+    expect(stopButton()).toBeNull();
+    expect(sendButton().disabled).toBe(false);
+    await render({ ...props, bot: bot({ typing: false }) });
+    expect(stopButton()).toBeNull();
+  });
+
+  it('says why when Stop fails', async () => {
+    const { props, transport } = setup();
+    const onNotify = vi.fn();
+    vi.spyOn(transport, 'stopBot').mockRejectedValueOnce(new Error('nope'));
+    await render({ ...props, bot: bot({ typing: true }), onNotify });
+    await act(async () => stopButton()!.click());
+    expect(onNotify).toHaveBeenCalled();
+  });
+});
+
+describe('a file still being read', () => {
+  it('Send waits for the chip, so the file goes out with the words', async () => {
+    const { props, attach } = setup();
+    await render(props);
+    typeInto(field(), 'look at this');
+    const input = host.querySelector<HTMLInputElement>('[data-testid="potato-file-input"]')!;
+    Object.defineProperty(input, 'files', { value: [fileOf('notes.txt', 'text/plain')], configurable: true });
+    // Change and Enter in the same tick: the file has not been read yet.
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      key('Enter');
+    });
+    await sleep(80);
+    expect(attach.sendWithFiles).toHaveBeenCalledTimes(1);
+    expect((attach.sendWithFiles.mock.calls[0] as unknown[])[2]).toHaveLength(1);
+  });
+});
+
+describe('a send that fails after the person went to another bot', () => {
+  it('keeps the words in that bot\'s saved draft', async () => {
+    const { props, transport } = setup();
+    let fail: (e: Error) => void = () => {};
+    vi.spyOn(transport, 'send').mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    await render(props);
+    typeInto(field(), 'important words');
+    key('Enter');
+    await render({ ...props, bot: bot({ id: 'nimbus', name: 'Nimbus' }) });
+    await act(async () => fail(new Error('POTATO_RATE: Wait a moment.')));
+    expect(draftsInStorage()['potato:fish']?.text).toBe('important words');
   });
 });

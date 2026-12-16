@@ -40,9 +40,12 @@ fn refuse(stream: &mut TcpStream, r: Response) {
 }
 
 /// The origin of the page this request came in on: scheme from the tunnel's forwarded headers (a quick tunnel is https),
-/// host from the `Host` header the gate already checked.
-fn page_origin(req: &Request) -> Option<String> {
-    let host = req.header("host")?.trim().to_ascii_lowercase();
+/// host from the `Host` header the gate already checked. A tunnel that rewrites `Host` to loopback (cloudflared with
+/// `httpHostHeader`, a reverse proxy) names the real page in `X-Forwarded-Host`; that is believed only when it is one
+/// of this person's own names.
+fn page_origin(ctx: &Ctx, req: &Request) -> Option<String> {
+    let fwd = req.header("x-forwarded-host").and_then(|h| h.split(',').next()).map(str::trim).filter(|h| ctx.env.hosts().is_named(h));
+    let host = fwd.or_else(|| req.header("host"))?.trim().to_ascii_lowercase();
     if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')) {
         return None;
     }
@@ -102,7 +105,7 @@ pub fn serve(stream: &mut TcpStream, ctx: &Arc<Ctx>, req: &Request) {
     }
 
     // 4. The shared serving: the tag, the clock, the audience, the generation, the lease; the relay is rechecked.
-    let Some(origin) = page_origin(req) else { return refuse(stream, Response::error(400, "bad_request", "No usable Host header.")) };
+    let Some(origin) = page_origin(ctx, req) else { return refuse(stream, Response::error(400, "bad_request", "No usable Host header.")) };
     let pairing = ctx.pairing.clone();
     let id = device_id.clone();
     let still: StillAllowed = Arc::new(move |mode| pairing.lock().device_caps(&id).is_some_and(|caps| allows(caps, mode)));

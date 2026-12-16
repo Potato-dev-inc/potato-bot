@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generatePhoneCharacters } from './generate-phone-characters.mjs';
 import { brainInputsHash, readStamp, sandboxInputsHash } from './resource-stamp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -66,6 +67,7 @@ function ensureLegal() {
 
 /** The phone web app (packages/app/phone) is served by the phone server from resources/phone/. Plain files, no build; the tools folder stays out. */
 function ensurePhone() {
+  generatePhoneCharacters();
   const src = join(root, 'packages/app/phone');
   const dest = join(root, 'packages/app/src-tauri/resources/phone');
   rmSync(dest, { recursive: true, force: true });

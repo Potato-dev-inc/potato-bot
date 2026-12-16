@@ -505,7 +505,8 @@ pub fn export_account(root: &Path, parent: &Path, infos: &dyn Fn(&str) -> BotInf
     let mut ids = Vec::new();
     for bot in &bots {
         let id = slug(&bot.id, 40);
-        if id.is_empty() {
+        // A helper that came from a locked template is not copied out: its content belongs to the seller.
+        if id.is_empty() || crate::potato::template::lock::has_lock(root, &bot.id) {
             continue;
         }
         let bundle = export(root, &bot.id, infos(&bot.id), true, now_ms)?;
@@ -625,12 +626,21 @@ pub fn restore_chat(root: &Path, dir: &Path, id: &str, bot: &str) -> StoreResult
     Ok(n)
 }
 
+/// A helper that came from a locked template cannot be copied or exported (plan 5: no re-export of a locked helper).
+fn no_locked(root: &Path, bot: &str) -> StoreResult<()> {
+    if crate::potato::template::lock::has_lock(root, bot) {
+        return Err(invalid("This helper came from a locked template, so it cannot be copied or shared."));
+    }
+    Ok(())
+}
+
 // ---- the engine's side ------------------------------------------------------------------------------------------------
 
 impl Service {
     /// The bundle of a bot as file text, and the name to offer for it.
     pub fn export_bot_text(&self, bot: &str, info: BotInfo, memory: bool) -> StoreResult<(String, String)> {
         self.require_bot(bot)?;
+        no_locked(&self.root, bot)?;
         let mut info = info;
         info.name = self.name_of(bot);
         let talk = store::load_bots(&self.root)?.into_iter().find(|b| b.id == bot).map(|b| b.talk_persona).unwrap_or_default();
@@ -659,6 +669,7 @@ impl Service {
     pub fn copy_bot_into(&self, from: &str, to: &str) -> StoreResult<Applied> {
         self.require_bot(from)?;
         self.require_bot(to)?;
+        no_locked(&self.root, from)?;
         let info = BotInfo { name: self.name_of(from), ..BotInfo::default() };
         let bundle = export(&self.root, from, info, true, self.host.now_ms())?;
         let applied = apply(&self.root, to, &bundle, Choices::ALL, self.host.now_ms())?;

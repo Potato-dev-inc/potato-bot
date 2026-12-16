@@ -3,16 +3,17 @@
 // the Voice page is never lost. `onChanged` reads the page again, so the thread picks the switch up at once.
 import { useState } from 'react';
 import { plainError, type PotatoSettings, type PotatoTransport } from '../../../lib/potato';
+import { localized, t } from '../../../lib/i18n';
 import { normalizeVoice, speechSupported } from '../../../lib/potato-speech';
 import { AdvancedSection } from './AdvancedSection';
 import '../../../styles/cockpit-potato-voice.css';
 
-export const READ_ALOUD_COPY = {
+export const READ_ALOUD_COPY = localized({
   title: 'Read replies aloud',
   about: 'Reads each new reply out loud while this page is open. It uses a voice on this PC, and nothing is sent anywhere.',
   noSpeech: 'This computer cannot read replies aloud.',
   failed: 'Could not save that.',
-};
+});
 
 export interface ReadAloudSectionProps {
   bot: { id: string; name: string };
@@ -56,12 +57,12 @@ export function ReadAloudSection({ bot, settings, transport, onChanged }: ReadAl
           type="button"
           role="switch"
           aria-checked={on}
-          aria-label={`${READ_ALOUD_COPY.title} for ${bot.name}`}
+          aria-label={t('{title} for {name}', { title: READ_ALOUD_COPY.title, name: bot.name })}
           className={`ck-potato-switch${on ? ' is-on' : ''}`}
           disabled={!transport || !settings || busy}
           onClick={() => void toggle(!on)}
         >
-          <span className="ck-potato-adv-sr">{on ? 'On' : 'Off'}</span>
+          <span className="ck-potato-adv-sr">{on ? t('On') : t('Off')}</span>
         </button>
       </div>
       {error && (

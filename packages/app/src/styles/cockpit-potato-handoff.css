@@ -1,0 +1,149 @@
+/* Jobs other AIs hand to the owner (HandoffCards). Calm charcoal, tokens only, no stripes. Capped so the composer stays in view. */
+.cockpit .ck-potato-handoff {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 clamp(8px, 3vw, 20px) 8px;
+  min-width: 0;
+}
+/* The card scrolls inside this cap, so the chat and its composer always keep room. */
+.cockpit .ck-potato-handoff-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(52vh, 460px);
+  overflow-y: auto;
+  padding: 2px;
+}
+.cockpit .ck-potato-handoff-quiets {
+  max-height: 84px;
+  overflow-y: auto;
+}
+.cockpit .ck-potato-handoff-pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+.cockpit .ck-potato-handoff-card {
+  flex: none;
+  min-width: 0;
+  padding: 10px 12px;
+  /* !important: nothing moves here, so the reduced-motion rule (animation: none) must not switch the guard off */
+  animation: ck-handoff-settle 400ms !important;
+}
+/* A card that just took another's place takes no click yet, so a double click never answers the next job unread. */
+@keyframes ck-handoff-settle {
+  0% {
+    pointer-events: none;
+  }
+  100% {
+    pointer-events: none;
+  }
+}
+/* The buttons stay in view while a long card scrolls inside its cap. */
+.cockpit .ck-potato-handoff-card .ck-potato-card-actions {
+  position: sticky;
+  bottom: -2px;
+  margin-top: 4px;
+  padding: 8px 0 2px;
+  background: var(--bg-raised);
+}
+.cockpit .ck-potato-handoff-head {
+  margin: 0 0 6px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cockpit .ck-potato-handoff-title {
+  margin: 0 0 8px;
+  font-weight: 600;
+  color: var(--label);
+}
+.cockpit .ck-potato-handoff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  margin: 0;
+}
+.cockpit .ck-potato-handoff-outgoing {
+  padding: 8px 10px;
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+  background: var(--fill);
+  max-height: 160px;
+  overflow-y: auto;
+}
+.cockpit .ck-potato-handoff-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.cockpit .ck-potato-handoff-field > .ck-potato-adv-input,
+.cockpit .ck-potato-handoff-field > select {
+  align-self: stretch;
+  width: auto;
+}
+.cockpit .ck-potato-handoff-label {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--label-3);
+  padding: 0;
+}
+.cockpit .ck-potato-handoff-links {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--label-2);
+  align-self: stretch;
+}
+.cockpit .ck-potato-handoff-note {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+.cockpit .ck-potato-handoff-bots {
+  gap: 2px;
+}
+.cockpit .ck-potato-handoff-picklist {
+  align-self: stretch;
+  max-height: 112px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.cockpit .ck-potato-handoff-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.cockpit .ck-potato-handoff-quiet {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 4px 4px 10px;
+  font-size: 12px;
+  color: var(--label-2);
+}
+.cockpit .ck-potato-handoff-quiet-text {
+  flex: 1;
+  min-width: 0;
+}
+.cockpit .ck-potato-handoff button:focus-visible,
+.cockpit .ck-potato-handoff input:focus-visible,
+.cockpit .ck-potato-handoff select:focus-visible,
+.cockpit .ck-potato-handoff textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--focus);
+}
+.cockpit .ck-potato-handoff-card > .ck-potato-handoff-text {
+  margin-bottom: 8px;
+}

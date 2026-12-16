@@ -86,4 +86,6 @@ function render(size, rounded) {
 writeFileSync(join(out, 'icon-192.png'), render(192, true));
 writeFileSync(join(out, 'icon-512.png'), render(512, true));
 writeFileSync(join(out, 'apple-touch-icon.png'), render(180, false));
+// full-bleed square for Android's adaptive icon masks: the potato sits well inside the 80% safe circle
+writeFileSync(join(out, 'icon-maskable-512.png'), render(512, false));
 console.log('icons written to', out);

@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { isTauri } from './cockpit-api';
+import { t } from './i18n';
 
 /** `visible` stays where it is with a border; `hidden` is see-through and click-through, and still draws. */
 export type LendMode = 'visible' | 'hidden';
@@ -96,10 +97,10 @@ export function isWindowsRuntime(): boolean {
 export function lendErrorText(error: unknown): string {
   const text = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const lower = text.toLowerCase();
-  if (lower.includes('person has control') || lower.includes('lease_held')) return 'You have control of this app right now.';
-  if (lower.includes('window is gone')) return 'That window is gone. Lend another app.';
-  if (lower.includes('no such lent app')) return 'That app is no longer lent.';
-  if (lower.includes('not supported')) return 'Lending apps works on Windows only.';
-  if (lower.includes('elevated') || lower.includes('administrator')) return "Runs as administrator, can't be lent";
-  return 'That did not work. Try again.';
+  if (lower.includes('person has control') || lower.includes('lease_held')) return t('You have control of this app right now.');
+  if (lower.includes('window is gone')) return t('That window is gone. Lend another app.');
+  if (lower.includes('no such lent app')) return t('That app is no longer lent.');
+  if (lower.includes('not supported')) return t('Lending apps works on Windows only.');
+  if (lower.includes('elevated') || lower.includes('administrator')) return t("Runs as administrator, can't be lent");
+  return t('That did not work. Try again.');
 }

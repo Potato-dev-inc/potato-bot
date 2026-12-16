@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The starter picker: six cards from the data, "Make this bot" runs the create, add, save and routine calls, Blank
+// The starter picker: six cards from the data, "Make this helper" runs the create, add, save and routine calls, Blank
 // makes a plain bot, and a computer-needing card shows its note and the computer's set-up button.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,7 +9,10 @@ import { fakePotatoTransport } from '../../../lib/potato';
 import { fakeBotSettingsTransport } from '../../../lib/potato-botsettings';
 import { fakeRoutinesTransport } from '../../../lib/potato-routines';
 import { STARTERS, type StarterTransports } from '../../../lib/potato-starters';
+import { fakeTemplatesTransport } from '../../../lib/potato-templates';
 import { StarterPicker } from './StarterPicker';
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn(), open: vi.fn() }));
 import { buttonByText } from './test-helpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -45,6 +48,11 @@ function setup(over: { onSetUpComputer?: () => void } = {}) {
   return { spies, onMade, onSetUpByHand, onClose, transports, ...over };
 }
 
+const click = async (el: Element | null | undefined) => {
+  await act(async () => (el as HTMLElement).click());
+  await act(async () => {});
+};
+
 const cardButton = (id: string) => host.querySelector<HTMLButtonElement>(`article[data-starter="${id}"] button.ck-potato-starter-make`)!;
 
 async function render(props: ReturnType<typeof setup>) {
@@ -62,10 +70,10 @@ async function render(props: ReturnType<typeof setup>) {
 }
 
 describe('StarterPicker', () => {
-  it('renders six cards from the data, each with its one-sentence description', async () => {
+  it('renders a card for every starter, Blank last,, each with its one-sentence description', async () => {
     await render(setup());
     const cards = host.querySelectorAll('article.ck-potato-starter');
-    expect(cards).toHaveLength(6);
+    expect(cards).toHaveLength(STARTERS.length);
     expect([...cards].map((c) => c.querySelector('h3')?.textContent)).toEqual(STARTERS.map((s) => s.name));
     expect(host.textContent).toContain(STARTERS[1].doing);
   });
@@ -99,11 +107,11 @@ describe('StarterPicker', () => {
     const onSetUpComputer = vi.fn();
     await render(setup({ onSetUpComputer }));
     const research = host.querySelector('article[data-starter="research-buddy"]') as HTMLElement;
-    expect(research.textContent).toContain("Needs Fish's computer");
+    expect(research.textContent).toContain("Needs the helper's computer");
     await act(async () => buttonByText(research, 'Set up the computer')!.click());
     expect(onSetUpComputer).toHaveBeenCalledTimes(1);
     const inbox = host.querySelector('article[data-starter="inbox-helper"]') as HTMLElement;
-    expect(inbox.textContent).not.toContain("Needs Fish's computer");
+    expect(inbox.textContent).not.toContain("Needs the helper's computer");
   });
 
   it('"Set up by hand" opens the old sheet path', async () => {
@@ -111,5 +119,90 @@ describe('StarterPicker', () => {
     await render(props);
     await act(async () => buttonByText(host, 'Set up by hand')!.click());
     expect(props.onSetUpByHand).toHaveBeenCalledTimes(1);
+  });
+
+  it('From a template: preview with flags, the seller words apart, a list of changes after "Fit it to me", and Install with the hash it saw', async () => {
+    const props = setup();
+    const { transport, calls } = fakeTemplatesTransport();
+    await act(async () =>
+      root.render(<StarterPicker transports={props.transports} onMade={props.onMade} onSetUpByHand={props.onSetUpByHand} onClose={props.onClose} templates={transport} thinkerBotId="nimbus" />),
+    );
+    await click(buttonByText(host, 'From a template…'));
+    const type = async (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      await act(async () => el.dispatchEvent(new Event('input', { bubbles: true })));
+    };
+    await type(host.querySelector<HTMLInputElement>('input[aria-label="Template link or code"]')!, 'https://files.example.com/x.potato-template.txt#potato-sha256=abc');
+    await click(buttonByText(host, 'Open'));
+    expect(calls.some((c) => c.startsWith('open https://files.example.com/'))).toBe(true);
+    const preview = host.querySelector('[data-testid="template-preview"]')!;
+    expect(preview.textContent).toContain('Shop helper');
+    expect(preview.textContent).toContain('Needs tap');
+    expect(preview.textContent).toContain('New app watch');
+    // The real app comes first (package and plain name); the seller's own label is only secondary text.
+    const watch = host.querySelector('[data-testid="template-watch"]')!;
+    expect(watch.textContent).toContain('com.shopee.seller');
+    expect(watch.textContent).toContain('The seller calls it "Shopee Seller"');
+    expect(preview.textContent).toContain('Starts by itself on: watch Shopee Seller');
+    expect(preview.textContent).toContain('Limits: 20 runs a day');
+    expect(preview.querySelector('.ck-tpl-says')?.textContent).toContain('The seller says (not checked by Potato)');
+    expect(preview.querySelector('.ck-tpl-says')?.textContent).toContain('Be kind.');
+    expect(props.spies.create).not.toHaveBeenCalled();
+    await type(host.querySelector<HTMLInputElement>('input[aria-label="How should it be fitted to you?"]')!, 'I sell on Ruten');
+    await click(buttonByText(host, 'Fit it to me'));
+    expect(calls).toContain('adapt 1 nimbus I sell on Ruten');
+    const change = host.querySelector('.ck-tpl-change')!;
+    expect(change.textContent).toContain('new site seller.ruten.com.tw');
+    expect(change.textContent).toContain('Needs your yes');
+    expect(change.querySelector('pre')?.textContent).toContain('+ sites: seller.shopee.tw, seller.ruten.com.tw');
+    // Each change that adds an ability needs its own tick.
+    expect(buttonByText(host, 'Approve and install')!.disabled).toBe(true);
+    await click(change.querySelector('input[type="checkbox"]'));
+    await click(buttonByText(host, 'Approve and install'));
+    expect(props.spies.create.mock.calls[0]![0]).toMatchObject({ autoStart: false });
+    expect(props.spies.create).toHaveBeenCalledOnce();
+    expect(calls.find((c) => c.startsWith('install'))).toMatch(/^install 1 true h-adapt yes=1 /);
+    expect(host.textContent).toContain('Helper made, paused. Do a practice run before switching on.');
+  });
+
+  it('a locked pack shows only its header and a key field; a wrong key says so; the right key shows the full preview with its flags', async () => {
+    const props = setup();
+    const head = { id: 'shop-helper', version: 1, name: 'Shop helper', about: 'Hello from the seller.', language: 'en', seller: 'Fake Seller' };
+    const { transport, calls } = fakeTemplatesTransport({ locked: head });
+    await act(async () =>
+      root.render(<StarterPicker transports={props.transports} onMade={props.onMade} onSetUpByHand={props.onSetUpByHand} onClose={props.onClose} templates={transport} thinkerBotId="nimbus" />),
+    );
+    await click(buttonByText(host, 'From a template…'));
+    const type = async (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      await act(async () => el.dispatchEvent(new Event('input', { bubbles: true })));
+    };
+    await type(host.querySelector<HTMLInputElement>('input[aria-label="Template link or code"]')!, 'https://files.example.com/x.potato-template.txt#potato-sha256=abc');
+    await click(buttonByText(host, 'Open'));
+    // Header only: name, seller with the "not checked" note, Locked, the key field. No steps, no preview.
+    const lockedView = host.querySelector('[data-testid="template-locked"]')!;
+    expect(lockedView.textContent).toContain('Shop helper');
+    expect(lockedView.textContent).toContain('Locked');
+    expect(lockedView.textContent).toContain('Fake Seller');
+    expect(lockedView.textContent).toContain('Seller name is not checked by Potato');
+    expect(host.querySelector('[data-testid="template-preview"]')).toBeNull();
+    expect(host.textContent).not.toContain('Send reply');
+    expect(buttonByText(host, 'Unlock')!.disabled).toBe(true);
+    // A wrong key: a plain error, still no preview.
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Key from the seller"]')!;
+    await type(field, 'POTATO-AAAA-BBBB-CCCC');
+    await click(buttonByText(host, 'Unlock'));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('That key is not right.');
+    expect(host.querySelector('[data-testid="template-preview"]')).toBeNull();
+    // The right key: the same full preview as a free template (every step, its flags), and Install is possible.
+    await type(host.querySelector<HTMLInputElement>('input[aria-label="Key from the seller"]')!, 'potato-test-0000-0000');
+    await click(buttonByText(host, 'Unlock'));
+    expect(calls.filter((c) => c.startsWith('unlock 1'))).toHaveLength(2);
+    const preview = host.querySelector('[data-testid="template-preview"]')!;
+    expect(preview.textContent).toContain('Send reply');
+    expect(preview.textContent).toContain('Needs tap');
+    expect(preview.textContent).toContain('New app watch');
+    expect(host.querySelector('[data-testid="template-locked"]')).toBeNull();
+    expect(buttonByText(host, 'Install')!.disabled).toBe(false);
   });
 });

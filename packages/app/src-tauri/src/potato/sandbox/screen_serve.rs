@@ -100,7 +100,8 @@ pub fn serve_sealed(
         }
         let (hub, audience, check_grant) = (hub.clone(), audience.clone(), grant.clone());
         let check = move || hub.revalidate(&check_grant, &audience).is_ok() && still_allowed(check_grant.claims.m);
-        return relay_websocket(stream, grant.port, headers, check, screen::RECHECK_EVERY);
+        let token = grant.token.as_ref().map(|t| t.as_str());
+        return relay_websocket(stream, grant.port, token, headers, check, screen::RECHECK_EVERY);
     }
     if method != "GET" && method != "HEAD" {
         return respond_json(stream, 405, &json!({ "error": "method not allowed" }));
@@ -139,8 +140,17 @@ fn read_viewer_file(root: &Path, rel: &str) -> Option<Vec<u8>> {
 /// headers) stays on this side.
 const FORWARDED: [&str; 5] = ["Upgrade", "Connection", "Sec-WebSocket-Key", "Sec-WebSocket-Version", "Sec-WebSocket-Protocol"];
 
-fn handshake(port: u16, headers: &str) -> String {
-    let mut out = format!("GET /{} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n", screen::WEBSOCKET_FILE);
+/// The request line of the guest handshake. A token (Panacea) goes in the query exactly as websockify's token plugin reads it; it
+/// is only ever the run's 8-letter-or-digit password, and anything else is dropped (a wrong shape can only fail to connect).
+fn request_line(token: Option<&str>) -> String {
+    match token.filter(|t| (1..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
+        Some(token) => format!("GET /{}?token={token} HTTP/1.1\r\n", screen::WEBSOCKET_FILE),
+        None => format!("GET /{} HTTP/1.1\r\n", screen::WEBSOCKET_FILE),
+    }
+}
+
+fn handshake(port: u16, token: Option<&str>, headers: &str) -> String {
+    let mut out = format!("{}Host: 127.0.0.1:{port}\r\n", request_line(token));
     for name in FORWARDED {
         if let Some(value) = mobile_pairing::header_value(headers, name) {
             // A header value never holds a line break (the request was split on them), but make sure.
@@ -158,6 +168,7 @@ fn handshake(port: u16, headers: &str) -> String {
 pub fn relay_websocket(
     client: &mut TcpStream,
     port: u16,
+    token: Option<&str>,
     headers: &str,
     check: impl Fn() -> bool + Send + 'static,
     every: Duration,
@@ -169,7 +180,7 @@ pub fn relay_websocket(
     };
     let _ = upstream.set_nodelay(true);
     let _ = client.set_nodelay(true);
-    upstream.write_all(handshake(port, headers).as_bytes()).map_err(|e| format!("write handshake: {e}"))?;
+    upstream.write_all(handshake(port, token, headers).as_bytes()).map_err(|e| format!("write handshake: {e}"))?;
 
     // The guest's answer head goes back as it is (101, the accepted key, the chosen protocol).
     let mut head = Vec::new();
@@ -226,4 +237,67 @@ pub fn relay_websocket(
     let _ = to_guest.join();
     let _ = watcher.join();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn the_request_line_carries_a_plain_token_and_nothing_else() {
+        assert_eq!(request_line(None), "GET /websockify HTTP/1.1\r\n");
+        assert_eq!(request_line(Some("Ab12Cd34")), "GET /websockify?token=Ab12Cd34 HTTP/1.1\r\n");
+        // A value that is not a plain password can never put anything else in the request line.
+        for bad in ["", "a b", "x\r\nHost: evil", "a&b=c", "tok/en", "ü"] {
+            assert_eq!(request_line(Some(bad)), "GET /websockify HTTP/1.1\r\n", "{bad:?}");
+        }
+        assert!(handshake(6090, Some("Ab12Cd34"), "").starts_with("GET /websockify?token=Ab12Cd34 HTTP/1.1\r\nHost: 127.0.0.1:6090\r\n"));
+    }
+
+    /// A stand-in for the guest's websockify: lets one connection through only when its address names `expect` as the token.
+    fn fake_websockify(expect: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = conn.read(&mut chunk).unwrap();
+                if n == 0 {
+                    return;
+                }
+                head.extend_from_slice(&chunk[..n]);
+            }
+            let wanted = format!("GET /websockify?token={expect} HTTP/1.1\r\n");
+            let answer = if head.starts_with(wanted.as_bytes()) { "HTTP/1.1 101 Switching Protocols\r\n\r\n" } else { "HTTP/1.1 403 Forbidden\r\n\r\n" };
+            conn.write_all(answer.as_bytes()).unwrap();
+        });
+        (port, handle)
+    }
+
+    fn relay_answer(port: u16, token: Option<&str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut client, _) = listener.accept().unwrap();
+        relay_websocket(&mut client, port, token, "Upgrade: websocket\r\n", || true, Duration::from_secs(60)).unwrap();
+        drop(client);
+        let mut text = String::new();
+        peer.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn the_right_token_gets_through_and_a_wrong_missing_or_swapped_one_is_refused() {
+        for (given, expected_ok) in [(Some("CtlTok12"), true), (Some("ViewTok1"), false), (Some("wrong"), false), (None, false)] {
+            let (port, guest) = fake_websockify("CtlTok12");
+            let answer = relay_answer(port, given);
+            guest.join().unwrap();
+            assert_eq!(answer.starts_with("HTTP/1.1 101"), expected_ok, "{given:?}: {answer}");
+            if !expected_ok {
+                assert!(answer.starts_with("HTTP/1.1 403"), "{given:?}: {answer}");
+            }
+        }
+    }
 }
