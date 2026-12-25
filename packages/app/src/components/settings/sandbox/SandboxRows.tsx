@@ -13,6 +13,7 @@ import {
   formatSize,
   osLabel,
   osRecipe,
+  installFailure,
   plainSandboxError,
   tauriSandboxTransport,
   type FeatureAsk,
@@ -325,13 +326,27 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
           </>
         )}
 
+        {/* What really happened to the last set up: it stays until the wizard forgets it. */}
+        {view.install.state === 'failed' && (
+          <>
+            <Note role="alert">{/LEFTOVER_DISK /.test(view.install.error?.message ?? '') ? t('Set up needs your OK before it can go on. Press Show.') : installFailure(view.install.error?.message)}</Note>
+            <div className="sbx-buttons">
+              <Btn onClick={() => setWizard(true)}>Show</Btn>
+            </div>
+          </>
+        )}
+
         {view.state === 'incomplete' && (
           <>
-            <Note>
-              {view.canContinue
-                ? t('Set up was cut off before it ended (the app was closed, or the computer slept). Continue where it stopped, or start over.')
-                : t('Set up was cut off before it ended (the app was closed, or the computer slept). Start over to set it up again.')}
-            </Note>
+            {view.install.state !== 'failed' && (
+              <Note>
+                {view.install.state === 'cancelled'
+                  ? t('Set up was stopped. What is already done is kept.')
+                  : view.canContinue
+                    ? t('Set up was cut off before it ended (the app was closed, or the computer slept). Continue where it stopped, or start over.')
+                    : t('Set up was cut off before it ended (the app was closed, or the computer slept). Start over to set it up again.')}
+              </Note>
+            )}
             <div className="sbx-buttons">
               {view.canContinue && (
                 <Btn primary disabled={busy !== null} onClick={() => void run('continue', () => transport.continueInstall())}>

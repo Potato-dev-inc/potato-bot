@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -48,9 +49,15 @@ def captured(fn, *args, **kwargs):
 
 
 class PrintUrisTests(unittest.TestCase):
+    # Real `apt-get install --print-uris -qq` output, apt 2.8.3 on Ubuntu 24.04: without and with Acquire::ForceHash=SHA256.
+    DEFAULT = (
+        "'http://archive.ubuntu.com/ubuntu/pool/universe/t/tree/tree_2.1.1-2ubuntu3.24.04.2_amd64.deb' tree_2.1.1-2ubuntu3.24.04.2_amd64.deb 47360 MD5Sum:cf64672d8277fa55b79dd36e6c3947ec\n"
+    )
     TEXT = (
-        "'http://free.nchc.org.tw/ubuntu/pool/main/f/foo/foo_1.0-1_amd64.deb' foo_1.0-1_amd64.deb 12345 SHA256:" + "a" * 64 + "\n"
-        "'http://x/ubuntu/pool/main/b/bar/bar_2%3a1.0_all.deb' bar_2%3a1.0_all.deb 99 MD5Sum:abcd\n"
+        "'http://archive.ubuntu.com/ubuntu/pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb' libonig5_6.9.9-1build1_amd64.deb 172336 SHA256:605f42287d2bcb6c84f5a02377c7cd777090c5e857259a4030a571989f19dde2\n"
+        "'http://archive.ubuntu.com/ubuntu/pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.4_amd64.deb' libjq1_1.7.1-3ubuntu0.24.04.4_amd64.deb 144432 SHA256:12ac7f0f3e8bc0a284c4be21d6f7f1e69e06f998e1988119a7c03262ae561be6\n"
+        "'http://archive.ubuntu.com/ubuntu/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.4_amd64.deb' jq_1.7.1-3ubuntu0.24.04.4_amd64.deb 65786 SHA256:afa803034086dfc969acde018c61c1962e01d699be180bb15a1c9bf01348a190\n"
+        "'http://archive.ubuntu.com/ubuntu/pool/universe/t/tree/tree_2.1.1-2ubuntu3.24.04.2_amd64.deb' tree_2.1.1-2ubuntu3.24.04.2_amd64.deb 47360 SHA256:56edc302c11b1d35975ded0a38d52e98e82280b12a7a1c7a1b03e4772061731e\n"
         "WARNING: something\n"
         "'ftp://x/y.deb' y.deb 1 SHA256:" + "b" * 64 + "\n"
         "'http://x/evil' ../evil.deb 1 SHA256:" + "c" * 64 + "\n"
@@ -58,10 +65,10 @@ class PrintUrisTests(unittest.TestCase):
 
     def test_items_are_read_and_bad_lines_dropped(self):
         items = ar.parse_print_uris(self.TEXT)
-        self.assertEqual([i["name"] for i in items], ["foo_1.0-1_amd64.deb", "bar_2%3a1.0_all.deb"])
-        self.assertEqual(items[0]["size"], 12345)
-        self.assertEqual(items[0]["sha256"], "a" * 64)
-        self.assertIsNone(items[1]["sha256"], "only SHA256 is checked here; apt checks the rest itself")
+        self.assertEqual([i["name"].split("_")[0] for i in items], ["libonig5", "libjq1", "jq", "tree"])
+        self.assertEqual(items[3]["size"], 47360)
+        self.assertEqual(items[3]["sha256"], "56edc302c11b1d35975ded0a38d52e98e82280b12a7a1c7a1b03e4772061731e")
+        self.assertEqual(ar.parse_print_uris(self.DEFAULT), [], "an MD5 line is left for apt to fetch")
 
     def test_the_install_count_is_the_inst_lines(self):
         text = "Reading package lists...\nInst libfoo (1.0 Ubuntu:24.04/noble [amd64])\nInst bar (2 x)\nConf libfoo (1.0)\n"
@@ -503,7 +510,7 @@ class UnitDigestTests(unittest.TestCase):
 
 
 class DebRetryTests(unittest.TestCase):
-    """A direct .deb download: 3 tries, waits 1 s then 3 s, a half-written file removed, bytes taken back off the bar."""
+    """A direct .deb download: the shared waits, a half-written file removed, bytes taken back off the bar."""
 
     def setUp(self):
         import tempfile
@@ -537,25 +544,25 @@ class DebRetryTests(unittest.TestCase):
 
         return fake, calls
 
-    def test_two_failures_then_success_waits_one_then_three_seconds(self):
+    def test_two_failures_then_success_waits_five_then_fifteen_seconds(self):
         fake, calls = self.scripted([OSError("reset"), OSError("timeout")])
         seen = []
         with unittest.mock.patch.object(ar.Runner, "_fetch_once", fake):
             path = self.runner.fetch_deb(self.deb, on_bytes=seen.append)
         self.assertEqual(len(calls), 3)
-        self.assertEqual(self.slept, [1.0, 3.0])
+        self.assertEqual(self.slept, [5, 15])
         self.assertTrue(os.path.isfile(path))
         self.assertFalse(os.path.exists(path + ".part"))
         self.assertEqual(sum(seen), 7 * 3 - 7 * 2)  # each failed try took its 7 bytes back
 
-    def test_three_failures_give_up_with_a_clear_error_and_no_partial_file(self):
-        fake, calls = self.scripted([OSError("a"), OSError("b"), OSError("c")])
+    def test_five_failures_give_up_with_a_clear_error_and_no_partial_file(self):
+        fake, calls = self.scripted([OSError(x) for x in "abcde"])
         with unittest.mock.patch.object(ar.Runner, "_fetch_once", fake):
             with self.assertRaises(ar.StepError) as caught:
                 self.runner.fetch_deb(self.deb)
-        self.assertEqual(len(calls), 3)
-        self.assertIn("download of", str(caught.exception))
-        self.assertEqual(self.slept, [1.0, 3.0])
+        self.assertEqual(len(calls), 5)
+        self.assertIn("NETWORK: download of", str(caught.exception))
+        self.assertEqual(self.slept, [5, 15, 30, 60])
         self.assertFalse(os.path.exists(os.path.join(ar.DEB_CACHE, "pkg_1.0_amd64.deb.part")))
 
     def test_a_checksum_mismatch_is_tried_again_too(self):
@@ -571,8 +578,14 @@ class DebRetryTests(unittest.TestCase):
         with unittest.mock.patch.object(ar.Runner, "_fetch_once", fake):
             with self.assertRaises(ar.StepError) as caught:
                 self.runner.fetch_deb(pinned)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 5)
         self.assertIn("checksum mismatch", str(caught.exception))
+
+    def test_a_download_cut_in_the_middle_is_tried_again(self):
+        fake, calls = self.scripted([ar.http.client.IncompleteRead(b"half")])
+        with unittest.mock.patch.object(ar.Runner, "_fetch_once", fake):
+            self.runner.fetch_deb(self.deb)
+        self.assertEqual(len(calls), 2)
 
     def test_a_redirect_is_not_retried(self):
         def fake(runner, url, name, part, count):
@@ -585,6 +598,8 @@ class DebRetryTests(unittest.TestCase):
 
 
 GOOD_SOURCES = ("Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates\n"
+                "Components: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\n"
+                "Types: deb\nURIs: http://security.ubuntu.com/ubuntu/\nSuites: noble-security\n"
                 "Components: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
 
 
@@ -593,7 +608,8 @@ class SourcesOrigTrustTests(unittest.TestCase):
 
     def test_plain_ubuntu_sources_are_trusted(self):
         self.assertTrue(ar.sources_orig_is_safe(GOOD_SOURCES.encode()))
-        self.assertTrue(ar.sources_orig_is_safe(b"URIs: http://security.ubuntu.com/ubuntu/\n"))
+        for missing in ("noble-security", "noble noble-updates"):
+            self.assertFalse(ar.sources_orig_is_safe(GOOD_SOURCES.replace(missing, "noble").encode()), missing)
 
     def test_anything_else_is_not(self):
         for text in (
@@ -898,7 +914,7 @@ class OneAptUpdateTests(unittest.TestCase):
 
 
 class NetworkFallbackTests(unittest.TestCase):
-    """A mirror that dies mid-install goes back to archive.ubuntu.com once; a broken package does not switch anything."""
+    """Anything that fails on a mirror goes back to archive.ubuntu.com; a network dropout is waited out, a few times."""
     MIRROR = "http://ftp.mirror.tw/ubuntu/"
     NOVNC_FAIL = [
         "Get:1 http://ftp.mirror.tw/ubuntu noble/main amd64 novnc all 1.3.0-2 [1234 kB]",
@@ -923,6 +939,10 @@ class NetworkFallbackTests(unittest.TestCase):
         self.addCleanup(lambda: setattr(ar, "SOURCES_FILE", old[0]) or setattr(ar, "SOURCES_ORIG", old[1]))
         self.runner = ar.Runner(False, "/x/assets", self.log)
         self.runner.mirror = self.MIRROR
+        self.slept = []
+        patcher = unittest.mock.patch.object(ar.time, "sleep", side_effect=self.slept.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def fake_popen(self, script, calls):
         """Popen stand-in: script(argv) -> (output lines, exit code) for each apt call, in order."""
@@ -957,18 +977,104 @@ class NetworkFallbackTests(unittest.TestCase):
         with open(self.log, encoding="utf-8") as handle:
             self.assertIn("switching sources to the Ubuntu archive", handle.read())
 
-    def test_a_broken_package_does_not_switch_mirrors(self):
+    HELD = ["E: Unable to correct problems, you have held broken packages."]
+
+    def apt(self, answers, calls):
+        return unittest.mock.patch.object(ar.subprocess, "Popen",
+                                          side_effect=self.fake_popen(lambda argv: answers.pop(0), calls))
+
+    def test_held_broken_packages_on_a_mirror_go_back_to_the_archive_and_retry(self):
         calls = []
-        broken = ["E: Unable to correct problems, you have held broken packages."]
+        with self.apt([(self.HELD, 100), ([], 0), ([], 0)], calls):
+            self.runner.apt_install(["novnc"], "test unit")
+        self.assertEqual([c[1] for c in calls], ["install", "update", "install"])
+        self.assertIn("archive.ubuntu.com", self.sources_text())
+
+    def test_a_package_that_stays_broken_on_the_archive_is_raised_without_waiting(self):
+        calls = []
+        with self.apt([(self.HELD, 100), ([], 0), (self.HELD, 100)], calls):
+            with self.assertRaises(ar.StepError) as caught:
+                self.runner.apt_install(["novnc"], "test unit")
+        self.assertEqual((len(calls), self.slept), (3, []))
+        self.assertNotIn("NETWORK", str(caught.exception))
+
+    def test_an_update_that_misses_a_list_is_not_accepted(self):
+        # The real apt-get update answers 0 for a list it could not fetch, unless told otherwise.
+        calls = []
+        missing = ["W: Failed to fetch http://ftp.mirror.tw/ubuntu/dists/noble-updates/InRelease  Connection failed"]
 
         def script(argv):
-            return (broken, 100)
+            if "ftp.mirror.tw" not in self.sources_text():
+                return ([], 0)
+            return (missing, 100 if "APT::Update::Error-Mode=any" in argv else 0)
         with unittest.mock.patch.object(ar.subprocess, "Popen", side_effect=self.fake_popen(script, calls)):
-            with self.assertRaises(ar.StepError):
+            self.runner.apt_update()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("archive.ubuntu.com", self.sources_text())
+        self.assertIn('APT::Update::Error-Mode "any";', ar.APT_CONF, "the pre lines' own updates too")
+
+    def test_a_dropout_is_waited_out_and_a_long_one_is_named_as_the_network(self):
+        self.runner.mirror = None
+        down = ["Err:1 http://archive.ubuntu.com noble InRelease", "  Temporary failure resolving 'archive.ubuntu.com'"]
+        calls = []
+        with self.apt([(down, 100), (down, 100), ([], 0)], calls):
+            self.runner.apt_update()
+        self.assertEqual(self.slept, [5, 15])
+        self.slept.clear()
+        with self.apt([(down, 100)] * 5, []):
+            with self.assertRaises(ar.StepError) as caught:
                 self.runner.apt_install(["novnc"], "test unit")
-        self.assertEqual(len(calls), 1, "no retry, no apt-get update")
-        self.assertIn("ftp.mirror.tw", self.sources_text())
-        self.assertEqual(self.runner.mirror, self.MIRROR)
+        self.assertEqual(self.slept, [5, 15, 30, 60])
+        self.assertTrue(str(caught.exception).startswith("NETWORK: test unit failed"), caught.exception)
+
+    def test_a_shell_line_waits_out_a_dropout_but_not_a_real_error(self):
+        self.runner.mirror = None
+        outputs = [("curl: (6) Could not resolve host: deb.nodesource.com", 6), ("npm error code EAI_AGAIN", 1), ("", 0),
+                   ("gpg: no valid OpenPGP data found", 2)]
+
+        def call(argv, stdout=None, **kwargs):
+            line, code = outputs.pop(0)
+            stdout.write(line + chr(10))
+            return code
+        with unittest.mock.patch.object(ar.subprocess, "call", side_effect=call):
+            self.runner.shell("curl x | gpg", "Coding")
+            self.assertEqual(self.slept, [5, 15])
+            with self.assertRaises(ar.StepError):
+                self.runner.shell("gpg", "Coding")
+        self.assertEqual(self.slept, [5, 15])
+
+    def test_a_shell_download_that_fails_on_the_mirror_goes_to_the_archive(self):
+        outputs = [("E: Failed to fetch http://ftp.mirror.tw/ubuntu/pool/universe/n/novnc/novnc.deb", 100), ("", 0)]
+
+        def call(argv, stdout=None, **kwargs):
+            line, code = outputs.pop(0)
+            stdout.write(line + chr(10))
+            return code
+        with unittest.mock.patch.object(ar.subprocess, "call", side_effect=call), self.apt([([], 0)], []):
+            self.runner.shell("bash pm-sbx-novnc-lite.sh", "Desktop base")
+        self.assertIn("archive.ubuntu.com", self.sources_text())
+        self.assertEqual(self.slept, [])
+
+    def test_packages_left_without_their_dependencies_are_fixed_before_installing(self):
+        calls = []
+        left = {"mess": [], "unconfigured": ["jq"]}
+        with unittest.mock.patch.object(ar.Runner, "_dpkg_audit", return_value=left), self.apt([([], 0), ([], 0)], calls):
+            self.runner.fix_broken()
+        self.assertEqual([c[1] for c in calls], ["update", "install"])
+        self.assertIn("--fix-broken", calls[1])
+
+    def test_a_cut_off_runs_mirror_is_undone_when_no_mirror_answers(self):
+        with unittest.mock.patch.object(ar, "run_parallel", return_value=[]):
+            ar.choose_mirror(lambda text: None)
+        self.assertNotIn("ftp.mirror.tw", self.sources_text())
+
+    def test_a_mirror_with_an_old_security_list_is_not_used_for_security(self):
+        def read(url, limit, timeout):
+            day = "01" if url.startswith(self.MIRROR) else "05"
+            return ("Suite: noble-security\nDate: Sun, %s Nov 2026 12:00:00 UTC\n" % day).encode(), 0.1
+        with unittest.mock.patch.object(ar, "http_read", read):
+            self.assertFalse(ar.carries_security(self.MIRROR, "noble"))
+            self.assertTrue(ar.carries_security(ar.ARCHIVE_URL, "noble"))
 
     def test_a_failed_update_on_the_mirror_switches_once_and_retries(self):
         calls = []
@@ -990,8 +1096,241 @@ class NetworkFallbackTests(unittest.TestCase):
         with unittest.mock.patch.object(ar.subprocess, "Popen", side_effect=self.fake_popen(script, calls)):
             with self.assertRaises(ar.StepError):
                 self.runner.apt_install(["novnc"], "test unit")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 5, "five tries, no mirror switch and no list refresh")
+        self.assertEqual({c[1] for c in calls}, {"install"})
         self.assertIn("ftp.mirror.tw", self.sources_text())
+
+
+class Answer:
+    """A server's answer for the resume tests: `body` arrives, then the connection ends."""
+
+    def __init__(self, status, body, headers):
+        import io
+        self.status, self.headers, self.body = status, headers, io.BytesIO(body)
+
+    def read(self, n=-1):
+        return self.body.read(n)
+
+    def geturl(self):
+        return "https://example.test/pkg_1.0_amd64.deb"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class UncheckedDownloadTests(unittest.TestCase):
+    """Nothing is prefetched, resumed or reused unless its sha256 can be checked."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.addCleanup(setattr, ar, "APT_ARCHIVES", ar.APT_ARCHIVES)
+        ar.APT_ARCHIVES = self.dir.name
+        self.runner = ar.Runner(False, "/x/assets", os.path.join(self.dir.name, "apply.log"))
+        self.item = {"name": "a_1_all.deb", "url": "http://m/a_1_all.deb", "size": 10,
+                     "sha256": ar.hashlib.sha256(b"0123456789").hexdigest()}
+
+    def run_task(self, answers, asked):
+        class Conn:
+            def request(self, method, path, headers):
+                asked.append(headers)
+
+            def getresponse(self):
+                return answers.pop(0)
+        with unittest.mock.patch.object(ar.Connections, "get", return_value=(("http", "m"), Conn(), "/a")):
+            ar.archive_task(self.item).run(lambda n: None)
+        with open(os.path.join(self.dir.name, self.item["name"]), "rb") as fh:
+            return fh.read()
+
+    def test_a_captive_portal_page_spliced_onto_the_real_rest_is_thrown_away(self):
+        asked = []
+        answers = [Answer(200, b"<htm", {}), Answer(206, b"456789", {}), Answer(200, b"0123456789", {})]
+        self.assertEqual(self.run_task(answers, asked), b"0123456789")
+        self.assertEqual(asked[1]["Range"], "bytes=4-")
+        self.assertNotIn("Range", asked[2])
+
+    def test_a_cached_file_of_the_right_size_and_wrong_content_is_fetched_again(self):
+        with open(os.path.join(self.dir.name, self.item["name"]), "wb") as fh:
+            fh.write(b"<html>oops")
+        self.assertEqual(self.run_task([Answer(200, b"0123456789", {})], []), b"0123456789")
+
+    def test_the_plan_asks_apt_for_sha256(self):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        with unittest.mock.patch.object(subprocess, "run", run):
+            self.runner.plan_install(["tree"])
+        self.assertIn("Acquire::ForceHash=SHA256", calls[1])
+
+    def test_unchecked_debs_of_an_older_run_are_cleared_once(self):
+        root = os.path.join(self.dir.name, "root")
+        marker = os.path.join(root, "debs-checked")
+        old = os.path.join(self.dir.name, "old_1_all.deb")
+        for expected in (False, True):
+            with open(old, "wb") as fh:
+                fh.write(b"x")
+            self.runner.clear_unchecked_debs(marker)
+            self.assertEqual(os.path.exists(old), expected, "only the first time")
+
+    def test_security_goes_back_to_ubuntu_when_set_up_ends(self):
+        sources = os.path.join(self.dir.name, "ubuntu.sources")
+        with open(sources, "w", encoding="utf-8") as fh:
+            fh.write("URIs: http://m/ubuntu/\nSuites: noble noble-updates\n\nURIs: http://m/ubuntu/\nSuites: noble-security\n")
+        with unittest.mock.patch.object(ar, "SOURCES_FILE", sources), unittest.mock.patch.object(ar, "os_codename", lambda: "noble"):
+            ar.official_security()
+        with open(sources, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "URIs: http://m/ubuntu/\nSuites: noble noble-updates\n\nURIs: %s\nSuites: noble-security\n" % ar.SECURITY_URL)
+
+    def test_a_security_list_of_unknown_age_is_not_trusted(self):
+        def read(url, limit, timeout):
+            if url.startswith(ar.SECURITY_URL):
+                raise OSError("down")
+            return b"Suite: noble-security\nDate: Sun, 01 Nov 2026 12:00:00 UTC\n", 0.1
+        with unittest.mock.patch.object(ar, "http_read", read):
+            self.assertFalse(ar.carries_security("http://m/ubuntu/", "noble"))
+
+
+class NodeSourceNpmTests(unittest.TestCase):
+    """NodeSource's nodejs conflicts with Ubuntu's npm: asking for both ended every set up with Coding tools."""
+
+    def asked(self, recipes, sources_dir):
+        """Every package the plan asks apt for."""
+        out = io.StringIO()
+        argv = ["--dry-run", "--recipes-dir", RECIPES]
+        for recipe in recipes:
+            argv += ["--recipe", recipe]
+        with unittest.mock.patch.object(ar, "APT_SOURCES_DIR", sources_dir, create=True), contextlib.redirect_stdout(out):
+            self.assertEqual(ar.main(argv), 0)
+        words = []
+        for line in out.getvalue().splitlines():
+            if line.strip().startswith("+ apt-get install -y"):
+                words += line.split("apt-get install -y")[1].split()
+        return words
+
+    def test_npm_is_not_asked_for_beside_nodesource(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as sources:
+            with_coding = self.asked(["coding", "xfce"], sources)
+            self.assertIn("nodejs", with_coding)
+            self.assertNotIn("npm", with_coding)
+            self.assertIn("npm", self.asked(["xfce"], sources), "plain Ubuntu nodejs does not bring npm")
+            # an earlier try left the source behind, and Coding tools is not chosen this time
+            with open(os.path.join(sources, "nodesource.list"), "w") as fh:
+                fh.write("deb https://deb.nodesource.com/node_24.x nodistro main\n")
+            self.assertNotIn("npm", self.asked(["xfce"], sources))
+
+
+class SlowLineTests(unittest.TestCase):
+    """A download carries on from what is there, gives up on a stall (never on total time), and drops a corrupt file."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for name, value in (("DEB_CACHE", os.path.join(self.dir.name, "debs")), ("APT_ARCHIVES", self.dir.name)):
+            self.addCleanup(setattr, ar, name, getattr(ar, name))
+            setattr(ar, name, value)
+        patcher = unittest.mock.patch.object(ar.time, "sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.runner = ar.Runner(False, "/x/assets", os.path.join(self.dir.name, "apply.log"))
+        self.deb = {"url": "https://example.test/pkg_1.0_amd64.deb", "sha256": None}
+
+    def serve(self, answers, asked):
+        def urlopen(request, timeout=None):
+            asked.append(dict(request.header_items()))
+            return answers.pop(0)
+        return unittest.mock.patch.object(ar.urllib.request, "urlopen", urlopen)
+
+    def test_a_cut_deb_download_carries_on_from_where_it_was(self):
+        answers = [Answer(200, b"0123", {"Content-Length": "10", "ETag": '"v1"'}), Answer(206, b"456789", {"Content-Length": "6"})]
+        asked, seen = [], []
+        with self.serve(answers, asked):
+            path = self.runner.fetch_deb(self.deb, on_bytes=seen.append)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"0123456789")
+        self.assertEqual((asked[1].get("Range"), asked[1].get("If-range")), ("bytes=4-", '"v1"'))
+        self.assertEqual(sum(seen), 10)
+
+    def test_a_partial_file_that_fails_the_checksum_is_thrown_away(self):
+        good = ar.hashlib.sha256(b"0123456789").hexdigest()
+        os.makedirs(ar.DEB_CACHE)
+        part = os.path.join(ar.DEB_CACHE, "pkg_1.0_amd64.deb.part")
+        with open(part, "wb") as fh:
+            fh.write(b"XXXX")
+        with open(part + ".tag", "w") as fh:
+            fh.write('"v1"')
+        answers = [Answer(206, b"456789", {"Content-Length": "6"}), Answer(200, b"0123456789", {"Content-Length": "10"})]
+        asked = []
+        with self.serve(answers, asked):
+            self.runner.fetch_deb(dict(self.deb, sha256=good))
+        self.assertNotIn("Range", asked[1])
+
+    def test_a_trickle_is_a_stall_but_a_slow_line_is_not(self):
+        import io
+        clock = iter(range(0, 10000, 30))
+
+        class Slow:
+            def __init__(self, size, times):
+                self.chunks = [b"x" * size] * times
+
+            def read1(self, n):
+                return self.chunks.pop() if self.chunks else b""
+        with self.assertRaises(OSError):
+            ar.copy_body(Slow(10, 100), io.BytesIO(), lambda c: None, clock=lambda: next(clock))
+        clock = iter(range(0, 10000, 30))
+        out = io.BytesIO()
+        ar.copy_body(Slow(65536, 100), out, lambda c: None, clock=lambda: next(clock))  # 50 minutes, still going
+        self.assertEqual(len(out.getvalue()), 6553600)
+
+    def test_an_apt_package_download_carries_on_too(self):
+        asked = []
+        answers = [Answer(200, b"0123", {}), Answer(206, b"456789", {})]
+
+        class Conn:
+            def request(self, method, path, headers):
+                asked.append(headers)
+
+            def getresponse(self):
+                return answers.pop(0)
+        item = {"name": "a_1_all.deb", "url": "http://m/a_1_all.deb", "size": 10,
+                "sha256": ar.hashlib.sha256(b"0123456789").hexdigest()}
+        seen = []
+        with unittest.mock.patch.object(ar.Connections, "get", return_value=(("http", "m"), Conn(), "/a")):
+            ar.archive_task(item).run(seen.append)
+        self.assertEqual(asked[1]["Range"], "bytes=4-")
+        self.assertEqual(sum(seen), 10)
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_the_panacea_chrome_download_resumes_and_has_no_total_time_limit(self):
+        folder = self.dir.name.replace(chr(92), "/")
+        here = os.path.dirname(os.path.abspath(__file__))
+        # curl: cut off after 2 MB, then finishes; sleep: no real wait
+        harness = """
+curl() { echo "$*" >>"$D/calls"; while [ "$1" != -o ]; do shift; done
+  if [ -f "$2" ]; then echo rest >>"$2"; return 0; fi
+  head -c 2097152 /dev/zero >"$2"; return 28; }
+sleep() { :; }
+export -f curl sleep
+D="$D" PM_SBX_CHROME_ROOT="$D/root" bash "$S"
+"""
+        env = dict(os.environ, D=folder, S=here.replace(chr(92), "/") + "/pm-sbx-chrome-arch.sh")
+        env.pop("PM_SBX_CHROME_DEB", None)
+        result = subprocess.run([shutil.which("bash"), "-c", "export D; " + harness], capture_output=True, text=True, env=env, timeout=60)
+        with open(os.path.join(self.dir.name, "calls")) as fh:
+            calls = fh.read().splitlines()
+        self.assertEqual(len(calls), 2, result.stdout + result.stderr)
+        self.assertIn("the Chrome download is not a package", result.stdout)
+        for call in calls:
+            self.assertIn("-C - ", call)
+            self.assertIn("--speed-limit 1024 --speed-time 120", call)
+            self.assertNotIn("--max-time", call)
 
 
 if __name__ == "__main__":

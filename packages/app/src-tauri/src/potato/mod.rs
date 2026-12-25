@@ -221,6 +221,8 @@ mod hold_tests;
 mod rules_tests;
 #[cfg(test)]
 mod sandbox_calls_tests;
+#[cfg(test)]
+mod lend_web_calls_tests;
 
 #[cfg(test)]
 mod connectors_tests;
@@ -242,6 +244,8 @@ mod service_vault_tests;
 mod login_calls_tests;
 #[cfg(test)]
 mod service_login_tests;
+#[cfg(test)]
+mod service_lend_tests;
 #[cfg(test)]
 mod usage_tests;
 #[cfg(test)]

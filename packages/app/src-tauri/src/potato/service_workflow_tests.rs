@@ -211,6 +211,22 @@ fn a_computer_step_may_look_and_click_but_not_type_or_press_keys_unless_it_is_th
 }
 
 #[test]
+fn a_workflow_step_cannot_reach_a_lent_app_by_any_tool() {
+    let (rig, comp) = at_the_computer_step("wf_lend");
+    let wf = comp["conversationId"].as_str().unwrap();
+    for (name, args) in [
+        ("browser_snapshot", json!({"app": "LINE"})),
+        ("browser_act", json!({"app": "LINE", "actions": [{"kind": "click", "ref": "e1"}]})),
+        ("app_observe", json!({"app": "LINE"})),
+        ("app_act", json!({"app": "LINE", "action": "click", "x": 1, "y": 1})),
+    ] {
+        let answer = tool(&rig, wf, "l1", name, args);
+        assert!(answer.to_string().contains("TOOL_NOT_ALLOWED"), "{name}: {answer}");
+    }
+    labs::set_workflows_for_test(false);
+}
+
+#[test]
 fn a_given_up_step_is_left_to_finish_without_stopping_the_bot_and_its_tools_are_refused() {
     let (rig, comp) = at_the_computer_step("wf_abandon");
     let ctx = comp["context"].as_str().unwrap().to_string();

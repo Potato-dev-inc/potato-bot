@@ -15,6 +15,9 @@
 # sha256 and the guest digest rules. The throw-away distro is removed at the end. It never touches any other distro.
 # The `provision` half only ever runs inside that throw-away Arch.
 #
+# Only the guest files changed? Renew them in an image built before (no package download):
+#   bash packages/potato-sandbox/tools/build-panacea-image.sh refresh <new-work-folder> <earlier panacea.tar.zst>
+#
 # Result: <work-folder>/panacea.tar.zst. For a dev run, point the app at it (debug builds only):
 #   PM_SBX_IMAGE_FILE=<path to panacea.tar.zst>  PM_SBX_IMAGE_SHA256=<printed sha256>
 # For release the file is hosted and `images.json` gets its entry (file, size, sha256, guest_digest).
@@ -52,21 +55,55 @@ PACKAGES=(
   nss nspr alsa-lib libcups at-spi2-core libxkbcommon libxcomposite libxdamage libxrandr libxfixes libdrm pango
 )
 
+# ---- the last gate ------------------------------------------------------------------------------------------------------------
+
+# Fails when the image (.tar or .tar.zst) holds this PC's name or Windows user name. Both come from the environment, never from
+# this file. A name of 6 or more letters is searched everywhere; a shorter one is also an ordinary word or a run of random bytes,
+# so it only counts where it names a host (the journal's _HOSTNAME=, a hosts line, <name>.local or .mshome.net).
+gate() {
+  local file="${1:?usage: $0 gate <image.tar|image.tar.zst>}" name esc pat="" n st
+  : "${USERNAME:?the gate needs USERNAME}" "${COMPUTERNAME:?the gate needs COMPUTERNAME}"
+  for name in "$USERNAME" "$COMPUTERNAME"; do
+    esc="$(printf '%s' "$name" | sed 's/[][\.^$*+?(){}|]/\\&/g')"
+    if [ "${#name}" -ge 6 ]; then pat+="|$esc"
+    else pat+="|(HOSTNAME=|127\.0\.[01]\.1[[:space:]]+)$esc([^A-Za-z0-9-]|\$)|(^|[^A-Za-z0-9-])$esc\.(local|mshome\.net)"; fi
+  done
+  set +e
+  n="$(zstd -dcf -q "$(cygpath -m "$file")" | LC_ALL=C grep -a -i -c -E "${pat#|}"; echo " ${PIPESTATUS[*]}")"
+  set -e
+  read -r n st <<<"$(echo $n)"
+  case "$st" in
+    "0 1") echo "GATE passed: no build PC name or user name in $file" ;;
+    "0 0") echo "GATE FAILED: $file holds the build PC name or user name ($n lines)" >&2; return 1 ;;
+    *) echo "GATE FAILED: $file could not be searched" >&2; return 1 ;;
+  esac
+}
+
 # ---- host half (Git Bash on Windows) -----------------------------------------------------------------------------------------
 
 host() {
   local work="${1:?usage: $0 host <work-folder> [<local .wsl file>]}"
-  local wslfile="${2:-}"
+  local wslfile="${2:-}" step="${3:-provision}"
   local here root
   here="$(cd "$(dirname "$0")" && pwd)"
   root="$(cd "$here/.." && pwd)"
   mkdir -p "$work"
   work="$(cd "$work" && pwd)"
-  if [ -z "$wslfile" ]; then
+  if [ "$step" = refresh ]; then
+    # wsl.exe imports a plain tar: unpack the earlier image next to the result.
+    zstd -d -f -q "$(cygpath -m "$wslfile")" -o "$(cygpath -m "$work/base.tar")"
+    wslfile="$work/base.tar"
+    # The imported image must NOT run its boot hook: it puts the sandbox firewall rules up, and all WSL distros share one network.
+    # A second etc/wsl.conf without the command goes at the end of the tar (the later entry wins); guest_files writes the real one back.
+    rm -rf "$work/noboot" && mkdir -p "$work/noboot/etc"
+    tr -d '\r' <"$root/guest/desktop/wsl.conf" | grep -v '^command=' >"$work/noboot/etc/wsl.conf"
+    tar -rf "$work/base.tar" --owner=0 --group=0 --mode=0644 -C "$work/noboot" ./etc/wsl.conf
+    rm -rf "$work/noboot"
+  elif [ -z "$wslfile" ]; then
     wslfile="$work/archlinux-${ARCH_WSL_VERSION}.wsl"
     [ -f "$wslfile" ] || curl -fL --retry 3 -o "$wslfile" "$ARCH_WSL_URL"
   fi
-  [ "$(sha256sum "$wslfile" | cut -d' ' -f1)" = "$ARCH_WSL_SHA256" ] || { echo "the Arch WSL image does not match its pinned sha256" >&2; exit 1; }
+  [ "$step" = refresh ] || [ "$(sha256sum "$wslfile" | cut -d' ' -f1)" = "$ARCH_WSL_SHA256" ] || { echo "the Arch WSL image does not match its pinned sha256" >&2; exit 1; }
   if wsl.exe -l -q 2>/dev/null | tr -d '\0\r' | grep -qx "$BUILD_DISTRO"; then
     echo "a distro called $BUILD_DISTRO already exists; remove it first (wsl --unregister $BUILD_DISTRO)" >&2; exit 1
   fi
@@ -76,14 +113,17 @@ host() {
   mkdir -p "$work/distro"
   wsl.exe --import "$BUILD_DISTRO" "$win_dir" "$win_file" --version 2
   # This script and the guest files go in as a tar over stdin (the distro mounts no Windows drive in the product, and neither need we).
-  tar -cf - -C "$root" guest tools/build-panacea-image.sh | wsl.exe -d "$BUILD_DISTRO" -u root -- sh -c 'rm -rf /tmp/pm-build && mkdir -p /tmp/pm-build && tar -xf - -C /tmp/pm-build'
-  wsl.exe -d "$BUILD_DISTRO" -u root -- bash /tmp/pm-build/tools/build-panacea-image.sh provision
+  # Only files git tracks, without the tests: a cache or a stray file in this checkout may carry this PC's folder paths.
+  (cd "$root" && git ls-files -z -- guest && printf 'tools/build-panacea-image.sh\0') | tar -cf - -C "$root" --null --exclude='test_*' -T - | wsl.exe -d "$BUILD_DISTRO" -u root -- sh -c 'rm -rf /tmp/pm-build && mkdir -p /tmp/pm-build && tar -xf - -C /tmp/pm-build'
+  wsl.exe -d "$BUILD_DISTRO" -u root -- bash /tmp/pm-build/tools/build-panacea-image.sh "$([ "$step" = refresh ] && echo inside-refresh || echo provision)"
   wsl.exe --terminate "$BUILD_DISTRO"
   rm -f "$work/panacea.tar"
   wsl.exe --export "$BUILD_DISTRO" "$(cygpath -w "$work/panacea.tar")"
   # wsl.exe answers "completed successfully" even when tar skipped the export (a socket in the file system): look at the file.
   [ -s "$work/panacea.tar" ] || { echo "the export is missing or empty; the build distro $BUILD_DISTRO was kept for a look" >&2; exit 1; }
+  gate "$work/panacea.tar" || { echo "the build distro $BUILD_DISTRO and panacea.tar were kept for a look" >&2; exit 1; }
   wsl.exe --unregister "$BUILD_DISTRO"
+  rm -f "$work/base.tar"
   # zstd is a Windows program here: it needs Windows paths (MSYS_NO_PATHCONV is on).
   zstd -19 -T0 -f -q "$(cygpath -m "$work/panacea.tar")" -o "$(cygpath -m "$work/panacea.tar.zst")"
   rm -f "$work/panacea.tar"
@@ -94,8 +134,82 @@ host() {
 
 # ---- provision half (root, inside the throw-away Arch) -------------------------------------------------------------------------
 
-provision() {
+guest_files() {
   local share=/usr/local/share/pm-sbx build=/tmp/pm-build
+  echo "== the PM guest files (the same copies the Ubuntu images carry)"
+  rm -rf "$share"
+  install -d -m 0755 /usr/local/sbin /usr/local/bin /etc/pm-sbx /var/log/pm-sbx "$share"
+  tar -x -m -C "$share" -f - < <(tar -cf - -C "$build/guest" .)
+  # The files came over the Windows share path: whoever they belong to there, in the image they belong to root and nobody else writes them.
+  chown -R root:root "$share" && chmod -R go-w "$share"
+  local g="$share"
+  put() { tr -d '\r' <"$1" >"$2" && chmod "$3" "$2"; }
+  put "$g/desktop/pm-no-wslg.sh" /usr/local/sbin/pm-no-wslg.sh 0755
+  put "$g/desktop/pm-sbx-boot.sh" /usr/local/sbin/pm-sbx-boot.sh 0755
+  put "$g/egress/pm-sbx-egress.sh" /usr/local/sbin/pm-sbx-egress.sh 0755
+  put "$g/egress/pm-sbx-egress-probe.sh" /usr/local/sbin/pm-sbx-egress-probe.sh 0755
+  put "$g/desktop/wsl.conf" /etc/wsl.conf 0644
+  put "$g/desktop/profile-pm.sh" /etc/profile.d/pm-sandbox.sh 0644
+  put "$g/desktop/pm-sbx-start-desktop.sh" /usr/local/bin/pm-sbx-start-desktop 0755
+  put "$g/desktop/pm-sbx-hyprctl" /usr/local/bin/hyprctl 0755
+  put "$g/desktop/pm-sbx-browser" /usr/local/bin/pm-sbx-browser 0755
+  put "$g/control/pm-sbx-toplevel" /usr/local/bin/pm-sbx-toplevel 0755
+  put "$g/desktop/pm-sbx-launchers.json" /etc/pm-sbx/launchers.json 0644
+  for f in pm-sbx-control pm-sbx-focus-or-launch pm-sbx-cli pm-sbx-computer-mcp pm-sbx-mcp-hub; do put "$g/control/$f" "/usr/local/bin/$f" 0755; done
+  put "$g/control/pm-sbx-secret-hub" /usr/local/sbin/pm-sbx-secret-hub 0750
+  put "$g/control/pm-sbx-key-relay" /usr/local/sbin/pm-sbx-key-relay 0750
+  put "$g/control/pm-sbx-cdp-relay" /usr/local/sbin/pm-sbx-cdp-relay 0750
+  put "$g/control/pm-sbx-limits" /usr/local/sbin/pm-sbx-limits 0750
+  put "$g/control/pm-sbx-acp-tools" /usr/local/sbin/pm-sbx-acp-tools 0750
+  install -d -m 0755 /usr/local/lib/pm-acp
+  put "$g/control/pm-sbx-bot-tools" /usr/local/lib/pm-acp/pm-sbx-bot-tools 0755
+  put "$g/page-browser/pm-sbx-page-browser" /usr/local/bin/pm-sbx-page-browser 0755
+  install -d -m 0755 /opt/pm-connectors
+  install -d -o root -g root -m 0700 /var/lib/pm-sbx-root /var/log/pm-sbx-mcp
+  install -d -o pm -g pm -m 0700 /var/lib/pm-sbx /home/pm/.browser-profiles
+  install -d -o pm -g pm -m 0755 /var/log/pm-sbx/mcp
+  printf 'PM_SBX_SESSION=panacea\n' >/etc/pm-sbx/desktop.conf
+  # The Arch image starts systemd by default; ours does not (wsl.conf above says so). Nothing may be left that starts a service we did not choose.
+  systemctl mask systemd-resolved.service >/dev/null 2>&1 || true
+}
+
+clean_up() {
+  echo "== clean up"
+  pacman --noconfirm -Scc >/dev/null 2>&1 || true
+  rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* /usr/share/man/* /usr/share/doc/* /usr/share/info/* /tmp/* /var/tmp/* /root/.cache 2>/dev/null || true
+  rm -rf /home/pm/.cache 2>/dev/null || true
+  find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name locale.alias -exec rm -rf {} + 2>/dev/null || true
+  : >/etc/machine-id
+  # gpg-agent and friends stay up after pacman ran; their sockets cannot go into the export tar.
+  gpgconf --homedir /etc/pacman.d/gnupg --kill all >/dev/null 2>&1 || true
+  pkill -x gpg-agent >/dev/null 2>&1 || true
+  pkill -x dirmngr >/dev/null 2>&1 || true
+  pkill -x keyboxd >/dev/null 2>&1 || true
+  find /etc /root /home /var /opt /usr -xdev -type s -delete 2>/dev/null || true
+  # Nothing made on the build PC may ship: pacman's local signing key (the public keyring stays) and the build's logs.
+  rm -rf /etc/pacman.d/gnupg/private-keys-v1.d/* /etc/pacman.d/gnupg/openpgp-revocs.d/* /etc/pacman.d/gnupg/secring.gpg
+  systemctl stop systemd-journald.socket systemd-journald-dev-log.socket systemd-journald.service >/dev/null 2>&1 || true
+  rm -rf /var/log/journal/*
+  find /var/log -type f -delete
+  # Seeds, host keys and a copied machine id: none may be shared between PCs (most are not there; removed in case a package adds one).
+  rm -f /var/lib/systemd/random-seed /var/lib/systemd/credential.secret /etc/ssh/ssh_host_*
+  [ -L /var/lib/dbus/machine-id ] || rm -f /var/lib/dbus/machine-id
+  # WSL copies the build PC's time zone in.
+  ln -sfn /usr/share/zoneinfo/UTC /etc/localtime
+  echo UTC >/etc/timezone
+  du -sm / --exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run --exclude=/mnt 2>/dev/null | tail -1 | sed 's/^/unpacked MB: /'
+}
+
+# Root, inside an already built image that was imported again: only the guest files are renewed.
+refresh() {
+  [ "$(id -u)" = 0 ] && [ -f /etc/arch-release ] && [ -d /usr/local/share/pm-sbx ] || { echo "refresh runs as root inside a built Panacea image only" >&2; exit 1; }
+  ! grep -q '^command=' /etc/wsl.conf || { echo "the imported image still has its boot hook" >&2; exit 1; }
+  guest_files
+  clean_up
+  echo "REFRESH_DONE"
+}
+
+provision() {
   [ "$(id -u)" = 0 ] && [ -f /etc/arch-release ] || { echo "provision runs as root inside the Arch build distro only" >&2; exit 1; }
 
   echo "== pacman: Arch Linux Archive snapshot $ARCHIVE_DATE"
@@ -127,6 +241,7 @@ provision() {
   sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen && locale-gen >/dev/null
   echo 'LANG=en_US.UTF-8' >/etc/locale.conf
   id -u pm >/dev/null 2>&1 || useradd --uid 1000 --create-home --shell /bin/bash pm
+  getent group pm-lend >/dev/null 2>&1 || groupadd --system --gid 59998 pm-lend; id -u pm-lend >/dev/null 2>&1 || useradd --system --uid 59998 --gid 59998 --no-create-home --shell /usr/sbin/nologin pm-lend
   passwd -l pm >/dev/null 2>&1 || true
   passwd -l root >/dev/null 2>&1 || true
   install -d -o pm -g pm -m 0755 /home/pm/Downloads
@@ -190,39 +305,7 @@ GITSHIM
   rm -f /tmp/ws-req.txt
   chown -R root:root /opt/pm-sbx-venv && chmod -R go-w /opt/pm-sbx-venv
 
-  echo "== the PM guest files (the same copies the Ubuntu images carry)"
-  install -d -m 0755 /usr/local/sbin /usr/local/bin /etc/pm-sbx /var/log/pm-sbx "$share"
-  tar -x -m -C "$share" -f - < <(tar -cf - -C "$build/guest" .)
-  # The files came over the Windows share path: whoever they belong to there, in the image they belong to root and nobody else writes them.
-  chown -R root:root "$share" && chmod -R go-w "$share"
-  local g="$share"
-  put() { tr -d '\r' <"$1" >"$2" && chmod "$3" "$2"; }
-  put "$g/desktop/pm-no-wslg.sh" /usr/local/sbin/pm-no-wslg.sh 0755
-  put "$g/desktop/pm-sbx-boot.sh" /usr/local/sbin/pm-sbx-boot.sh 0755
-  put "$g/egress/pm-sbx-egress.sh" /usr/local/sbin/pm-sbx-egress.sh 0755
-  put "$g/egress/pm-sbx-egress-probe.sh" /usr/local/sbin/pm-sbx-egress-probe.sh 0755
-  put "$g/desktop/wsl.conf" /etc/wsl.conf 0644
-  put "$g/desktop/profile-pm.sh" /etc/profile.d/pm-sandbox.sh 0644
-  put "$g/desktop/pm-sbx-start-desktop.sh" /usr/local/bin/pm-sbx-start-desktop 0755
-  put "$g/desktop/pm-sbx-hyprctl" /usr/local/bin/hyprctl 0755
-  put "$g/desktop/pm-sbx-browser" /usr/local/bin/pm-sbx-browser 0755
-  put "$g/control/pm-sbx-toplevel" /usr/local/bin/pm-sbx-toplevel 0755
-  put "$g/desktop/pm-sbx-launchers.json" /etc/pm-sbx/launchers.json 0644
-  for f in pm-sbx-control pm-sbx-focus-or-launch pm-sbx-cli pm-sbx-computer-mcp pm-sbx-mcp-hub; do put "$g/control/$f" "/usr/local/bin/$f" 0755; done
-  put "$g/control/pm-sbx-secret-hub" /usr/local/sbin/pm-sbx-secret-hub 0750
-  put "$g/control/pm-sbx-key-relay" /usr/local/sbin/pm-sbx-key-relay 0750
-  put "$g/control/pm-sbx-limits" /usr/local/sbin/pm-sbx-limits 0750
-  put "$g/control/pm-sbx-acp-tools" /usr/local/sbin/pm-sbx-acp-tools 0750
-  install -d -m 0755 /usr/local/lib/pm-acp
-  put "$g/control/pm-sbx-bot-tools" /usr/local/lib/pm-acp/pm-sbx-bot-tools 0755
-  put "$g/page-browser/pm-sbx-page-browser" /usr/local/bin/pm-sbx-page-browser 0755
-  install -d -m 0755 /opt/pm-connectors
-  install -d -o root -g root -m 0700 /var/lib/pm-sbx-root /var/log/pm-sbx-mcp
-  install -d -o pm -g pm -m 0700 /var/lib/pm-sbx /home/pm/.browser-profiles
-  install -d -o pm -g pm -m 0755 /var/log/pm-sbx/mcp
-  printf 'PM_SBX_SESSION=panacea\n' >/etc/pm-sbx/desktop.conf
-  # The Arch image starts systemd by default; ours does not (wsl.conf above says so). Nothing may be left that starts a service we did not choose.
-  systemctl mask systemd-resolved.service >/dev/null 2>&1 || true
+  guest_files
 
   echo "== apps: plain names in the launcher, nothing that is not an app, video player that opens an empty window"
   # A copy of a system entry in /usr/local/share/applications wins over the system one (XDG order), so the package files stay as they are.
@@ -252,7 +335,7 @@ force-window=yes
 
   echo "== Chrome's libraries: Google's package is fetched here only to check them, then deleted (the person's PC downloads its own at set up)"
   rm -rf /tmp/chrome-probe && mkdir -p /tmp/chrome-probe
-  PM_SBX_CHROME_ROOT=/tmp/chrome-probe PM_SBX_ASSETS="$g/desktop" bash "$g/desktop/pm-sbx-chrome-arch.sh" || { echo "the Chrome dependency check failed" >&2; exit 7; }
+  PM_SBX_CHROME_ROOT=/tmp/chrome-probe PM_SBX_ASSETS=/usr/local/share/pm-sbx/desktop bash /usr/local/share/pm-sbx/desktop/pm-sbx-chrome-arch.sh || { echo "the Chrome dependency check failed" >&2; exit 7; }
   rm -rf /tmp/chrome-probe
 
   echo "== the desktop user must not be able to become root (the same rules apply-recipe.py enforces on the Ubuntu images)"
@@ -262,24 +345,15 @@ force-window=yes
   ! command -v sudo >/dev/null 2>&1 && ! command -v doas >/dev/null 2>&1 || { echo "sudo or doas is installed" >&2; exit 4; }
   grep -qE '^root:[!*]' /etc/shadow || { echo "root has a password" >&2; exit 4; }
 
-  echo "== clean up"
-  pacman --noconfirm -Scc >/dev/null 2>&1 || true
-  rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/* /usr/share/man/* /usr/share/doc/* /usr/share/info/* /tmp/* /var/tmp/* /root/.cache 2>/dev/null || true
-  rm -rf /home/pm/.cache 2>/dev/null || true
-  find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name locale.alias -exec rm -rf {} + 2>/dev/null || true
-  : >/etc/machine-id
-  # gpg-agent and friends stay up after pacman ran; their sockets cannot go into the export tar.
-  gpgconf --homedir /etc/pacman.d/gnupg --kill all >/dev/null 2>&1 || true
-  pkill -x gpg-agent >/dev/null 2>&1 || true
-  pkill -x dirmngr >/dev/null 2>&1 || true
-  pkill -x keyboxd >/dev/null 2>&1 || true
-  find /etc /root /home /var /opt /usr -xdev -type s -delete 2>/dev/null || true
-  du -sm / --exclude=/proc --exclude=/sys --exclude=/dev --exclude=/run --exclude=/mnt 2>/dev/null | tail -1 | sed 's/^/unpacked MB: /'
+  clean_up
   echo "PROVISION_DONE"
 }
 
 case "${1:-}" in
   host) shift; host "$@" ;;
+  refresh) host "${2:?usage: $0 refresh <work-folder> <image.tar.zst>}" "${3:?usage: $0 refresh <work-folder> <image.tar.zst>}" refresh ;;
+  gate) gate "${2:-}" ;;
   provision) provision ;;
+  inside-refresh) refresh ;;
   *) echo "usage: $0 host <work-folder> [<local .wsl file>]   (the provision half is run by host inside the build distro)" >&2; exit 2 ;;
 esac

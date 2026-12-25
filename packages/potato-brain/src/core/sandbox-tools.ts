@@ -142,8 +142,26 @@ const BROWSER_ACT_DESCRIPTION =
   "You cannot type a password or a card number: for a sign-in page use request_login, and never ask for a password or card in chat. " +
   "Prefer this over computer_act for web pages. If the result includes fallback:\"computer_act\", use computer_act instead.";
 
+/**
+ * `app` on browser_snapshot and browser_act: a web app the owner lent (its id or name from app_observe). The page is that app's own
+ * window and the app checks the owner's lend switch; without `app` the tools drive the bot's own Chrome as before.
+ */
+const LENT_WEB_APP_FIELD: JsonSchema = {
+  type: "string",
+  description:
+    "Only for a web app the owner has lent (its id or name from app_observe, when it says web): reads or clicks that app's own page instead of your browser. " +
+    "You cannot open addresses, use cookies, upload files or type into password boxes there. Leave it out to use your own browser.",
+};
+
+function browserSnapshotSpec(): ToolSpec {
+  const spec = toSpec(BROWSER_SNAPSHOT_TOOL);
+  (spec.parameters as { properties: Record<string, JsonSchema> }).properties["app"] = { ...LENT_WEB_APP_FIELD };
+  return spec;
+}
+
 function browserActSpec(): ToolSpec {
   const spec = toSpec(BROWSER_ACT_TOOL);
+  (spec.parameters as { properties: Record<string, JsonSchema> }).properties["app"] = { ...LENT_WEB_APP_FIELD };
   spec.description = BROWSER_ACT_DESCRIPTION;
   type Item = { properties: Record<string, JsonSchema> };
   const parameters = spec.parameters as { properties: { actions: { items: Item } } };
@@ -441,7 +459,7 @@ function askPersonSpec(): ToolSpec {
 export function sandboxToolSpecs(): ToolSpec[] {
   return [
     toSpec(BROWSER_NAVIGATE_TOOL),
-    toSpec(BROWSER_SNAPSHOT_TOOL),
+    browserSnapshotSpec(),
     browserActSpec(),
     webFetchSpec(),
     computerObserveSpec(),

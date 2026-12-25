@@ -23,16 +23,16 @@ use super::store::{self, Settings};
 const OWNER: Trust = Trust::OwnerPc;
 const MIN: i64 = 60_000;
 
-struct Fixture {
-    calls: Calls,
-    port: Port,
-    fake: Arc<FakeSandbox>,
-    host: Arc<FakeHost>,
-    root: PathBuf,
+pub(super) struct Fixture {
+    pub(super) calls: Calls,
+    pub(super) port: Port,
+    pub(super) fake: Arc<FakeSandbox>,
+    pub(super) host: Arc<FakeHost>,
+    pub(super) root: PathBuf,
 }
 
 impl Fixture {
-    fn new(name: &str) -> Fixture {
+    pub(super) fn new(name: &str) -> Fixture {
         let root = std::env::temp_dir().join(format!("pm-potato-calls-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -56,19 +56,19 @@ impl Fixture {
         self.host.now.fetch_add(ms, Ordering::SeqCst);
     }
 
-    fn ctx(&self, bot: &str) -> Context {
+    pub(super) fn ctx(&self, bot: &str) -> Context {
         Context { bot: bot.to_string(), conversation: format!("app:dm:{bot}"), trust: OWNER, want_image: false }
     }
 
-    fn call_as(&self, ctx: &Context, tool: &str, args: Value) -> Result<Value, CallError> {
+    pub(super) fn call_as(&self, ctx: &Context, tool: &str, args: Value) -> Result<Value, CallError> {
         self.calls.execute(Some(&self.port), Gates { bot_on: true, sandbox_on: true }, ctx, tool, &args)
     }
 
-    fn call(&self, tool: &str, args: Value) -> Result<Value, CallError> {
+    pub(super) fn call(&self, tool: &str, args: Value) -> Result<Value, CallError> {
         self.call_as(&self.ctx("nimbus"), tool, args)
     }
 
-    fn used_today(&self, bot: &str) -> u64 {
+    pub(super) fn used_today(&self, bot: &str) -> u64 {
         let day = super::service::Host::local_day(&*self.host, self.now());
         super::cost::day_of(&self.root, &day, bot).unwrap().sandbox_actions
     }

@@ -470,3 +470,15 @@ test("a task answer reaches the model fenced as data, with its cached flag", asy
   assert.match((out as { text: string }).text, /step 3 of 9/);
   assert.match((out as { text: string }).text, /"cached":true/);
 });
+
+test("browser_snapshot and browser_act take an optional app (a lent web app); no other page tool does", () => {
+  for (const name of ["browser_snapshot", "browser_act"]) {
+    const params = spec(name).parameters as { properties: Record<string, { type?: string; description?: string }>; required?: string[] };
+    assert.equal(params.properties["app"]?.type, "string", name);
+    assert.match(params.properties["app"]?.description ?? "", /lent/);
+    assert.ok(!(params.required ?? []).includes("app"), "app stays optional");
+  }
+  assert.equal((spec("browser_navigate").parameters as { properties: Record<string, unknown> }).properties["app"], undefined);
+  // the lifted originals are untouched
+  assert.deepEqual(BROWSER_SNAPSHOT_TOOL.function.parameters, { type: "object", properties: {} });
+});

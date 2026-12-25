@@ -1,5 +1,12 @@
 {
   "schema": 1,
-  "base_url": "",
-  "images": {}
+  "base_url": "https://github.com/Potato-dev-inc/potato-bot/releases/download/computer-images-1",
+  "images": {
+    "panacea": {
+      "file": "panacea-1.0.22-2.tar.zst",
+      "size": 1111688857,
+      "sha256": "37a8525201045b11b1b9f7def7362749638dc567e655fe211c6f32fc8025642d",
+      "guest_digest": "c73a9801c976f313990f336e79dc88faf50b93c9da041ba36f0994f62f7f08c4"
+    }
+  }
 }

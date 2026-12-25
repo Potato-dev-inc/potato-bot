@@ -829,3 +829,89 @@ fn a_panacea_install_without_its_image_stops_at_once_and_touches_nothing() {
     let joined = rig.guest.joined().join("\n");
     assert!(!joined.contains("--install") && !joined.contains("apply-recipe") && !joined.contains("pm-sbx-panacea"), "no distro made: {joined}");
 }
+
+#[test]
+fn cancelling_a_carried_on_setup_ends_the_distro_so_nothing_keeps_running_in_it() {
+    let rig = rig();
+    rig.guest.st.lock().apply_code = 1;
+    go(&rig, &options(), &AtomicBool::new(false)).0.unwrap_err(); // kept, unfinished
+    let before = rig.guest.joined().len();
+    {
+        let mut st = rig.guest.st.lock();
+        st.apply_code = 0;
+        st.hang_apply = true;
+    }
+    let mut resume = options();
+    resume.resume = true;
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| go(&rig, &resume, &cancel).0);
+        let waited = std::time::Instant::now();
+        while !rig.guest.joined()[before..].iter().any(|c| c.contains("apply-recipe.py")) {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(5), "the recipes never ran");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        cancel.store(true, Ordering::SeqCst);
+        assert_eq!(job.join().unwrap().unwrap_err(), InstallError::Cancelled);
+    });
+    let calls = rig.guest.joined();
+    let apply = calls.iter().rposition(|c| c.contains("apply-recipe.py")).unwrap();
+    assert!(calls[apply..].iter().any(|c| c == &format!("--terminate {}", main_name().as_str())), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.starts_with("--unregister")), "the computer is kept");
+}
+
+#[test]
+fn a_new_set_up_never_touches_a_computer_whose_disk_is_still_there() {
+    let rig = rig();
+    let dir = rig.layout.distro_dir(&main_name());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ext4.vhdx"), b"the person's computer").unwrap();
+    // WSL says there is no such distro (a hiccup), and a Stop or a failure would follow
+    let error = go(&rig, &options(), &AtomicBool::new(false)).0.unwrap_err();
+    assert!(error.message().contains("LEFTOVER_DISK unknown pm-sbx-main:"), "{}", error.message());
+    let calls = rig.guest.joined().join("\n");
+    assert!(!calls.contains("--install") && !calls.contains("--unregister"), "{calls}");
+    assert_eq!(std::fs::read(dir.join("ext4.vhdx")).unwrap(), b"the person's computer");
+    // really removed (its folder moved or deleted): set up works again
+    std::fs::remove_file(dir.join("ext4.vhdx")).unwrap();
+    go(&rig, &options(), &AtomicBool::new(false)).0.unwrap();
+}
+
+fn wsl_sandbox(rig: &Rig) -> super::WslSandbox {
+    let lifecycle = Arc::new(Lifecycle::new(rig.wsl.clone(), main_name()));
+    super::WslSandbox::new(rig.wsl.clone(), main_name(), rig.layout.clone(), rig.files.clone(), lifecycle).with_records(rig.records.clone())
+}
+
+#[test]
+fn a_left_over_disk_is_renamed_only_when_wsl_positively_says_the_computer_is_gone() {
+    let rig = rig();
+    let dir = rig.layout.distro_dir(&main_name());
+    let disk = dir.join("ext4.vhdx");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&disk, b"the old disk").unwrap();
+    rig.records.save(&main_name(), &SavedInstall::started(&options()));
+    let error = go(&rig, &options(), &AtomicBool::new(false)).0.unwrap_err();
+    assert!(error.message().contains("LEFTOVER_DISK unfinished pm-sbx-main:"), "{}", error.message());
+
+    let sandbox = wsl_sandbox(&rig);
+    use super::Sandbox as _;
+    // the list fails with words that do not say "no distributions": don't know, so hands off
+    {
+        let mut st = rig.guest.st.lock();
+        st.list_fails = true;
+        st.list_failure_text = Some("Something went wrong.".into());
+    }
+    assert_eq!(sandbox.set_disk_aside("pm-sbx-main").unwrap_err().code, "SANDBOX_DISK_IN_USE");
+    assert!(disk.is_file());
+    rig.guest.st.lock().list_fails = false;
+    assert_eq!(sandbox.set_disk_aside("pm-sbx-other").unwrap_err().code, "SANDBOX_NOT_LEFTOVER");
+
+    sandbox.set_disk_aside("pm-sbx-main").unwrap();
+    assert!(!disk.exists());
+    let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("ext4.vhdx.old-")).collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read(kept[0].path()).unwrap(), b"the old disk");
+    assert!(rig.records.load(&main_name()).is_none());
+    go(&rig, &options(), &AtomicBool::new(false)).0.unwrap();
+    assert_eq!(sandbox.set_disk_aside("pm-sbx-main").unwrap_err().code, "SANDBOX_NOT_LEFTOVER");
+}

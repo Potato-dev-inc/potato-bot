@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.22
+
+This is a beta. Setting up the bot's computer now works much better on other PCs and on slow or unstable internet, and your bot can use web-based apps you lend it.
+
+**Setting up the bot's computer**
+- Fixed "Unable to correct problems, you have held broken packages". It happened when Coding tools was ticked, which is the default, and also when a nearby download server was out of date or did not answer. If your setup stopped with this message, update and press Continue setup.
+- Panacea can now be installed on any PC. Setup downloads it (about 1.1 GB).
+- Short internet dropouts are waited out, and large downloads carry on where they stopped instead of starting again.
+- Try again and Continue setup now carry on from an unfinished setup, also after the app was closed in the middle.
+- Every Ubuntu package is checked before it is installed.
+- Clearer messages when the network is the problem, in English and Traditional Chinese.
+- If Continue setup fails, Settings now says why, and Try again keeps the choices you made.
+
+**Lend web apps (Labs, "Lend an App", off by default, Windows only)**
+- Lend a running app that is built on web technology (Electron or WebView2) to your bot. It shows as "Web app" in the lend list.
+- Potato Bot restarts the app once so the bot can connect to it. Save your work in that app first.
+- The bot reads the app's real page and clicks and types in it directly, instead of guessing from pictures.
+- "What the bot did" lists every click and key press. It never shows the text that was typed.
+- Take over at any time: the bot stops, and it continues when you hand the app back.
+- The bot can't open other websites inside a lent app or type into password boxes.
+- When you stop lending, use Restart now to close the connection to the app.
+
+**Good to know**
+- Tested with our own Electron test app only. Popular apps such as Discord or Teams have not been tried yet and may not work.
+- Lending Chrome or Edge is not supported yet.
+
 ## 1.0.21
 
 This is a beta. It collects about a month of work. Things marked (Labs) are off by default: turn them on in Settings > Labs (or Settings > Potato Bot).

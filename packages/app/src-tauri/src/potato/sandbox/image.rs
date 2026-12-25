@@ -52,6 +52,8 @@ pub enum ImageError {
     Cancelled,
     NotHttps,
     Http(String),
+    /// The server said no (a 4xx): asking again will not change that.
+    Refused(u16),
     Io(String),
     HashMismatch,
     Unreadable(String),
@@ -63,6 +65,7 @@ impl std::fmt::Display for ImageError {
             ImageError::Cancelled => f.write_str("the download was stopped"),
             ImageError::NotHttps => f.write_str("the image address is not https"),
             ImageError::Http(why) => write!(f, "the download failed ({why})"),
+            ImageError::Refused(code) => write!(f, "the download server does not have this file (error {code}). Update the app, or try again later"),
             ImageError::Io(why) => write!(f, "a file could not be written ({why})"),
             ImageError::HashMismatch => f.write_str("the image file does not match its checksum"),
             ImageError::Unreadable(why) => write!(f, "the image file could not be read ({why})"),
@@ -175,13 +178,40 @@ pub fn fetch(
         return Err(ImageError::NotHttps);
     }
     let part = cache.join(format!("{}.part", entry.file));
-    download(&url, &part, entry.size, cancel, progress)?;
+    download_resuming(&url, &part, entry.size, &RETRY_WAITS, cancel, progress)?;
     if sha256_of(&part)? != entry.sha256 {
         let _ = std::fs::remove_file(&part);
         return Err(ImageError::HashMismatch);
     }
     std::fs::rename(&part, &final_path).map_err(|e| ImageError::Io(e.to_string()))?;
     Ok(final_path)
+}
+
+/// Waits before each further try after a dropped or stalled connection.
+const RETRY_WAITS: [Duration; 4] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30), Duration::from_secs(60)];
+
+/// `download`, tried again after a network failure. A try that got further does not count; Cancel ends a wait at once.
+pub(super) fn download_resuming(url: &str, part: &Path, total: u64, waits: &[Duration], cancel: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(), ImageError> {
+    let size = || std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    let (mut failed, mut best) = (0, size());
+    loop {
+        let error = match download(url, part, total, cancel, progress) {
+            Err(error @ ImageError::Http(_)) => error,
+            other => return other,
+        };
+        if size() >= best + 1024 * 1024 {
+            (failed, best) = (0, size());
+        }
+        let Some(wait) = waits.get(failed) else { return Err(error) };
+        failed += 1;
+        let until = std::time::Instant::now() + *wait;
+        while std::time::Instant::now() < until {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(ImageError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// Downloads `url` into `part`, resuming from what is already there (HTTP `Range`). A server that ignores the range
@@ -192,12 +222,23 @@ fn download(url: &str, part: &Path, total: u64, cancel: &AtomicBool, progress: &
         let _ = std::fs::remove_file(part);
         have = 0;
     }
-    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(READ_TIMEOUT).build();
+    if total > 0 && have == total {
+        return Ok(()); // all there already (asking for more would answer 416 for ever); the checksum judges it
+    }
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(READ_TIMEOUT).https_only(!cfg!(test)).build();
     let mut request = agent.get(url);
     if have > 0 {
         request = request.set("Range", &format!("bytes={have}-"));
     }
-    let response = request.call().map_err(|e| ImageError::Http(e.to_string()))?;
+    let response = request.call().map_err(|e| match e {
+        // Our part does not fit their file: drop it, and the retry starts from the beginning.
+        ureq::Error::Status(416, _) => {
+            let _ = std::fs::remove_file(part);
+            ImageError::Http("the server could not carry the download on".into())
+        }
+        ureq::Error::Status(code, _) if (400..500).contains(&code) && code != 408 && code != 429 => ImageError::Refused(code),
+        other => ImageError::Http(other.to_string()),
+    })?;
     let resumed = response.status() == 206;
     if !resumed {
         have = 0;
@@ -226,9 +267,17 @@ fn download(url: &str, part: &Path, total: u64, cancel: &AtomicBool, progress: &
         }
         file.write_all(&buf[..n]).map_err(|e| ImageError::Io(e.to_string()))?;
         done += n as u64;
-        progress(done.min(total), total);
+        if total > 0 && done > total {
+            let _ = std::fs::remove_file(part);
+            return Err(ImageError::HashMismatch);
+        }
+        progress(done, total);
     }
     file.flush().map_err(|e| ImageError::Io(e.to_string()))?;
+    // A connection that closed early is a dropout, not a bad file: keep the part.
+    if done < total {
+        return Err(ImageError::Http("the download was cut off".to_string()));
+    }
     Ok(())
 }
 

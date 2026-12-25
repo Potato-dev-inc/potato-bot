@@ -47,6 +47,7 @@
   "debs": [],
   "post": [
     "id -u pm >/dev/null 2>&1 || useradd --uid 1000 --create-home --shell /bin/bash pm",
+    "getent group pm-lend >/dev/null 2>&1 || groupadd --system --gid 59998 pm-lend; id -u pm-lend >/dev/null 2>&1 || useradd --system --uid 59998 --gid 59998 --no-create-home --shell /usr/sbin/nologin pm-lend",
     "install -d -o pm -g pm -m 0755 /home/pm/Downloads",
     "install -d -m 0755 /usr/local/sbin /usr/local/bin /etc/pm-sbx /var/log/pm-sbx",
     "tr -d '\\r' < \"$PM_SBX_ASSETS/pm-no-wslg.sh\" > /usr/local/sbin/pm-no-wslg.sh && chmod 0755 /usr/local/sbin/pm-no-wslg.sh",
@@ -66,6 +67,7 @@
     "tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-mcp-hub\" > /usr/local/bin/pm-sbx-mcp-hub && chmod 0755 /usr/local/bin/pm-sbx-mcp-hub",
     "tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-secret-hub\" > /usr/local/sbin/pm-sbx-secret-hub && chmod 0750 /usr/local/sbin/pm-sbx-secret-hub",
     "tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-key-relay\" > /usr/local/sbin/pm-sbx-key-relay && chmod 0750 /usr/local/sbin/pm-sbx-key-relay",
+    "tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-cdp-relay\" > /usr/local/sbin/pm-sbx-cdp-relay && chmod 0750 /usr/local/sbin/pm-sbx-cdp-relay",
     "tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-limits\" > /usr/local/sbin/pm-sbx-limits && chmod 0750 /usr/local/sbin/pm-sbx-limits",
     "tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-acp-tools\" > /usr/local/sbin/pm-sbx-acp-tools && chmod 0750 /usr/local/sbin/pm-sbx-acp-tools",
     "install -d -m 0755 /usr/local/lib/pm-acp && tr -d '\\r' < \"$PM_SBX_GUEST/control/pm-sbx-bot-tools\" > /usr/local/lib/pm-acp/pm-sbx-bot-tools && chmod 0755 /usr/local/lib/pm-acp/pm-sbx-bot-tools",

@@ -147,6 +147,17 @@ fn a_call_as_pm_always_carries_the_sandbox_display_and_drops_the_wslg_variables(
 }
 
 #[test]
+fn a_call_as_the_lend_account_carries_the_same_prefix_and_no_other_account_exists() {
+    let ok = [vec!["-d", "pm-sbx-main", "-u", "pm-lend", "--exec"], PM_ENV.to_vec(), vec!["/usr/bin/id"]].concat();
+    assert_eq!(check_args(&args(&ok)).unwrap(), Verb::Guest { name: name("pm-sbx-main"), user: GuestUser::Lend });
+    assert!(matches!(check_args(&args(&["-d", "pm-sbx-main", "-u", "pm-lend", "--exec", "/usr/bin/id"])), Err(WslError::Refused(_))), "no prefix, no call");
+    assert!(matches!(check_args(&args(&["-d", "pm-sbx-main", "-u", "nobody", "--exec", "/usr/bin/id"])), Err(WslError::Refused(_))));
+    let guest = FakeGuest::with_installed("pm-sbx-main");
+    guest.wsl().exec(&name("pm-sbx-main"), GuestUser::Lend, &["/bin/mkdir", "-p", "/tmp/x"], None, SHORT).unwrap();
+    assert!(guest.joined().pop().unwrap().starts_with("-d pm-sbx-main -u pm-lend --exec /usr/bin/env -u WAYLAND_DISPLAY"));
+}
+
+#[test]
 fn a_refused_call_never_reaches_the_runner() {
     let guest = FakeGuest::with_installed("pm-sbx-main");
     let wsl = guest.wsl();

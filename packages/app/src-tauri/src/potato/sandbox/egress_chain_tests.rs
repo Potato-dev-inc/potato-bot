@@ -113,3 +113,17 @@ fn the_key_relay_program_ships_installs_refreshes_and_listens_on_the_address_the
     assert!(!program.contains("api_key") && !program.contains("sk-"));
     assert!(guest("guest/egress/pm-sbx-egress.sh").contains("127.0.0.0/8"));
 }
+
+#[test]
+fn the_cdp_relay_program_ships_installs_refreshes_and_is_probed() {
+    let program = guest("guest/control/pm-sbx-cdp-relay");
+    let path = super::CDP_RELAY_PATH;
+    assert!(program.contains(&format!("PORT = {}", crate::potato::lend::web::RELAY_PORT)) && program.contains("HOST = \"127.0.0.1\""));
+    assert!(guest("recipes/base.json").contains(&format!("> {path} && chmod 0750 {path}")));
+    let lifecycle = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/potato/sandbox/lifecycle.rs")).unwrap();
+    assert!(lifecycle.contains(&format!("> {path} && chmod 0750 {path}")));
+    assert!(guest("tools/build-panacea-image.sh").contains(&format!("put \"$g/control/pm-sbx-cdp-relay\" {path} 0750")));
+    // the probe refuses a computer whose 127.0.0.1 reaches Windows, and knows the relay's port
+    let probe = guest("guest/egress/pm-sbx-egress-probe.sh");
+    assert!(probe.contains("check_windows_loopback") && probe.contains(&format!("CDP_RELAY_PORT={}", crate::potato::lend::web::RELAY_PORT)));
+}

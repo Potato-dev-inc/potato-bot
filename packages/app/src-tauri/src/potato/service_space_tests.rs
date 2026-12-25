@@ -408,3 +408,20 @@ fn the_brain_names_the_line_it_answers_and_that_ends_the_delivery() {
     post(&rig, reply("d1-line", "again"));
     assert_eq!(port.replies.lock().len(), 1);
 }
+
+#[test]
+fn a_lent_app_is_refused_in_a_space_even_for_the_owner_s_turn() {
+    let (rig, _) = with_computer("sp_lend_app");
+    rig.svc.space_deliver(&delivery("d1", true)).unwrap();
+    rig.hello();
+    let calls = [("app_observe", json!({"app": "LINE"})), ("app_act", json!({"app": "LINE", "action": "click", "x": 1, "y": 1})), ("browser_snapshot", json!({"app": "LINE"})), ("browser_act", json!({"app": "LINE", "actions": [{"kind": "click", "ref": "e1"}]}))];
+    for (i, (tool, args)) in calls.iter().enumerate() {
+        post(&rig, call(&format!("l{i}"), tool, args.clone()));
+    }
+    let r = results(&rig);
+    assert_eq!(r.len(), 4);
+    for item in &r {
+        assert_eq!(item["error"]["code"], "TOOL_NOT_ALLOWED", "{item}");
+        assert!(item.to_string().contains("private chat"), "refused by the lent-app gate: {item}");
+    }
+}

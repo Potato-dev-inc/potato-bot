@@ -32,6 +32,21 @@ from typing import Any
 
 DEFAULT_DISPLAY = 99
 
+# A lent web app (Lend an App): the page belongs to the person's own app, so this tool may only read it and click and type in it.
+# No cookies, storage, uploads, navigation or saved logins, and nothing typed into a password box. The host's proxy enforces the
+# same on the wire; this is the second wall.
+LEND = os.environ.get("PM_SBX_LEND") == "1"
+LEND_REFUSED = "Not available on a lent app."
+
+
+# The one-call token of a lend. It arrives on stdin, never in the argument list or the environment (those can be read by other programs).
+LEND_TOKEN = ""
+
+
+def not_when_lent() -> None:
+    if LEND:
+        raise RuntimeError(LEND_REFUSED)
+
 
 def display_num() -> int:
     raw = os.environ.get("DISPLAY", f":{DEFAULT_DISPLAY}")
@@ -157,6 +172,8 @@ class CdpClient:
             "Connection: Upgrade\r\n"
             f"Sec-WebSocket-Key: {key}\r\n"
             "Sec-WebSocket-Version: 13\r\n"
+            # The lent-app relay hands this to the host, which checks it (Lend an App). A browser of this computer ignores it.
+            f"X-Pm-Token: {LEND_TOKEN}\r\n"
             "\r\n"
         )
         sock.sendall(req.encode("ascii"))
@@ -475,6 +492,8 @@ def attach_page(client: CdpClient) -> str:
     elif len(candidates) == 1:
         selected = candidates[0][0]
     else:
+        if LEND:
+            raise RuntimeError("The lent app's page could not be read just now. Try the snapshot again in a moment; if it keeps failing, tell the user the app may need to be lent again.")
         raise RuntimeError("No unambiguous visible browser tab. Use desktop tools to select a tab.")
     ensure_world(client, selected)
     return selected
@@ -500,6 +519,11 @@ def world_in(client: CdpClient, session_id: str, frame_id: str) -> int:
 EVAL_HELPERS = r"""
 (() => {
   if (window.__pmSbxPageBrowser) return true;
+  const LEND = __PM_LEND__;
+  // A lent app: the bot never types into a password box (fill, or the keys of a type step).
+  const notPassword = (el) => {
+    if (LEND && el instanceof HTMLInputElement && el.type === "password") throw refused("The bot may not type into a password box of a lent app.");
+  };
   const refMap = new Map();
   // A refused fill changed nothing the bot cannot see; act() reports it as settled, not uncertain.
   const refused = (message) => new Error(`Refused: ${message}`);
@@ -1037,6 +1061,7 @@ EVAL_HELPERS = r"""
         }
       }
       const el = this.resolve(ref);
+      notPassword(el);
       if (el.readOnly) throw refused("Element is read-only");
       el.focus();
       // After focus, whose handlers may change the field. A password goes only into a password
@@ -1098,6 +1123,7 @@ EVAL_HELPERS = r"""
     // code can also be entered box by box.
     focusForKeys(ref, whole = true) {
       const el = this.resolve(ref);
+      notPassword(el);
       if (el.readOnly) throw new Error("Element is read-only");
       if (el instanceof HTMLSelectElement) return { select: true };
       if (el instanceof HTMLInputElement && !TEXT_INPUT_TYPES.includes(el.type)) {
@@ -1131,7 +1157,7 @@ EVAL_HELPERS = r"""
     // on by itself. Focus anywhere else, or a box the page removed, ends the typing.
     focusHolds() {
       const active = document.activeElement;
-      return Boolean(active) && targetBoxes().some((box) => box.isConnected
+      return Boolean(active) && active.type !== "password" && targetBoxes().some((box) => box.isConnected
         && (box.contains(active) || (active.isContentEditable && active.contains(box))));
     },
     // Whether what the step was meant to change (the field, one box, or every box of a split code)
@@ -1208,6 +1234,7 @@ EVAL_HELPERS = r"""
   return true;
 })()
 """
+EVAL_HELPERS = EVAL_HELPERS.replace("__PM_LEND__", "true" if LEND else "false")
 
 
 def eval_json(client: CdpClient, session_id: str, expression: str, context_id: int | None = None) -> Any:
@@ -1245,6 +1272,7 @@ def ensure_helpers(client: CdpClient, session_id: str) -> None:
 
 
 def navigate(client: CdpClient, session_id: str, url: str) -> dict[str, Any]:
+    not_when_lent()
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
         raise RuntimeError("Only HTTP(S) URLs without embedded credentials are supported")
@@ -1345,6 +1373,7 @@ def resolve_upload_paths(
 
 
 def upload(client: CdpClient, session_id: str, ref: str, files: list[str]) -> None:
+    not_when_lent()
     # Hand the files to the input directly: no native file chooser is opened.
     result = client.call(
         "Runtime.evaluate",
@@ -2145,6 +2174,8 @@ def act(client: CdpClient, session_id: str, actions: list[dict[str, Any]]) -> di
     for step in actions:
         if not isinstance(step, dict) or step.get("kind") not in ("click", "fill", "type", "upload"):
             raise RuntimeError("Invalid browser action")
+        if LEND and (step["kind"] == "upload" or step.get("origin") is not None):
+            raise RuntimeError(LEND_REFUSED)
         if not isinstance(step.get("ref"), str) or not step["ref"]:
             raise RuntimeError("Element ref is required")
         if step["kind"] == "upload":
@@ -2417,6 +2448,7 @@ def fresh_page(client: CdpClient, session_id: str, origin: str) -> None:
 
 def login(client: CdpClient, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     """Fills the username and the password of the front tab's sign-in form and presses Enter."""
+    not_when_lent()
     username, password = args.get("username"), args.get("password")
     origin = https_origin(args.get("origin"))
     if origin is None:
@@ -2564,6 +2596,7 @@ def pay_scrub(client: CdpClient, session_id: str, number: str, cvc: str) -> dict
 
 def pay(client: CdpClient, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     """Fills the card boxes of the front tab's payment form, presses Enter, and clears the boxes."""
+    not_when_lent()
     number, cvc = args.get("number"), args.get("cvc") or ""
     exp, holder = args.get("exp"), args.get("holder") or ""
     origin = https_origin(args.get("origin"))
@@ -2618,6 +2651,7 @@ def front_origin(client: CdpClient, session_id: str) -> dict[str, Any]:
 
 def forget_site(client: CdpClient, session_id: str, args: dict[str, Any]) -> dict[str, Any]:
     """Signs out of a site: deletes the cookies the site can see and clears the site's stored data."""
+    not_when_lent()
     origin = https_origin(args.get("origin"))
     if origin is None:
         return {"ok": False, "code": "LOGIN_NOT_HTTPS", "error": "Sign-out is for a plain https site address."}
@@ -2660,6 +2694,13 @@ def read_stdin_line() -> str:
 
 
 def run(argv: list[str]) -> int:
+    global LEND_TOKEN
+    # Before anything is read: `login` and `pay` would otherwise wait for a secret on stdin that a lent app never takes.
+    if LEND and len(argv) >= 2 and argv[1] in ("navigate", "login", "pay", "forget"):
+        print(json.dumps({"ok": False, "code": "LEND_REFUSED", "error": LEND_REFUSED}))
+        return 0
+    if LEND:
+        LEND_TOKEN = read_stdin_line().strip()
     # `login` and `pay` carry a secret: their arguments come from stdin and never from argv, whatever else is set.
     stdin_args = (
         read_stdin_line()

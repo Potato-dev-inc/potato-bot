@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import timedelta, timezone
@@ -59,6 +60,8 @@ APT_CONF_FILE = "/etc/apt/apt.conf.d/90pm-sbx"
 APT_CONF = """// Written by apply-recipe.py (Puppet Master sandbox): faster, quieter apt.
 Acquire::Languages "none";
 Acquire::Retries "3";
+// apt-get update answers 0 when a list could not be fetched, and the install then ends in "held broken packages".
+APT::Update::Error-Mode "any";
 Acquire::http::Pipeline-Depth "10";
 APT::Install-Suggests "0";
 DPkg::Lock::Timeout "180";
@@ -84,6 +87,7 @@ IMAGE_REMOVE = ("/var/lib/apt/lists/*", "/var/cache/apt/*", DEB_CACHE, "/var/lib
                 "/root/.bash_history", "/tmp/*")
 IMAGE_TRUNCATE = ("/etc/machine-id",)
 SOURCES_FILE = "/etc/apt/sources.list.d/ubuntu.sources"
+APT_SOURCES_DIR = "/etc/apt/sources.list.d"
 DEFAULT_SOURCES_ORIG = ROOT_STATE_DIR + "/ubuntu.sources.orig"
 SOURCES_ORIG = DEFAULT_SOURCES_ORIG
 LEGACY_SOURCES_ORIG = "/var/lib/pm-sbx/ubuntu.sources.orig"
@@ -94,7 +98,19 @@ MIRROR_BUDGET = 5.0          # seconds for the whole mirror pick
 MAX_CANDIDATES = 10
 # Text in apt's or a download's output that means the network failed (a mirror that died mid-install), not a package.
 NETWORK_FAILURE_MARKERS = ("Failed to fetch", "Could not connect", "Temporary failure resolving", "Connection timed out",
-                           "Unable to connect")
+                           "Unable to connect", "Could not resolve", "Connection failed", "Connection reset",
+                           # add-apt-repository (Python), curl and npm word it their own way
+                           "Temporary failure in name resolution", "urlopen error", "curl: (6)", "curl: (7)", "curl: (28)",
+                           "curl: (35)", "curl: (52)", "curl: (56)", "EAI_AGAIN", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET",
+                           "ECONNREFUSED")
+# The one retry rule for every network step: how long to wait before each further try (a short dropout, never forever).
+NET_WAITS = (5, 15, 30, 60)
+# A download gives up on lack of progress, never on total time: less than STALL_BYTES in STALL_SECONDS is a stall.
+STALL_SECONDS = 60
+STALL_BYTES = 10 * 1024
+RESUME_GAIN = 64 * 1024       # an attempt that got this much further does not count against the retries
+# The app looks for this in the error line to tell the person it is the network.
+NETWORK_ERROR_PREFIX = "NETWORK: "
 DOWNLOAD_WORKERS = 8
 # Services that would compete for the apt lock or the disk while we install. Masked (and stopped when systemd runs).
 QUIET_UNITS = ("apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service", "apt-daily-upgrade.service",
@@ -106,8 +122,6 @@ ALWAYS = "base"
 DESKTOP_USER = "pm"
 SESSIONS = ("fluxbox", "xfce4", "cinnamon")
 MAX_DEB_BYTES = 600 * 1024 * 1024
-DEB_ATTEMPTS = 3              # a direct .deb download (Chrome and the other recipe files): 3 tries
-DEB_BACKOFF = (1.0, 3.0)      # seconds to wait after the 1st and the 2nd failed try
 BLOCK_KEYS = ("pre", "apt", "debs", "post")
 META_KEYS = ("size_mb", "early_pre")
 
@@ -275,6 +289,7 @@ def sources_orig_is_safe(data):
     if len(data) > 16384 or "\0" in text:
         return False
     seen_uri = False
+    suites = []
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
@@ -292,7 +307,10 @@ def sources_orig_is_safe(data):
             return False
         elif field == "Types" and any(item not in ("deb", "deb-src") for item in value.split()):
             return False
-    return seen_uri
+        elif field == "Suites":
+            suites += value.split()
+    # Without them the computer would install old packages and never get security fixes.
+    return seen_uri and all(any(s.endswith(end) for s in suites) for end in ("-updates", "-security"))
 
 
 def read_sources_orig(root="/"):
@@ -842,11 +860,19 @@ def probe_first(base, codename):
 
 
 def carries_security(base, codename):
-    try:
-        data, _ = http_read(base + "dists/%s-security/InRelease" % codename, 4096, 1.5)
-        return "Suite: %s-security" % codename in data.decode("utf-8", "replace")
-    except Exception:
-        return False
+    """True when the mirror has the -security list and it is known to be no more than a day behind Ubuntu's own."""
+    def date_at(url):
+        try:
+            text = http_read(url + "dists/%s-security/InRelease" % codename, 4096, 1.5)[0].decode("utf-8", "replace")
+        except Exception:
+            return False, None
+        return "Suite: %s-security" % codename in text, release_date(text)
+
+    found, date = date_at(base)
+    if not found or base == ARCHIVE_URL:
+        return found
+    newest = date_at(SECURITY_URL)[1]
+    return bool(date and newest and newest - date <= timedelta(hours=24))
 
 
 def probe_sample(base, codename):
@@ -868,9 +894,27 @@ def rewrite_sources(text, codename, mirror, security):
         is_ubuntu = any(s == codename or s.startswith(codename + "-") for s in suites)
         if is_ubuntu and any(l.startswith("URIs:") for l in lines):
             target = security if any(s.endswith("-security") for s in suites) else mirror
-            lines = ["URIs: " + target if l.startswith("URIs:") else l for l in lines]
+            if target:  # None: leave this stanza where it is
+                lines = ["URIs: " + target if l.startswith("URIs:") else l for l in lines]
         out.append("\n".join(lines))
     return "\n\n".join(out) + "\n"
+
+
+def write_sources(text):
+    tmp = SOURCES_FILE + ".pm-tmp"
+    Path(tmp).write_text(text, encoding="utf-8")
+    os.replace(tmp, SOURCES_FILE)
+
+
+def official_security():
+    """Set up is over: security updates come from Ubuntu's own server again, whatever mirror served the install."""
+    try:
+        text = Path(SOURCES_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return
+    updated = rewrite_sources(text, os_codename(), None, SECURITY_URL)
+    if updated != text:
+        write_sources(updated)
 
 
 def os_codename():
@@ -922,6 +966,10 @@ def choose_mirror(log):
         log("mirror:   %s first=%.2fs sample=%s" % (
             row["base"], row["latency"], ("%.2fs" % stage2[row["base"]]) if row["base"] in stage2 else "-"))
     if best is None:
+        # A cut-off run may have left the sources on a mirror that no longer answers.
+        saved = read_sources_orig()
+        if saved is not None and saved != original:
+            write_sources(saved)
         return "default Ubuntu server", None
     mirror = best["base"]
     security = mirror if carries_security(mirror, codename) else SECURITY_URL
@@ -929,9 +977,7 @@ def choose_mirror(log):
         write_root_file(SOURCES_ORIG, original.encode("utf-8"))
     updated = rewrite_sources(original, codename, mirror, security)
     if updated != original:
-        tmp = SOURCES_FILE + ".pm-tmp"
-        Path(tmp).write_text(updated, encoding="utf-8")
-        os.replace(tmp, SOURCES_FILE)
+        write_sources(updated)
     log("mirror: using %s (security: %s)" % (mirror, security))
     return urllib.parse.urlsplit(mirror).netloc, mirror
 
@@ -1038,8 +1084,8 @@ def parse_print_uris(text):
         if not ARCHIVE_NAME_RE.match(name):
             continue
         sha = checksum.split(":", 1)[1].lower() if checksum.upper().startswith("SHA256:") else None
-        if sha is not None and not SHA_RE.match(sha):
-            sha = None
+        if sha is None or not SHA_RE.match(sha):
+            continue  # never prefetch what we cannot check: apt fetches and checks it itself
         items.append({"url": url, "name": name, "size": int(size), "sha256": sha})
     return items
 
@@ -1081,45 +1127,85 @@ class Connections:
 _local = threading.local()
 
 
+def file_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def copy_body(resp, out, on_chunk, clock=time.monotonic):
+    """Copies a response into `out`, handing each chunk to on_chunk. OSError when it stalls (see STALL_BYTES); a
+    connection that sends nothing at all is ended by the socket timeout."""
+    started, got = clock(), 0
+    read = getattr(resp, "read1", None) or resp.read  # read1 hands over what has arrived; read would wait to fill the buffer
+    while True:
+        chunk = read(65536)
+        if not chunk:
+            return
+        out.write(chunk)
+        on_chunk(chunk)
+        got += len(chunk)
+        if clock() - started >= STALL_SECONDS:
+            if got < STALL_BYTES:
+                raise OSError("stalled: %d bytes in %d s" % (got, STALL_SECONDS))
+            started, got = clock(), 0
+
+
 def archive_task(item):
     """Downloads one .deb into apt's archive folder, checked, so apt-get install finds it already there."""
     dest = os.path.join(APT_ARCHIVES, item["name"])
     part = os.path.join(APT_ARCHIVES, "partial", item["name"] + ".pm")
 
     def run(on_bytes):
-        if os.path.isfile(dest) and os.path.getsize(dest) == item["size"]:
+        if os.path.isfile(dest) and os.path.getsize(dest) == item["size"] and sha256_file(dest) == item["sha256"]:
             on_bytes(item["size"])
             return
         conns = getattr(_local, "conns", None)
         if conns is None:
             conns = _local.conns = Connections()
+        os.makedirs(os.path.dirname(part), exist_ok=True)
         last = None
-        for _attempt in range(3):
+        fails, best = 0, file_size(part)
+        while fails < 3:
             counted = 0
             key = None
             try:
+                have = file_size(part)
+                if have >= item["size"]:
+                    os.unlink(part)
+                    have = 0
+                headers = {"User-Agent": "pm-sbx-apply", "Accept-Encoding": "identity"}
+                if have:
+                    headers["Range"] = "bytes=%d-" % have
                 key, conn, path = conns.get(item["url"])
-                conn.request("GET", path, headers={"User-Agent": "pm-sbx-apply", "Accept-Encoding": "identity"})
+                conn.request("GET", path, headers=headers)
                 resp = conn.getresponse()
-                if resp.status != 200:
+                if resp.status not in (200, 206) or (resp.status == 206 and not have):
                     resp.read()
+                    if resp.status == 416:
+                        os.unlink(part)
                     raise OSError("HTTP %d" % resp.status)
                 digest = hashlib.sha256()
-                size = 0
-                os.makedirs(os.path.dirname(part), exist_ok=True)
-                with open(part, "wb") as out:
-                    while True:
-                        chunk = resp.read(262144)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                        digest.update(chunk)
-                        size += len(chunk)
-                        counted += len(chunk)
-                        on_bytes(len(chunk))
-                if size != item["size"]:
-                    raise OSError("size %d, expected %d" % (size, item["size"]))
-                if item["sha256"] and digest.hexdigest() != item["sha256"]:
+                if resp.status == 206:
+                    with open(part, "rb") as old:
+                        for chunk in iter(lambda: old.read(1 << 16), b""):
+                            digest.update(chunk)
+                    on_bytes(have)
+                    counted = have
+
+                def chunk_in(chunk):
+                    nonlocal counted
+                    digest.update(chunk)
+                    counted += len(chunk)
+                    on_bytes(len(chunk))
+
+                with open(part, "ab" if resp.status == 206 else "wb") as out:
+                    copy_body(resp, out, chunk_in)
+                if file_size(part) < item["size"]:
+                    raise OSError("size %d, expected %d" % (file_size(part), item["size"]))
+                if file_size(part) > item["size"] or digest.hexdigest() != item["sha256"]:
+                    os.unlink(part)  # corrupt: never resumed
                     raise OSError("checksum mismatch")
                 os.replace(part, dest)
                 return
@@ -1128,10 +1214,9 @@ def archive_task(item):
                 on_bytes(-counted)
                 if key is not None:
                     conns.drop(key)
-                try:
-                    os.unlink(part)
-                except OSError:
-                    pass
+                if file_size(part) >= best + RESUME_GAIN:
+                    best, fails = file_size(part), 0
+                fails += 1
         raise StepError("download of %s failed: %s" % (item["name"], last))
 
     return FetchTask(item["name"], item["size"], run, required=False)
@@ -1201,6 +1286,8 @@ class Runner:
         self.log_path = log_path
         self.env = dict(os.environ)
         self.env.update({"DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C.UTF-8",
+                         # npm's limit is on the whole request (default 5 min): a slow line needs longer
+                         "npm_config_fetch_timeout": "1800000", "npm_config_fetch_retries": "5",
                          "NEEDRESTART_MODE": "a", "NEEDRESTART_SUSPEND": "1", "APT_LISTCHANGES_FRONTEND": "none",
                          "PM_SBX_ASSETS": assets_dir, "PM_SBX_GUEST": guest_dir_of(assets_dir)})
         self.mirror = None
@@ -1283,7 +1370,16 @@ class Runner:
             raise self.failure(what, code)
 
     def shell(self, line, what):
-        self.exec(["/bin/bash", "-e", "-o", "pipefail", "-c", line], "sh: " + line, what)
+        def off_mirror(text):
+            # Only when the failure is the mirror's: an npm or PPA dropout says nothing about it.
+            host = urllib.parse.urlsplit(self.mirror or "").netloc
+            if not host or host not in text or not self.fall_back_to_archive():
+                return False
+            self.apt_update()
+            return True
+
+        self.retrying(what, lambda: self.exec(["/bin/bash", "-e", "-o", "pipefail", "-c", line], "sh: " + line, what),
+                      off_mirror)
 
     # ---- before the first apt call
 
@@ -1308,6 +1404,17 @@ class Runner:
                 except OSError:
                     pass
         self._append("quiet: update jobs masked (systemd %s)" % ("running, stopped them" if systemd_up else "off"))
+
+    def clear_unchecked_debs(self, marker=None):
+        """Once per computer: an earlier version left downloads in apt's cache that nobody checked, and apt trusts them by
+        size. They go before anything is installed from them."""
+        marker = marker or ROOT_STATE_DIR + "/debs-checked"
+        if read_root_file(marker) is not None:
+            return
+        for pattern in ("*.deb", "partial/*.pm"):
+            for path in glob.glob(os.path.join(APT_ARCHIVES, pattern)):
+                remove_path(path)
+        write_root_file(marker, b"1")
 
     def repair_dpkg(self, tell=None):
         """A run that was cut off (the app quit, the PC slept) can leave dpkg half way through a package: put that right first.
@@ -1343,6 +1450,14 @@ class Runner:
             if not ok:
                 attempt(["dpkg", "--remove", "--force-remove-reinstreq"] + mess, "removing cut-off packages")
             attempt(["dpkg", "--configure", "-a", "--force-confold", "--force-unsafe-io"], "repairing a cut-off install")
+
+    def fix_broken(self):
+        """What repair_dpkg could not finish: a cut-off run that unpacked packages before their dependencies arrived, which
+        makes every later apt-get install fail with "Unmet dependencies". Needs the network, so it runs after the mirror pick."""
+        if self.dry_run or not any(self._dpkg_audit().values()):
+            return
+        self.apt_update()
+        self.apt_install(["--fix-broken"], "repairing a cut-off install")
 
     def _dpkg_audit(self):
         """{'mess': [packages half installed], 'unconfigured': [packages unpacked, not configured]} from `dpkg --audit`."""
@@ -1404,14 +1519,33 @@ class Runner:
         except OSError:
             return 0
 
-    def network_failure_since(self, offset):
-        """True when the log written since `offset` shows a fetch or connect failure."""
+    def log_since(self, offset):
         try:
             with open(self.log_path, "r", encoding="utf-8", errors="replace") as fh:
                 fh.seek(offset)
-                return is_network_error(fh.read())
+                return fh.read()
         except OSError:
-            return False
+            return ""
+
+    def retrying(self, what, run, off_mirror):
+        """The one rule for every network step: run it; when it fails, `off_mirror(its log)` may leave the mirror (True: try
+        again at once); else a network failure waits (NET_WAITS) and tries again. Anything else is raised as it is."""
+        waits = list(NET_WAITS)
+        while True:
+            offset = self.log_offset()
+            try:
+                return run()
+            except StepError as err:
+                text = self.log_since(offset)
+                if off_mirror(text):
+                    continue
+                if not is_network_error(text):
+                    raise
+                if not waits:
+                    raise StepError(NETWORK_ERROR_PREFIX + str(err))
+                wait = waits.pop(0)
+                self._append("network failure during %s; trying again in %d s" % (what, wait))
+                time.sleep(wait)
 
     def fall_back_to_archive(self):
         """The mirror we picked failed a real apt call: put the original sources back. True when that changed anything."""
@@ -1423,9 +1557,7 @@ class Runner:
         if urllib.parse.urlsplit(self.mirror).netloc == "archive.ubuntu.com":
             return False
         self._append("mirror %s failed a network call; switching sources to the Ubuntu archive (%s)" % (self.mirror, ARCHIVE_URL))
-        tmp = SOURCES_FILE + ".pm-tmp"
-        Path(tmp).write_text(saved, encoding="utf-8")
-        os.replace(tmp, SOURCES_FILE)
+        write_sources(saved)
         self.mirror = None
         return True
 
@@ -1481,14 +1613,11 @@ class Runner:
             if tell:
                 tell(1.0 - math.exp(-(time.monotonic() - started) / 10.0), "Updating package lists")
 
-        argv = ["apt-get", "update", "-o", "APT::Color=0"]
-        offset = self.log_offset()
-        try:
-            self.stream(argv, "apt-get update", "apt update", on_tick=tick)
-        except StepError:
-            if not self.network_failure_since(offset) or not self.fall_back_to_archive():
-                raise
-            self.stream(argv, "apt-get update", "apt update", on_tick=tick)
+        # Any list that did not arrive is a failure (never install from an incomplete set), and on a mirror any failure of
+        # the update goes back to the archive.
+        argv = ["apt-get", "update", "-o", "APT::Color=0", "-o", "APT::Update::Error-Mode=any"]
+        self.retrying("apt update", lambda: self.stream(argv, "apt-get update", "apt update", on_tick=tick),
+                      lambda text: self.fall_back_to_archive())
 
     def plan_install(self, packages, uris=True):
         """(how many packages apt would install or None, [items to download]). Never raises: a plan is only a help."""
@@ -1501,7 +1630,8 @@ class Runner:
             if sim.returncode == 0:
                 count = count_installs(sim.stdout)
             if uris:
-                listed = subprocess.run(base + ["--print-uris", "-qq"] + list(packages), env=self.env,
+                # apt prints MD5 unless told otherwise, and never re-reads a file that is already in its cache by size.
+                listed = subprocess.run(base + ["-o", "Acquire::ForceHash=SHA256", "--print-uris", "-qq"] + list(packages), env=self.env,
                                         stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
                                         timeout=120)
                 if listed.returncode == 0:
@@ -1546,18 +1676,19 @@ class Runner:
                 text = "Installing packages"
             tell(fraction, text)
 
-        offset = self.log_offset()
-        try:
-            self.stream(argv, shown, what, on_line=on_line, on_tick=report)
-        except StepError:
-            # The mirror died mid-install (a fetch or connect failure): put the archive back and try once more.
-            # Any other failure (a broken package) is not a mirror problem and is raised as it is.
-            if not self.network_failure_since(offset) or not self.fall_back_to_archive():
-                raise
-            self._append("network failure during apt install; retrying %s once from the archive" % what)
-            self.apt_update()
+        def install():
             state.update({"unpacked": 0, "setup": 0, "last": None, "started": time.monotonic()})
             self.stream(argv, shown, what, on_line=on_line, on_tick=report)
+
+        def off_mirror(text):
+            # Whatever failed on a mirror (fetch, "held broken packages" from stale or partial lists): archive, once more.
+            if not self.fall_back_to_archive():
+                return False
+            self._append("apt install failed on the mirror; retrying %s from the archive" % what)
+            self.apt_update()
+            return True
+
+        self.retrying(what, install, off_mirror)
 
     def start_lookahead(self, upcoming):
         """Starts the look ahead for the first unit of `upcoming` that qualifies (see lookahead_candidate)."""
@@ -1631,7 +1762,10 @@ class Runner:
             return dest
         part = dest + ".part"
         failure = None
-        for attempt in range(1, DEB_ATTEMPTS + 1):
+        attempts = len(NET_WAITS) + 1
+        attempt, best = 0, file_size(part)
+        while attempt < attempts:
+            attempt += 1
             # A failed attempt takes its bytes back off the bar (on_bytes(-n)) before the next one starts.
             counted = []
 
@@ -1642,8 +1776,8 @@ class Runner:
 
             try:
                 got, size = self._fetch_once(url, name, part, count)
-            except OSError as err:  # a dropped connection or a timeout: try again
-                failure = "download of %s failed: %s" % (url, err)
+            except (OSError, http.client.HTTPException) as err:  # a dropped connection or a timeout: try again
+                failure = NETWORK_ERROR_PREFIX + "download of %s failed: %s" % (url, err)
             else:
                 if not pinned or got == pinned:
                     if not pinned:
@@ -1651,40 +1785,68 @@ class Runner:
                     os.replace(part, dest)
                     return dest
                 failure = "checksum mismatch for %s" % name
+                remove_path(part + ".tag")  # corrupt: never resumed
             self._drop_partial(part, counted, on_bytes)
-            if attempt < DEB_ATTEMPTS:
-                self._append("%s (attempt %d of %d); trying again" % (failure, attempt, DEB_ATTEMPTS))
-                time.sleep(DEB_BACKOFF[attempt - 1])
+            if file_size(part) >= best + RESUME_GAIN:
+                best, attempt = file_size(part), 1
+            if attempt < attempts:
+                self._append("%s (attempt %d of %d); trying again" % (failure, attempt, attempts))
+                time.sleep(NET_WAITS[attempt - 1])
         raise StepError(failure)
 
     def _fetch_once(self, url, name, part, count):
-        """One download into `part`: (sha256 hex, bytes). `count(n)` hears each chunk. OSError is a retry; StepError is not."""
+        """One try at `part`, carrying on from what an earlier try left (the server's validator is beside it, so a file that
+        changed since starts again): (sha256 hex, bytes). `count(n)` hears the bytes. OSError is a retry; StepError is not."""
         digest = hashlib.sha256()
-        size = 0
-        request = urllib.request.Request(url, headers={"User-Agent": "pm-sbx-apply"})
-        with urllib.request.urlopen(request, timeout=120) as resp:
+        tag = part + ".tag"
+        headers = {"User-Agent": "pm-sbx-apply"}
+        have = file_size(part) if os.path.isfile(tag) else 0
+        if have:
+            headers.update({"Range": "bytes=%d-" % have, "If-Range": Path(tag).read_text(encoding="utf-8")})
+        try:
+            resp = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=STALL_SECONDS)
+        except urllib.error.HTTPError as err:
+            if err.code == 416:
+                remove_path(tag)
+            raise
+        with resp:
             if not resp.geturl().startswith("https://"):
                 raise StepError("download of %s was redirected to a non-https address" % name)
-            with open(part, "wb") as out:
-                while True:
-                    chunk = resp.read(1 << 18)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > MAX_DEB_BYTES:
-                        raise StepError("%s is larger than the size limit" % name)
-                    digest.update(chunk)
-                    out.write(chunk)
-                    count(len(chunk))
+            if resp.status != 206:
+                have = 0
+                validator = resp.headers.get("ETag") or resp.headers.get("Last-Modified")
+                remove_path(tag)
+                if validator and not validator.startswith("W/"):
+                    Path(tag).write_text(validator, encoding="utf-8")
+            length = resp.headers.get("Content-Length")
+            total = have + int(length) if length else None
+            size = have
+            if have:
+                with open(part, "rb") as old:
+                    for chunk in iter(lambda: old.read(1 << 16), b""):
+                        digest.update(chunk)
+                count(have)
+
+            def chunk_in(chunk):
+                nonlocal size
+                size += len(chunk)
+                if size > MAX_DEB_BYTES:
+                    raise StepError("%s is larger than the size limit" % name)
+                digest.update(chunk)
+                count(len(chunk))
+
+            with open(part, "ab" if have else "wb") as out:
+                copy_body(resp, out, chunk_in)
+        if total is not None and size != total:
+            raise OSError("cut off at %d of %d bytes" % (size, total))
+        remove_path(tag)
         return digest.hexdigest(), size
 
     @staticmethod
     def _drop_partial(part, counted, on_bytes):
-        """Removes a half-written download and takes its bytes off the progress bar."""
-        try:
-            os.unlink(part)
-        except FileNotFoundError:
-            pass
+        """Takes a failed try's bytes off the progress bar, and removes the half file unless it can be carried on."""
+        if not os.path.isfile(part + ".tag"):
+            remove_path(part)
         total = sum(counted)
         if total and on_bytes:
             on_bytes(-total)
@@ -1929,7 +2091,18 @@ def plan_units(args):
     return requested, units, chosen_all
 
 
+def drop_ubuntu_npm(units, sources_dir=None):
+    """NodeSource's nodejs brings npm and conflicts with Ubuntu's `npm`: with that source there (left by an earlier try)
+    or about to be added, nobody may ask apt for `npm`. Call after the unit digests: a finished unit stays finished."""
+    sources_dir = sources_dir or APT_SOURCES_DIR
+    added = any("deb.nodesource.com" in line for unit in units for line in unit["pre"])
+    if added or any(os.path.isfile(os.path.join(sources_dir, "nodesource" + end)) for end in (".list", ".sources")):
+        for unit in units:
+            unit["apt"] = [name for name in unit["apt"] if name != "npm"]
+
+
 def run_plan(args, requested, units, chosen_all):
+    drop_ubuntu_npm(units)
     total = len(units)
     runner = Runner(True, args.assets_dir, args.log_file)
     if any(u.get("apt") or u.get("debs") or u.get("pre") for u in units):
@@ -1972,6 +2145,7 @@ def run_install(args, requested, units, chosen_all):
     digests = {u["key"]: unit_digest(u, unit_files_digest(u, args.assets_dir)) for u in units}
     state = load_state(args.state_file, LEGACY_STATE_FILE if args.state_file == DEFAULT_STATE_FILE else None)
     pending = [u for u in units if state.get(u["key"]) != digests[u["key"]]]
+    drop_ubuntu_npm(units)
     runner = Runner(False, args.assets_dir, args.log_file)
     runner._append("== apply %s" % " ".join(requested))
     needs_apt = any(u["apt"] or u["debs"] or u["pre"] for u in pending)
@@ -1983,11 +2157,13 @@ def run_install(args, requested, units, chosen_all):
     if needs_apt:
         # Nothing else may hold apt, then the nearest fast server, then the first list refresh.
         runner.quiet_guest()
+        runner.clear_unchecked_debs()
         runner.repair_dpkg(lambda text: reporter.update(0.02, text, True))
         runner.write_apt_conf()
         runner.write_dpkg_conf()
         reporter.update(0.05, "Choosing the fastest download server", True)
         server = runner.pick_mirror()
+        runner.fix_broken()
         # Chrome and the other recipe .deb files only need the network: start them now, beside the first list refresh
         # (not before the mirror pick, whose speed test a running download would distort).
         runner.start_early_debs(pending)
@@ -2031,7 +2207,14 @@ def main(argv=None):
         requested, units, chosen_all = plan_units(args)
         if args.dry_run:
             return run_plan(args, requested, units, chosen_all)
-        return run_install(args, requested, units, chosen_all)
+        try:
+            return run_install(args, requested, units, chosen_all)
+        finally:
+            if not args.dry_run and os.path.isfile(SOURCES_FILE) and getattr(os, "geteuid", lambda: 1)() == 0:
+                try:
+                    official_security()
+                except OSError as err:  # a finished set up must not turn into a failed one over this
+                    print("could not point security updates back at %s: %s" % (SECURITY_URL, err), file=sys.stderr, flush=True)
     except UsageError as err:
         emit_error(err)
         return EXIT_USAGE

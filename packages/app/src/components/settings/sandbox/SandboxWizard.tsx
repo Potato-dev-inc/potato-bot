@@ -16,7 +16,9 @@ import {
   emptyInstall,
   estimateFor,
   formatGb,
+  draftFrom,
   initialDraft,
+  installFailure,
   joinWords,
   plainSandboxError,
   type Detected,
@@ -62,6 +64,10 @@ const PROGRESS_TITLE: Record<InstallView['state'], string> = {
   failed: 'Set up failed',
   cancelled: 'Stopped',
 };
+
+/** A failure that is the internet's: the installer says NETWORK:, the rest is apt's own wording. */
+/** Set up found a disk of a computer WSL no longer lists: (our record says unfinished | unknown) (its name). */
+const LEFTOVER_DISK = /LEFTOVER_DISK (unfinished|unknown) ([a-z0-9-]+)/;
 
 function toggle(list: string[], id: string, on: boolean): string[] {
   return on ? (list.includes(id) ? list : [...list, id]) : list.filter((x) => x !== id);
@@ -156,7 +162,8 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
         setMenu(recipes);
         setDetected(found);
         setStatus(current);
-        setDraft(initialDraft(recipes, found));
+        const first = initialDraft(recipes, found);
+        setDraft(current.choices ? draftFrom(first, current.choices) : first);
         setInstall(current.install);
         setStep(current.install.state !== 'idle' ? 'progress' : current.linuxFeature ? 'look' : 'linux');
       })
@@ -179,6 +186,22 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
       off?.();
     };
   }, [transport]);
+
+  // A failure (or a Stop while carrying on) can leave the computer in place: ask which case this is, so the words and Try again fit.
+  const [kept, setKept] = useState<boolean | null>(null);
+  // Only the computer in use can be continued from here; a kept Panacea is picked up by a new Install.
+  const [carryOn, setCarryOn] = useState(false);
+  useEffect(() => {
+    if (install.state !== 'failed' && install.state !== 'cancelled') return setKept(null);
+    let live = true;
+    transport
+      .status()
+      .then((s) => live && (setKept(!!s.kept || (s.state === 'incomplete' && s.canContinue)), setCarryOn(s.state === 'incomplete' && s.canContinue)))
+      .catch(() => live && setKept(false));
+    return () => {
+      live = false;
+    };
+  }, [transport, install.state]);
 
   const steps = useMemo(() => (draft ? stepsFor(draft) : []), [draft]);
   const patch = useCallback((change: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...change } : d)), []);
@@ -276,6 +299,31 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
     setInstall(emptyInstall());
     setError(null);
     setStep('summary');
+  };
+
+  const leftover = install.state === 'failed' ? LEFTOVER_DISK.exec(install.error?.message ?? '') : null;
+  const setAside = async () => {
+    if (!leftover) return;
+    setError(null);
+    try {
+      await transport.setDiskAside(leftover[2]!);
+      await startOver();
+    } catch (e) {
+      setError(plainSandboxError(e, 'The old disk could not be renamed. Restart your PC and try again.'));
+    }
+  };
+
+  const tryAgain = async () => {
+    // A kept computer cannot be installed over: carry on from where it stopped.
+    if (!carryOn) return startOver();
+    setError(null);
+    await transport.dismissInstall().catch(() => undefined);
+    setInstall({ ...emptyInstall(), state: 'running' });
+    try {
+      await transport.continueInstall();
+    } catch (e) {
+      setInstall({ ...emptyInstall(), state: 'failed', error: { code: 'SANDBOX_INSTALL_FAILED', message: plainSandboxError(e, 'Set up could not start.') } });
+    }
   };
 
   // ---- what each step shows ----
@@ -454,8 +502,16 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
     if (install.state === 'failed') {
       return (
         <>
-          <Note role="alert">{install.error?.message ?? t('Set up did not finish.')}</Note>
-          <p className="sbx-hint">{t('Nothing is left half-made. You can try again.')}</p>
+          <Note role="alert">
+            {leftover
+              ? leftover[1] === 'unfinished'
+                ? t('The unfinished computer from an earlier set up left its disk on this PC. The button below renames that disk and keeps it, so set up can start again. Nothing is deleted.')
+                : t("A computer's disk is on this PC, but Windows no longer lists that computer. It may hold your files. If you need them, restart your PC and open this page again first. The button below renames the disk and keeps it, so set up can make a new, empty computer. Nothing is deleted.")
+              : installFailure(install.error?.message)}
+          </Note>
+          {!leftover && kept !== null && (
+            <p className="sbx-hint">{kept ? t('What is already done is kept. Try again carries on from there.') : t('Nothing is left half-made. You can try again.')}</p>
+          )}
           {install.needsLinuxFeature && (
             <div className="sbx-actions-inline">
               <Btn onClick={() => setStep('linux')}>Windows' Linux feature…</Btn>
@@ -465,7 +521,7 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
       );
     }
     if (install.state === 'cancelled') {
-      return <p>{t('Set up was stopped. Nothing is left behind.')}</p>;
+      return kept === null ? null : <p>{kept ? t('Set up was stopped. What is already done is kept. Try again carries on from there.') : t('Set up was stopped. Nothing is left behind.')}</p>;
     }
     return (
       <>
@@ -491,9 +547,15 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
         return (
           <>
             <Btn onClick={close}>Close</Btn>
-            <Btn primary onClick={() => void startOver()}>
-              Try again
-            </Btn>
+            {leftover ? (
+              <Btn primary onClick={() => void setAside()}>
+                {t('Rename the old disk and set up again')}
+              </Btn>
+            ) : (
+              <Btn primary onClick={() => void tryAgain()}>
+                Try again
+              </Btn>
+            )}
           </>
         );
       }

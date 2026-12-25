@@ -42,12 +42,14 @@ export const COMPUTER_COPY = localized({
   restart: 'Restart',
   settings: 'Open sandbox settings',
   setUpTitle: 'Set up the computer',
-  setUpBody: (name: string) => t('{name} can use a small private computer, with its own browser and files. It cannot see your files or accounts.', { name }),
+  setUpBody: (name: string) =>
+    t('{name} can use a small private computer, with its own browser and files. It cannot see your files or accounts.', { name }),
   setUpButton: 'Set up the computer',
   settingUp: (percent: number) => t('Setting up the computer… {percent}%', { percent: Math.round(percent) }),
   showSetUp: 'Show',
   unfinishedTitle: "Setup didn't finish",
-  unfinishedBody: 'Setting up the computer was cut off, for example because the app was closed. You can pick it up where it stopped, or start over.',
+  unfinishedBody:
+    'Setting up the computer was cut off, for example because the app was closed. You can pick it up where it stopped, or start over.',
   unfinishedBodyNoResume: 'Setting up the computer was cut off, and it cannot be picked up from here. Start over to set it up again.',
   continueSetUp: 'Continue setup',
   continuing: 'Continuing…',
@@ -76,14 +78,18 @@ export function screenReady(state: SandboxState | null): boolean {
 /** The "Apps from your PC" card and its picker (Labs `potato_lend_app_enabled`, Windows only). */
 export const LEND_COPY = localized({
   title: 'Apps from your PC',
-  empty: (name: string) => t('{name} can use Windows apps you already have open, like LINE.', { name }),
+  empty: (name: string) =>
+    t('{name} can use Windows apps you already have open, like LINE.', {
+      name,
+    }),
   emptyHint: 'You can take it back at any time. It never moves your mouse.',
   lendButton: 'Lend an open app',
   stateFree: (name: string) => t('Ready. {name} can use it now.', { name }),
   picturePaused: 'Picture paused',
   stateBot: (name: string) => t('{name} is using it', { name }),
   stateYou: (name: string) => t('You have control. {name} is waiting for you.', { name }),
-  stateNeedsYou: (name: string, reason: string | null) => (reason ? t('{name} needs you: {reason}', { name, reason }) : t('{name} needs you', { name })),
+  stateNeedsYou: (name: string, reason: string | null) =>
+    reason ? t('{name} needs you: {reason}', { name, reason }) : t('{name} needs you', { name }),
   takeControl: 'Take control',
   handBack: 'Hand back',
   bringBack: 'Bring back',
@@ -98,7 +104,9 @@ export const LEND_COPY = localized({
   pickerIntro: 'Pick an app you have open on this PC.',
   /** `app` is the picked app's name, or null before a pick. */
   willUse: (name: string, app: string | null) =>
-    app ? t("{name} will read and type in {app} as you. It won't type passwords. Take control any time.", { name, app }) : t("{name} will read and type in this app as you. It won't type passwords. Take control any time.", { name }),
+    app
+      ? t("{name} will read and type in {app} as you. It won't type passwords. Take control any time.", { name, app })
+      : t("{name} will read and type in this app as you. It won't type passwords. Take control any time.", { name }),
   elevated: 'Opened as administrator. Close it and open it normally to lend it.',
   showElevated: (count: number) => t("Show {count} more that can't be lent", { count }),
   otherApps: 'Other apps',
@@ -107,4 +115,34 @@ export const LEND_COPY = localized({
   lend: (app: string | null) => (app ? t('Lend {app}', { app }) : t('Lend this app')),
   cancel: 'Cancel',
   loading: 'Looking for open apps…',
+  // lending a web app (Electron or WebView2): the app restarts with a door the bot reaches through a filter
+  webBadge: 'Can be lent as a web app',
+  webLabel: 'Web app',
+  restartTitle: (app: string) => t('Restart {app} to lend it as a web app?', { app }),
+  restartBody: (app: string) =>
+    t('{app} has to close and open again. It opens in the same place and does not take over your screen. Save your work in it first.', {
+      app,
+    }),
+  webReach: 'The bot can use anything the page can, including the frames of other sites embedded in it and links that lead out of the app.',
+  restartAndLend: 'Restart and lend',
+  lendAsPicture: 'Lend as picture only',
+  restartNormally: 'Restart normally',
+  restarting: (app: string) => t('Restarting {app}…', { app }),
+  pagesTitle: 'Pick the pages to lend',
+  pagesHint: (name: string) => t('{name} can only use the pages you tick.', { name }),
+  mainWindow: 'Main window',
+  pageBlocked: 'This page can only be lent as a picture',
+  needPage: 'Tick at least one page.',
+  notPlaced: 'The window could not be put back exactly where it was.',
+  webFailed: (app: string) => t('{app} could not be lent as a web app.', { app }),
+  webFailedCloseFailed: 'It would not close.',
+  webFailedNode: 'Its page can run programs on your PC, so it can only be lent as a picture.',
+  pictureInstead: (app: string) => t('Lend {app} as a picture instead?', { app }),
+  didTitle: (name: string) => t('What {name} did', { name }),
+  didEmpty: 'Nothing yet.',
+  offerTitle: (app: string) => t('Restart {app} normally?', { app }),
+  offerBody:
+    'It was restarted so the bot could use it. Restarting it again puts it back as it was. Script the bot added can keep running in the app until it is restarted.',
+  restartNow: 'Restart now',
+  later: 'Later',
 });

@@ -253,6 +253,9 @@ impl Service {
         if !WF_COMPUTER_TOOLS.contains(&tool) {
             return refuse("A workflow step may only look at the screen and the browser, and answer with workflow_step.");
         }
+        if args.get("app").and_then(Value::as_str).is_some_and(|a| !a.trim().is_empty()) {
+            return refuse("A workflow step cannot use a lent app.");
+        }
         if !bot_settings::sandbox_tool_on(&bot_settings::load(&self.root, &ctx.bot).unwrap_or_default().tools, tool) {
             return protocol::sandbox_result_err(call_id, "TOOL_OFF", "This tool is off for this bot.", false);
         }

@@ -875,9 +875,21 @@ impl Calls {
         if !gates.bot_on {
             return Err(CallError::new("POTATO_OFF", "Potato Bot is switched off."));
         }
+        // A lent app (either kind) is reached only from the owner's own private chat, whatever path the call took (a workflow step's chat,
+        // a wake, a room and a Space all have another conversation id). Routine turns are refused one level up (`service/lend_flow.rs`).
+        let lent = Tool::parse(tool).is_some_and(|t| t.is_lent_app() || (matches!(t, Tool::BrowserSnapshot | Tool::BrowserAct) && args.get("app").and_then(Value::as_str).is_some_and(|a| !a.trim().is_empty())));
+        if lent && !(ctx.conversation == super::store::app_conversation(&ctx.bot) && ctx.trust.is_owner()) {
+            return Err(CallError::new("TOOL_NOT_ALLOWED", "A lent app can only be used in your private chat with the owner, not in a group, a Space, a routine, a workflow or for someone else."));
+        }
         // A lent app is on the owner's PC: no VM, no Sandbox switch.
         if let Some(app_tool) = Tool::parse(tool).filter(|t| t.is_lent_app()) {
             return self.run_app_call(gates, ctx, app_tool, args);
+        }
+        // The page tools with an `app` drive a lent web app's page instead of the sandbox's own Chrome (`lend_tools::run_web_call`).
+        if let Some(page_tool) = Tool::parse(tool).filter(|t| matches!(t, Tool::BrowserSnapshot | Tool::BrowserAct)) {
+            if let Some(app) = args.get("app").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty()) {
+                return self.run_web_call(port, gates, ctx, page_tool, args, app);
+            }
         }
         if !gates.sandbox_on {
             return Err(CallError::new("SANDBOX_OFF", "The bot's computer is switched off. Turn on Sandbox in Settings > General > Labs."));

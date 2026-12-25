@@ -22,10 +22,13 @@
 #      guest (WSL's 10.255.255.254 DNS tunnel is local), on ports 135, 445, 3389, 5357
 #      and one random high port: each must time out (dropped). A refusal or a quick
 #      error counts as a failure, because it means the host answered.
+#   3b. Windows loopback: this guest's own 127.0.0.1 must not reach a Windows listener on the ports a lent web app's debug door
+#      tends to use (a connect that succeeds means localhost is shared with Windows), and the gateway must drop the relay's port.
 #   4. TCP to 169.254.169.254:80 (cloud metadata) must time out.
-#   5. https://example.com, https://www.cloudflare.com or https://www.microsoft.com must answer (curl): up to three
-#      rounds over the three hosts, 2 s apart; the first good answer passes. Without curl, a TCP connect to port 443
-#      of any of them must work. If none answers, the probe exits 3 (reason=offline, see the boot hook).
+#   5. https://example.com, https://www.cloudflare.com or https://www.microsoft.com must answer (curl): rounds over
+#      the three hosts, 3 s apart, for about 45 s (a short dropout) and at least two rounds; the first good answer
+#      passes. Without curl, a TCP connect to port 443 of any of them must work. If none answers, the probe exits 3
+#      (reason=offline, see the boot hook). Only this check is retried: a wall check above fails at once.
 
 set -Eeuo pipefail
 # A boot command may start with a short PATH; ip lives in sbin.
@@ -41,9 +44,13 @@ PROBE_STATUS="$STATUS_DIR/egress-probe.status"
 HOST_ADDRESS_FILE="${PM_SBX_HOST_ADDRESS_FILE:-/etc/pm-sbx/host-addresses}"
 TCP_SECONDS=2
 INTERNET_HOSTS=(example.com www.cloudflare.com www.microsoft.com)
-INTERNET_ROUNDS=3
-INTERNET_PAUSE=2
+INTERNET_ROUNDS=2
+INTERNET_SECONDS=45
+INTERNET_PAUSE=3
 METADATA_ADDRESS=169.254.169.254
+# Lend a web app: ports that must not answer on this guest's 127.0.0.1 (a Windows listener would be shared), and the port of the guest's own CDP relay.
+LOOPBACK_PORTS=(9222 9229)
+CDP_RELAY_PORT=9330
 WINDOWS_PORTS=(135 445 3389 5357)
 BLOCKED_V4=(
   0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
@@ -52,6 +59,7 @@ BLOCKED_V4=(
 
 GATEWAYS=()
 NAMESERVERS=()
+INTERNET_RETRIED=0
 
 log() { echo "pm-sbx-egress-probe: $*" >&2; }
 
@@ -237,6 +245,21 @@ check_walls() {
   log "ok: TCP to ${targets[*]} dropped on ${WINDOWS_PORTS[*]} and $high"
 }
 
+# Lend a web app reaches a Windows app's debug port only through the host's pipe. If this guest's 127.0.0.1 ever reached a Windows
+# listener (shared localhost), the debug door would be open to the sandbox, so web lending is refused.
+check_windows_loopback() {
+  local port gw
+  for port in "${LOOPBACK_PORTS[@]}"; do
+    if tcp_connect 127.0.0.1 "$port" "$TCP_SECONDS"; then
+      fail_probe "Windows loopback reachable: 127.0.0.1:$port answered inside the guest"
+    fi
+  done
+  for gw in "${GATEWAYS[@]}"; do
+    expect_dropped "$gw" "$CDP_RELAY_PORT"
+  done
+  log "ok: no Windows listener on 127.0.0.1 ${LOOPBACK_PORTS[*]}, and the gateway drops $CDP_RELAY_PORT"
+}
+
 check_metadata() {
   expect_dropped "$METADATA_ADDRESS" 80
   log "ok: TCP to $METADATA_ADDRESS:80 dropped"
@@ -245,35 +268,37 @@ check_metadata() {
 # The internet check: any one of these hosts answering is enough. The hosts are tried in rounds, with a short pause
 # between rounds, so one site being down (or slow) does not fail the boot.
 check_internet() {
-  local round host err last=""
-  if command -v "$CURL" >/dev/null 2>&1; then
-    for ((round = 1; round <= INTERNET_ROUNDS; round++)); do
-      for host in "${INTERNET_HOSTS[@]}"; do
+  local round=0 host err last="" deadline=$((SECONDS + INTERNET_SECONDS)) curl=1
+  if ! command -v "$CURL" >/dev/null 2>&1; then
+    curl=0
+    log "note: curl is not installed; checking a TCP connect to port 443 instead"
+  fi
+  while :; do
+    round=$((round + 1))
+    for host in "${INTERNET_HOSTS[@]}"; do
+      if ((curl == 1)); then
         if err="$("$CURL" -sS -o /dev/null --max-time 15 "https://$host/" 2>&1)"; then
           log "ok: https://$host/ answered"
           return 0
         fi
+        INTERNET_RETRIED=1
         last=${err##*$'\n'}
-      done
-      if ((round < INTERNET_ROUNDS)); then
-        sleep "$INTERNET_PAUSE"
-      fi
-    done
-    fail_offline "https did not answer from ${INTERNET_HOSTS[*]} after $INTERNET_ROUNDS rounds (${last:-curl gave no message})"
-  fi
-  log "note: curl is not installed; checking a TCP connect to port 443 instead"
-  for ((round = 1; round <= INTERNET_ROUNDS; round++)); do
-    for host in "${INTERNET_HOSTS[@]}"; do
-      if tcp_connect "$host" 443 10; then
+      elif tcp_connect "$host" 443 10; then
         log "ok: TCP to $host:443 connected"
         return 0
+      else
+        INTERNET_RETRIED=1
       fi
     done
-    if ((round < INTERNET_ROUNDS)); then
-      sleep "$INTERNET_PAUSE"
+    if ((round >= INTERNET_ROUNDS && SECONDS >= deadline)); then
+      break
     fi
+    sleep "$INTERNET_PAUSE"
   done
-  fail_offline "TCP to ${INTERNET_HOSTS[*]} port 443 did not connect after $INTERNET_ROUNDS rounds"
+  if ((curl == 1)); then
+    fail_offline "https did not answer from ${INTERNET_HOSTS[*]} after $round rounds (${last:-curl gave no message})"
+  fi
+  fail_offline "TCP to ${INTERNET_HOSTS[*]} port 443 did not connect after $round rounds"
 }
 
 main() {
@@ -283,8 +308,16 @@ main() {
   mapfile -t NAMESERVERS < <(nameservers_v4)
   check_not_mirrored
   check_walls
+  check_windows_loopback
   check_metadata
   check_internet
+  # A wall "holds" when a connect times out, which also happens while the guest's network is down. If the internet did
+  # not answer at once, prove the walls again now that it does.
+  if ((INTERNET_RETRIED == 1)); then
+    check_walls
+    check_windows_loopback
+    check_metadata
+  fi
   write_probe_status passed
   log "PASS: walls hold and the internet answers"
 }

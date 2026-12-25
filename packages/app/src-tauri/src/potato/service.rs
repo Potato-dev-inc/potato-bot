@@ -45,6 +45,7 @@ mod agent_flow;
 mod chart;
 mod file_flow;
 mod job_flow;
+mod lend_flow;
 mod login_flow;
 mod vault_flow;
 mod room_flow;
@@ -2829,6 +2830,11 @@ impl Service {
                 self.push_to_brain(&ctx.bot, item);
                 return;
             }
+        }
+        // A lent app is the owner's private chat only (`lend_flow.rs`).
+        if let Some(item) = self.lent_app_refusal(&ctx, &call_id, &tool, &args) {
+            self.push_to_brain(&ctx.bot, item);
+            return;
         }
         // A tool that brings in text from outside the chat marks the turn: it can no longer change the bot's own settings.
         if sandbox_calls::Tool::parse(&tool).is_some_and(sandbox_calls::Tool::reads_outside) {

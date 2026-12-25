@@ -20,7 +20,12 @@
   "description": "Capture an accessibility-style snapshot of the current page with element refs (e1, e2, …). Use refs with browser_act. A dropdown lists its options, and a line says when page text or controls were cut off. Frames follow the page, under their site. Prefer this over computer_observe for web pages. If loading is true, take another snapshot before deciding what the page shows. If fallback is computer_act, use the desktop tools instead.",
   "parameters": {
    "type": "object",
-   "properties": {}
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "Only for a web app the owner has lent (its id or name from app_observe, when it says web): reads or clicks that app's own page instead of your browser. You cannot open addresses, use cookies, upload files or type into password boxes there. Leave it out to use your own browser."
+    }
+   }
   }
  },
  {
@@ -65,6 +70,10 @@
        "kind"
       ]
      }
+    },
+    "app": {
+     "type": "string",
+     "description": "Only for a web app the owner has lent (its id or name from app_observe, when it says web): reads or clicks that app's own page instead of your browser. You cannot open addresses, use cookies, upload files or type into password boxes there. Leave it out to use your own browser."
     }
    },
    "required": [

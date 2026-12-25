@@ -254,6 +254,30 @@ fn the_browser_tool_runs_as_the_pm_user_and_its_output_is_capped() {
 }
 
 #[test]
+fn the_loopback_test_runs_as_pm_with_the_port_as_its_only_input_and_a_shut_door_is_false() {
+    let rig = rig(true, 0);
+    assert_eq!(rig.sandbox.reaches_own_loopback(9301).unwrap(), false);
+    let call = rig.guest.joined().into_iter().find(|c| c.contains("connect_ex")).unwrap();
+    assert!(call.starts_with("-d pm-sbx-main -u pm --exec /usr/bin/env"), "{call}");
+    assert!(call.ends_with(" 9301"), "{call}");
+}
+
+#[test]
+fn the_lend_page_tool_runs_as_its_own_account_with_the_token_on_stdin_only() {
+    let rig = rig(true, 0);
+    let token = "ab".repeat(32);
+    rig.sandbox.browser_lend(&token, &["snapshot".to_string()]).unwrap();
+    let call = rig.guest.calls().into_iter().find(|c| c.args.iter().any(|a| a.contains("pm-sbx-page-browser"))).unwrap();
+    let line = call.args.join(" ");
+    assert!(line.starts_with("-d pm-sbx-main -u pm-lend --exec /usr/bin/env"), "{line}");
+    assert!(line.contains("PM_SBX_LEND=1") && line.ends_with("pm-sbx-page-browser snapshot"), "{line}");
+    assert!(!line.contains(&token) && !line.contains("PM_SBX_CDP_TOKEN"), "the token is in no argument: {line}");
+    assert_eq!(call.stdin.as_deref(), Some(format!("{token}\n").as_bytes()));
+    // not a token: nothing runs
+    assert_eq!(rig.sandbox.browser_lend("short; rm", &[]).unwrap_err().code, "SANDBOX_CDP_BAD_TOKEN");
+}
+
+#[test]
 fn reset_goes_back_to_the_saved_point_and_leaves_it_stopped() {
     let rig = rig(true, 0);
     let name = SandboxName::main();

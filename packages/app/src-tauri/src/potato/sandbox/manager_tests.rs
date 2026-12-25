@@ -543,3 +543,10 @@ fn the_wizard_can_pick_panacea_alone_with_no_uses_or_options() {
     assert_eq!(options.name, SandboxName::panacea(), "its own distro, never pm-sbx-main");
     assert!(options.addons.is_empty() && options.options.is_empty());
 }
+
+#[test]
+fn the_wizards_answers_can_be_read_back_from_a_saved_set_up() {
+    let chosen = answers("light", &["coding", "daily"], &[("coding.pkg", "pnpm"), ("daily.media", "mpv")]);
+    let options = super::manager::to_options(&SandboxName::main(), &chosen, None).unwrap();
+    assert_eq!(super::manager::answers_of(options), chosen);
+}

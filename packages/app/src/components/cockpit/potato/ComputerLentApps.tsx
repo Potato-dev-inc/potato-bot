@@ -4,7 +4,15 @@
 // plain words.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LEND_COPY } from '../../../lib/potato-computer';
-import { lendErrorText, tauriLendTransport, type LendMode, type LendTransport, type LentView } from '../../../lib/potatoLend';
+import {
+  lendErrorText,
+  tauriLendTransport,
+  type LendMode,
+  type LendTransport,
+  type LentView,
+  type RestartOffer,
+  type WebView,
+} from '../../../lib/potatoLend';
 import { LendPicker } from './LendPicker';
 
 export interface ComputerLentAppsProps {
@@ -19,12 +27,16 @@ export function ComputerLentApps({ bot, transport = tauriLendTransport }: Comput
   const [apps, setApps] = useState<LentView[]>([]);
   const [returned, setReturned] = useState<{ id: string; name: string }[]>([]);
   const [picking, setPicking] = useState(false);
+  // Web lends (the page, what the bot did) by lend id, and the "Restart <app> normally?" cards after Stop.
+  const [web, setWeb] = useState<WebView[]>([]);
+  const [offers, setOffers] = useState<RestartOffer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   const refresh = useCallback(async () => {
     try {
       setApps(await transport.list());
+      if (transport.web) setWeb((await transport.web.list()) ?? []);
     } catch (e) {
       setError(lendErrorText(e));
     }
@@ -72,7 +84,8 @@ export function ComputerLentApps({ bot, transport = tauriLendTransport }: Comput
   const bringBack = async (app: LentView) => {
     setError(null);
     try {
-      await transport.bringBack(app.id);
+      const offer = await transport.bringBack(app.id);
+      if (offer) setOffers((list) => [...list.filter((o) => o.id !== offer.id), offer]);
       const id = app.id;
       setReturned((list) => [...list.filter((r) => r.id !== id), { id, name: app.appName }]);
       const old = timers.current.get(id);
@@ -88,6 +101,17 @@ export function ComputerLentApps({ bot, transport = tauriLendTransport }: Comput
       setError(lendErrorText(e));
     }
     await refresh();
+  };
+
+  // The offer after Stop: Restart now (the default) or Later. Either way the card goes.
+  const answerOffer = async (offer: RestartOffer, restart: boolean) => {
+    setError(null);
+    setOffers((list) => list.filter((o) => o.id !== offer.id));
+    try {
+      await transport.web?.restartNow(offer.id, restart);
+    } catch (e) {
+      setError(lendErrorText(e));
+    }
   };
 
   const isReturned = (id: string) => returned.some((r) => r.id === id);
@@ -111,6 +135,7 @@ export function ComputerLentApps({ bot, transport = tauriLendTransport }: Comput
                 key={app.id}
                 app={app}
                 botName={bot.name}
+                web={web.find((w) => w.id === app.id) ?? null}
                 onMode={(mode) => void act(() => transport.setMode(app.id, mode))}
                 onTake={() => void act(() => transport.takeOver(app.id))}
                 onHand={() => void act(() => transport.handBack(app.id))}
@@ -123,6 +148,20 @@ export function ComputerLentApps({ bot, transport = tauriLendTransport }: Comput
           ))}
         </ul>
       )}
+      {offers.map((offer) => (
+        <div key={offer.id} className="ck-potato-lend-step" role="group" aria-label={LEND_COPY.offerTitle(offer.app_name)}>
+          <p className="ck-potato-lend-name">{LEND_COPY.offerTitle(offer.app_name)}</p>
+          <p className="ck-sub">{LEND_COPY.offerBody}</p>
+          <div className="ck-potato-maint-buttons">
+            <button type="button" className="ck-btn ck-btn--primary" autoFocus onClick={() => void answerOffer(offer, true)}>
+              {LEND_COPY.restartNow}
+            </button>
+            <button type="button" className="ck-btn ck-btn--plain" onClick={() => void answerOffer(offer, false)}>
+              {LEND_COPY.later}
+            </button>
+          </div>
+        </div>
+      ))}
       <div className="ck-potato-maint-buttons">
         <button type="button" className="ck-btn ck-btn--secondary" onClick={() => setPicking(true)}>
           {LEND_COPY.lendButton}
@@ -179,6 +218,7 @@ function ReturnedRow({ name }: { name: string }) {
 function LentRow({
   app,
   botName,
+  web,
   onMode,
   onTake,
   onHand,
@@ -186,6 +226,7 @@ function LentRow({
 }: {
   app: LentView;
   botName: string;
+  web: WebView | null;
   onMode: (mode: LendMode) => void;
   onTake: () => void;
   onHand: () => void;
@@ -201,11 +242,31 @@ function LentRow({
         {app.appName.charAt(0).toUpperCase()}
       </span>
       <div className="ck-potato-lend-main">
-        <p className="ck-potato-lend-name">{app.appName}</p>
+        <p className="ck-potato-lend-name">
+          {/* A web app runs on a shared runtime whose product name is the runtime's ("Electron"): the window's own title is its name. */}
+          {web && app.title ? app.title : app.appName}
+          {web && <span className="ck-potato-lend-badge">{LEND_COPY.webLabel}</span>}
+        </p>
         <p className="ck-sub ck-potato-lend-state">
           {stateText(app, botName)}
-          {app.pictureLive === false && ` · ${LEND_COPY.picturePaused}`}
+          {app.pictureLive === false && !web && ` · ${LEND_COPY.picturePaused}`}
         </p>
+        {web && (
+          <details className="ck-potato-lend-did">
+            <summary>{LEND_COPY.didTitle(botName)}</summary>
+            {(web.journal ?? []).length === 0 ? (
+              <p className="ck-sub">{LEND_COPY.didEmpty}</p>
+            ) : (
+              <ul>
+                {(web.journal ?? []).map((line, i) => (
+                  <li key={i} className="ck-sub">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </details>
+        )}
       </div>
       <div className="ck-potato-lend-actions">
         <div className="ck-potato-lend-seg" role="group" aria-label={LEND_COPY.modeLabel}>

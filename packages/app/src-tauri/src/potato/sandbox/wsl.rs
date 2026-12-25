@@ -37,6 +37,8 @@ pub const EXIT_RESTART_NEEDED: i32 = 3010;
 
 pub const SHORT: Duration = Duration::from_secs(30);
 pub const LONG: Duration = Duration::from_secs(30 * 60);
+/// `wsl --install` downloads about 340 MB and cannot resume: at 150 KB/s that is 40 minutes. Cancel still ends it.
+pub const DOWNLOAD: Duration = Duration::from_secs(8 * 60 * 60);
 
 /// Words that are refused anywhere in a call, even in the argv of a program run inside the distro. The
 /// first one stops every distro of the person.
@@ -60,6 +62,8 @@ pub const REFUSED_FLAGS: &[&str] = &[
 pub enum GuestUser {
     Root,
     Pm,
+    /// The account the page tool runs as for a lent web app. Nothing else runs as it, and `pm` (the bot's shell) cannot become it.
+    Lend,
 }
 
 impl GuestUser {
@@ -67,6 +71,7 @@ impl GuestUser {
         match self {
             GuestUser::Root => "root",
             GuestUser::Pm => "pm",
+            GuestUser::Lend => "pm-lend",
         }
     }
 }
@@ -372,7 +377,8 @@ pub fn check_args(args: &[String]) -> Result<Verb, WslError> {
                     let user = match user.as_str() {
                         "root" => GuestUser::Root,
                         "pm" => GuestUser::Pm,
-                        _ => return Err(refuse("a call runs as root or pm only")),
+                        "pm-lend" => GuestUser::Lend,
+                        _ => return Err(refuse("a call runs as root, pm or pm-lend only")),
                     };
                     (user, tail)
                 }
@@ -382,7 +388,7 @@ pub fn check_args(args: &[String]) -> Result<Verb, WslError> {
                 [exec, program, ..] if exec == "--exec" && program.starts_with('/') => {
                     let program_argv = &tail[1..];
                     let has_env = program_argv.len() > PM_ENV.len() && program_argv.iter().zip(PM_ENV).all(|(a, b)| a == b);
-                    if user == GuestUser::Pm && !has_env {
+                    if user != GuestUser::Root && !has_env {
                         return Err(refuse("a call as pm starts with the sandbox display and without the WSLg variables"));
                     }
                     Ok(Verb::Guest { name, user })
@@ -524,6 +530,21 @@ pub enum FeatureState {
     Ready,
 }
 
+/// What the "no installed distribution" answer says, in the parts that name nothing else.
+const NO_DISTRO_MARKS: [&str; 11] = [
+    "default_distro_not_found",
+    "no_distro",
+    "no installed distributions",
+    "no distributions",
+    "--list --online",
+    "-l -o",
+    "沒有已安裝",
+    "没有已安装",
+    "沒有安裝",
+    "没有安装",
+    "尚未安裝",
+];
+
 /// Whether a failed `wsl --list` only means "no distribution is installed". The sentence is translated, so this looks
 /// for what is not: the error code `DEFAULT_DISTRO_NOT_FOUND`, the `--list --online` / `--install` hint commands, and a
 /// few known translations. Anything that names the optional component, virtualization or an HCS/0x8037 error is a
@@ -544,22 +565,9 @@ pub fn says_no_distros(out: &Output) -> bool {
     if broken.iter().any(|b| lower.contains(b)) {
         return false;
     }
-    let marks = [
-        "default_distro_not_found",
-        "no_distro",
-        "no installed distributions",
-        "no distributions",
-        "--list --online",
-        "-l -o",
-        "--install",
-        "沒有已安裝",
-        "没有已安装",
-        "沒有安裝",
-        "没有安装",
-        "尚未安裝",
-    ];
+
     // A failing list that prints something and names no broken part is the localized "no installed distribution" sentence.
-    marks.iter().any(|m| lower.contains(m)) || !text.trim().is_empty()
+    NO_DISTRO_MARKS.iter().any(|m| lower.contains(m)) || !text.trim().is_empty()
 }
 
 /// What `enable_windows_feature` found.
@@ -638,6 +646,16 @@ impl Wsl {
         Ok(parse_list(&out.stdout_text()))
     }
 
+    /// True only when WSL positively says this distro is not there. Unlike `list`, an unexplained failure is "don't know".
+    pub fn surely_not_installed(&self, name: &SandboxName) -> bool {
+        let Ok(out) = self.run_call(Call::new(&["--list", "--verbose"])) else { return false };
+        if out.success() {
+            return !parse_list(&out.stdout_text()).iter().any(|d| d.name == name.as_str());
+        }
+        let text = format!("{}\n{}", out.stdout_text(), out.stderr_text()).to_lowercase();
+        says_no_distros(&out) && NO_DISTRO_MARKS.iter().any(|m| text.contains(m))
+    }
+
     /// Only the distros that are ours; everything else on the PC is not looked at again.
     pub fn list_ours(&self) -> Result<Vec<Distro>, WslError> {
         Ok(self.list()?.into_iter().filter(|d| valid_name(&d.name)).collect())
@@ -661,7 +679,7 @@ impl Wsl {
     pub fn install_distro_streaming(&self, name: &SandboxName, dir: &Path, on_line: &mut dyn FnMut(&str)) -> Result<(), WslError> {
         let dir = dir.to_string_lossy();
         let call = Call::new(&["--install", DISTRO_IMAGE, "--name", name.as_str(), "--location", &dir, "--no-launch"]);
-        self.run_call_streaming(call.timeout(LONG), on_line)?.ok().map(|_| ())
+        self.run_call_streaming(call.timeout(DOWNLOAD), on_line)?.ok().map(|_| ())
     }
 
     pub fn terminate(&self, name: &SandboxName) -> Result<(), WslError> {
@@ -684,7 +702,7 @@ impl Wsl {
 
     fn guest_call(name: &SandboxName, user: GuestUser, argv: &[&str]) -> Call {
         let mut args = vec!["-d", name.as_str(), "-u", user.as_str(), "--exec"];
-        if user == GuestUser::Pm {
+        if user != GuestUser::Root {
             args.extend_from_slice(PM_ENV);
         }
         args.extend_from_slice(argv);
@@ -1035,6 +1053,8 @@ pub struct PipeLimits {
 impl PipeLimits {
     /// The key relay: pieces of 64 KB of body (about 88 KB in base64).
     pub const RELAY: PipeLimits = PipeLimits { line_max: 256 * 1024, queue: 256 };
+    /// The web lend's relay: one CDP message of at most 1 MB per line (about 2 MB once JSON-escaped).
+    pub const CDP: PipeLimits = PipeLimits { line_max: 3 * 1024 * 1024, queue: 64 };
     /// The secret hub: one answer (a screen or a file) is on one line, up to about 4 MB, and the host asks one thing at a time.
     pub const HUB: PipeLimits = PipeLimits { line_max: 8 * 1024 * 1024, queue: 8 };
 }

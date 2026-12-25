@@ -13,11 +13,14 @@
 //! Non-Windows builds use `NoOs`: every call answers `Unsupported`.
 
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
 use super::{Hwnd, LendError, Result, WinInfo};
+
+/// How long after a web action of the bot a window coming to the front is still taken to be that action.
+const WEB_QUIET: Duration = Duration::from_secs(10);
 
 /// The page reads `potato_lend_list` again whenever this fires. No payload.
 pub const LEND_EVENT: &str = "potato://lend";
@@ -248,6 +251,9 @@ struct Entry<O: Os> {
     paused_seen: u8,
     /// The hide fix for a paused picture was already tried.
     fix_tried: bool,
+    /// Until then a window coming to the front is the bot's own page input (Chromium may activate its window for an input event sent over
+    /// the debug door), not the person: it is not a take over.
+    web_quiet_until: Option<Instant>,
 }
 
 impl<O: Os> Entry<O> {
@@ -355,10 +361,18 @@ impl<O: Os> Core<O> {
             picture_live: true,
             paused_seen: 0,
             fix_tried: false,
+            web_quiet_until: None,
         };
         let view = entry.view();
         self.entries.push(entry);
         Ok(view)
+    }
+
+    /// A web action of the bot is about to run: for a few seconds the app's window coming to the front is not the person.
+    pub fn quiet_for_web(&mut self, id: &str) -> Result<()> {
+        let i = self.at(id)?;
+        self.entries[i].web_quiet_until = Some(Instant::now() + WEB_QUIET);
+        Ok(())
     }
 
     pub fn bring_back(&mut self, id: &str) -> Result<()> {
@@ -550,7 +564,12 @@ impl<O: Os> Core<O> {
             let mut remove = !self.os.is_alive(self.entries[i].hwnd);
             let mut acts = Vec::new();
             while let Some(ev) = self.entries[i].border.poll() {
-                acts.push(action_for_mode(ev, self.entries[i].mode, self.entries[i].phase));
+                let mut act = action_for_mode(ev, self.entries[i].mode, self.entries[i].phase);
+                let by_bot = self.entries[i].web_quiet_until.is_some_and(|t| Instant::now() < t);
+                if act == Action::TakeOver && by_bot && matches!(ev, Ev::UserFocused | Ev::Foregrounded) {
+                    act = Action::Nothing;
+                }
+                acts.push(act);
                 match acts.last() {
                     Some(Action::Remove) => break,
                     Some(Action::HideMinimized) => {
@@ -856,6 +875,11 @@ impl Hub {
     /// The lease check. `Err(PersonHasControl)` when the person has the app or was asked to step in.
     pub fn bot_begin(&self, id: &str) -> Result<()> {
         self.begin(id).map(|_| ())
+    }
+
+    /// See `Core::quiet_for_web`: called right before the bot's web action runs.
+    pub fn quiet_for_web(&self, id: &str) -> Result<()> {
+        self.core.lock().quiet_for_web(id)
     }
 
     /// Take a new a11y snapshot (kept for `element`). Reading is allowed while the person has the app.

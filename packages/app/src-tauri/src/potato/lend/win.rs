@@ -170,7 +170,7 @@ fn build_info(h: HWND) -> WinInfo {
 }
 
 /// Full image path and elevation of a process. Empty path and `false` if it cannot be opened.
-fn process_info(pid: u32) -> (String, bool) {
+pub(super) fn process_info(pid: u32) -> (String, bool) {
     if pid == 0 {
         return (String::new(), false);
     }

@@ -33,7 +33,17 @@ afterEach(() => {
 
 const BOT = { name: 'Fish' };
 
-const app = (over: Partial<LentView> = {}): LentView => ({ id: 'a1', hwnd: 10, pid: 2, appName: 'LINE', title: 'LINE', mode: 'visible', phase: 'bot', reason: null, ...over });
+const app = (over: Partial<LentView> = {}): LentView => ({
+  id: 'a1',
+  hwnd: 10,
+  pid: 2,
+  appName: 'LINE',
+  title: 'LINE',
+  mode: 'visible',
+  phase: 'bot',
+  reason: null,
+  ...over,
+});
 
 const win = (over: Partial<WinInfo> = {}): WinInfo => ({
   hwnd: 7,
@@ -69,17 +79,30 @@ async function mount() {
 }
 
 const click = async (label: string, scope: HTMLElement | Document = host) => {
-  const button = buttonByText(scope as HTMLElement, label) ?? [...scope.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
+  const button =
+    buttonByText(scope as HTMLElement, label) ??
+    [...scope.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label);
   expect(button, `a button named ${label}`).toBeTruthy();
   await act(async () => button!.click());
   await act(async () => {});
 };
 
 const commandsNamed = (names: string[]) => invoke.mock.calls.map(([command]) => command).filter((command) => names.includes(command));
-const commands = () => invoke.mock.calls.map(([command, args]) => [command, args]).filter(([command]) => command !== 'potato_lend_list' && command !== 'potato_lend_thumbnail' && command !== 'potato_lend_candidates');
+const commands = () =>
+  invoke.mock.calls
+    .map(([command, args]) => [command, args])
+    .filter(
+      ([command]) =>
+        command !== 'potato_lend_list' &&
+        command !== 'potato_lend_thumbnail' &&
+        command !== 'potato_lend_candidates' &&
+        command !== 'potato_lend_web_list' &&
+        command !== 'potato_lend_web_kinds',
+    );
 
 /** The app names in the picker, in the order they are listed (the heading is not an app). */
-const pickerNames = (dialog: HTMLElement) => [...dialog.querySelectorAll('.ck-potato-lend-choice-text .ck-potato-lend-name')].map((el) => el.textContent);
+const pickerNames = (dialog: HTMLElement) =>
+  [...dialog.querySelectorAll('.ck-potato-lend-choice-text .ck-potato-lend-name')].map((el) => el.textContent);
 
 describe('the empty state', () => {
   it('says what the bot can use, and that it can be taken back at any time', async () => {
@@ -233,7 +256,15 @@ describe('the picker', () => {
   });
 
   it('lists known chat apps first, then the rest under "Other apps"', async () => {
-    answer([], [win({ hwnd: 1, app_name: 'Notepad' }), win({ hwnd: 2, app_name: 'Telegram' }), win({ hwnd: 3, app_name: 'Paint' }), win({ hwnd: 4, app_name: 'LINE' })]);
+    answer(
+      [],
+      [
+        win({ hwnd: 1, app_name: 'Notepad' }),
+        win({ hwnd: 2, app_name: 'Telegram' }),
+        win({ hwnd: 3, app_name: 'Paint' }),
+        win({ hwnd: 4, app_name: 'LINE' }),
+      ],
+    );
     await mount();
     await click('Lend an open app');
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -349,5 +380,234 @@ describe('the picker', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+});
+
+// ---- lending a web app (Electron or WebView2) ----
+
+const PREPARED = {
+  hwnd: 77,
+  kind: 'electron',
+  placed: true,
+  foreground_changed: false,
+  pages: [
+    { id: 'P1', title: 'Chat', url: 'app://chat', ok: true, main: true },
+    { id: 'P2', title: 'Popout', url: 'app://popout', ok: true, main: false },
+    { id: 'P3', title: 'Node page', url: 'app://node', ok: false, why: 'node', main: false },
+  ],
+};
+
+/** Like `answer`, plus the web commands: pid 1 is an Electron app; `restart` is what potato_lend_web_restart gives (or throws). */
+function answerWeb(opts: { list?: LentView[]; webList?: unknown[]; restart?: unknown; offer?: unknown } = {}) {
+  invoke.mockImplementation(async (command: string) => {
+    switch (command) {
+      case 'potato_lend_list':
+        return opts.list ?? [];
+      case 'potato_lend_candidates':
+        return [win({ hwnd: 7, pid: 1 }), win({ hwnd: 8, pid: 3, app_name: 'Notepad', title: 'Notepad' })];
+      case 'potato_lend_thumbnail':
+        return 'AAAA';
+      case 'potato_lend_web_kinds':
+        return { 1: 'electron' };
+      case 'potato_lend_web_list':
+        return opts.webList ?? [];
+      case 'potato_lend_web_restart':
+        if (opts.restart instanceof Error || (opts.restart && 'code' in (opts.restart as object))) throw opts.restart;
+        return opts.restart ?? PREPARED;
+      case 'potato_lend_web_start':
+        return app({ id: 'a1', hwnd: 77 });
+      case 'potato_lend_bring_back':
+        return opts.offer ?? null;
+      default:
+        return null;
+    }
+  });
+}
+
+async function pickLine() {
+  await mount();
+  await click('Lend an open app');
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  dialog.querySelector<HTMLInputElement>('input[value="7"]')!.click();
+  await act(async () => {});
+  return dialog;
+}
+
+describe('lending a web app', () => {
+  it('marks only the web app in the picker', async () => {
+    answerWeb();
+    await mount();
+    await click('Lend an open app');
+    const rows = [...document.querySelectorAll('.ck-potato-lend-choice')];
+    expect(rows.find((r) => r.textContent?.includes('LINE'))?.textContent).toContain(LEND_COPY.webBadge);
+    expect(rows.find((r) => r.textContent?.includes('Notepad'))?.textContent).not.toContain(LEND_COPY.webBadge);
+  });
+
+  it('names a web app by its window title, not the exe product name', async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'potato_lend_candidates') return [win({ hwnd: 7, pid: 1, app_name: 'Electron', title: 'Lab App' })];
+      if (command === 'potato_lend_web_kinds') return { 1: 'electron' };
+      return command === 'potato_lend_list' || command === 'potato_lend_web_list' ? [] : null;
+    });
+    await mount();
+    await click('Lend an open app');
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    dialog.querySelector<HTMLInputElement>('input[value="7"]')!.click();
+    await act(async () => {});
+    expect(buttonByText(dialog, 'Lend Lab App')).toBeTruthy();
+    expect(buttonByText(dialog, 'Lend Electron')).toBeFalsy();
+  });
+
+  it('a plain app is lent at once, a web app asks first and restarts nothing before the person says yes', async () => {
+    answerWeb();
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    expect(commandsNamed(['potato_lend_web_restart', 'potato_lend_start'])).toEqual([]);
+    expect(dialog.textContent).toContain('Restart LINE to lend it as a web app?');
+    expect(dialog.textContent).toContain('It opens in the same place');
+    expect(buttonByText(dialog, 'Restart and lend')).toBeTruthy();
+    expect(buttonByText(dialog, 'Lend as picture only')).toBeTruthy();
+  });
+
+  it('Lend as picture only starts the old picture lend and never restarts', async () => {
+    answerWeb();
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    await click('Lend as picture only', dialog);
+    expect(commands()).toContainEqual(['potato_lend_start', { hwnd: 7, mode: 'visible' }]);
+    expect(commandsNamed(['potato_lend_web_restart'])).toEqual([]);
+  });
+
+  it('Restart and lend shows the pages with the main window ticked, a Node page that cannot be ticked, and lends the ticked ones on the new window', async () => {
+    answerWeb();
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    await click('Restart and lend', dialog);
+    expect(commands()).toContainEqual(['potato_lend_web_restart', { hwnd: 7 }]);
+    const boxes = [...dialog.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([
+      [true, false],
+      [false, false],
+      [false, true],
+    ]);
+    expect(dialog.textContent).toContain(LEND_COPY.mainWindow);
+    expect(dialog.textContent).toContain(LEND_COPY.pageBlocked);
+    await act(async () => boxes[1].click());
+    await click('Lend LINE', dialog);
+    expect(commands()).toContainEqual(['potato_lend_web_start', { hwnd: 77, mode: 'visible', pageIds: ['P1', 'P2'] }]);
+  });
+
+  it('with nothing ticked it says so and lends nothing', async () => {
+    answerWeb();
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    await click('Restart and lend', dialog);
+    await act(async () => dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await click('Lend LINE', dialog);
+    expect(dialog.textContent).toContain('Tick at least one page.');
+    expect(commandsNamed(['potato_lend_web_start'])).toEqual([]);
+  });
+
+  it('a restart that failed with a window left offers the picture lend of that window', async () => {
+    answerWeb({ restart: { code: 'NO_DEBUG_PORT', message: 'x', hwnd: 9 } });
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    await click('Restart and lend', dialog);
+    expect(dialog.textContent).toContain('LINE could not be lent as a web app.');
+    await click('Lend as picture only', dialog);
+    expect(commands()).toContainEqual(['potato_lend_start', { hwnd: 9, mode: 'visible' }]);
+  });
+
+  it('a page that reaches Node says why it is picture only', async () => {
+    answerWeb({ restart: { code: 'NODE_ACCESS', message: 'x', hwnd: 9 } });
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    await click('Restart and lend', dialog);
+    expect(dialog.textContent).toContain(LEND_COPY.webFailedNode);
+  });
+
+  it('after a page that reaches Node the person can restart the app normally, and so can they from the page checklist', async () => {
+    answerWeb({ restart: { code: 'NODE_ACCESS', message: 'x', hwnd: 9 }, offer: null });
+    invoke.mockImplementation(async (command: string) => {
+      switch (command) {
+        case 'potato_lend_list':
+          return [];
+        case 'potato_lend_candidates':
+          return [win({ hwnd: 7, pid: 1 })];
+        case 'potato_lend_thumbnail':
+          return 'AAAA';
+        case 'potato_lend_web_kinds':
+          return { 1: 'electron' };
+        case 'potato_lend_web_list':
+          return [];
+        case 'potato_lend_web_restart':
+          throw { code: 'NODE_ACCESS', message: 'x', hwnd: 9 };
+        case 'potato_lend_web_abandon':
+          return { id: 'restart-9', app_name: 'LINE' };
+        default:
+          return null;
+      }
+    });
+    const dialog = await pickLine();
+    await click('Lend LINE', dialog);
+    expect(dialog.textContent).toContain(LEND_COPY.webReach);
+    await click('Restart and lend', dialog);
+    await click(LEND_COPY.restartNormally, dialog);
+    expect(commands()).toContainEqual(['potato_lend_web_abandon', { hwnd: 9 }]);
+    expect(commands()).toContainEqual(['potato_lend_web_restart_now', { id: 'restart-9', restart: true }]);
+  });
+
+  it('a lent web app shows the Web app label and what the bot did, and an app that is not a web app shows neither', async () => {
+    answerWeb({
+      list: [app({ id: 'a1' }), app({ id: 'a2', appName: 'Notepad' })],
+      webList: [{ id: 'a1', kind: 'electron', pages: ['Chat'], journal: ['clicked at 10, 20', 'typed 5 characters'] }],
+    });
+    await mount();
+    const rows = host.querySelectorAll('.ck-potato-lend-row');
+    expect(rows[0].textContent).toContain(LEND_COPY.webLabel);
+    expect(rows[0].textContent).toContain('What Fish did');
+    expect(rows[0].textContent).toContain('typed 5 characters');
+    expect(rows[1].textContent).not.toContain(LEND_COPY.webLabel);
+    expect(rows[1].textContent).not.toContain('What Fish did');
+  });
+
+  it('a web app is named by its window title, not by the runtime it runs on, and the Web app label is its own element', async () => {
+    answerWeb({
+      list: [app({ id: 'a1', appName: 'Electron', title: 'Lab App' })],
+      webList: [{ id: 'a1', kind: 'electron', pages: ['Main'], journal: [] }],
+    });
+    await mount();
+    const name = host.querySelector('.ck-potato-lend-name')!;
+    expect(name.firstChild?.textContent).toBe('Lab App');
+    expect(name.textContent).not.toContain('Electron');
+    expect(name.querySelector('.ck-potato-lend-badge')?.textContent).toBe(LEND_COPY.webLabel);
+  });
+
+  it('Stop on a web app offers to restart it normally; Restart now is the default and Later restarts nothing', async () => {
+    answerWeb({ list: [app({ id: 'a1' })], offer: { id: 'a1', app_name: 'LINE' } });
+    await mount();
+    await click('Bring back');
+    expect(host.textContent).toContain('Restart LINE normally?');
+    const now = buttonByText(host, 'Restart now')!;
+    expect(now.className).toContain('ck-btn--primary');
+    await click('Restart now');
+    expect(commands()).toContainEqual(['potato_lend_web_restart_now', { id: 'a1', restart: true }]);
+    expect(host.textContent).not.toContain('Restart LINE normally?');
+  });
+
+  it('Later restarts nothing', async () => {
+    answerWeb({ list: [app({ id: 'a1' })], offer: { id: 'a1', app_name: 'LINE' } });
+    await mount();
+    await click('Bring back');
+    await click('Later');
+    expect(commands()).toContainEqual(['potato_lend_web_restart_now', { id: 'a1', restart: false }]);
+    expect(host.textContent).not.toContain('Restart LINE normally?');
+  });
+
+  it('a plain Stop offers nothing', async () => {
+    answerWeb({ list: [app({ id: 'a1' })] });
+    await mount();
+    await click('Bring back');
+    expect(host.textContent).not.toContain('normally?');
   });
 });

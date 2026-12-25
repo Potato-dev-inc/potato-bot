@@ -84,6 +84,8 @@ pub mod mirror {
     pub fn reconcile(_: &[Lent]) {}
 }
 // S4
+// Lend an App as a web app (CDP through a filtering proxy).
+pub mod web;
 pub mod session;
 #[cfg(test)]
 mod session_tests;

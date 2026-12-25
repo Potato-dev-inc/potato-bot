@@ -96,6 +96,10 @@ pub struct SandboxView {
     pub reset_point_bytes: Option<u64>,
     /// State `incomplete` and the answers it started with are known, so "Continue setup" works (else only "Start over").
     pub can_continue: bool,
+    /// An unfinished computer is being kept (either one: `state` only speaks for the one in use).
+    pub kept: bool,
+    /// What the person chose last (from the unfinished computer's record, else the last set up since the app opened).
+    pub choices: Option<WizardAnswers>,
     pub install: InstallView,
 }
 
@@ -128,7 +132,7 @@ impl Events for NoEvents {
 // ---- the wizard's answers -------------------------------------------------------------------------
 
 /// What the setup wizard collected.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WizardAnswers {
     /// `ubuntu`, `zorin` (Ubuntu with the Zorin look) or `light`.
@@ -144,6 +148,16 @@ pub struct WizardAnswers {
 impl Default for WizardAnswers {
     fn default() -> Self {
         Self { look: String::new(), uses: Vec::new(), options: BTreeMap::new(), reset_point: true }
+    }
+}
+
+/// The wizard's answers behind a saved set up (an unfinished computer's record).
+pub(super) fn answers_of(options: InstallOptions) -> WizardAnswers {
+    WizardAnswers {
+        look: options.desktop.word().to_string(),
+        uses: options.addons,
+        options: options.options.into_iter().collect(),
+        reset_point: options.snapshot,
     }
 }
 
@@ -290,6 +304,8 @@ fn check_against_menu(menu: &[RecipeView], key: &str, value: &str) -> SbxResult<
 
 struct Inner {
     install: InstallView,
+    /// A stopped set up takes its record with it, so the wizard's answers are remembered here too.
+    last_answers: Option<WizardAnswers>,
     /// (token, asked at ms)
     feature_ask: Option<(String, i64)>,
     /// The person turned the feature on and Windows needs a restart; kept until the feature answers.
@@ -352,7 +368,7 @@ impl Manager {
             clock,
             mcp_root: Mutex::new(None),
             busy: AtomicBool::new(false),
-            inner: Mutex::new(Inner { install: InstallView::idle(), feature_ask: None, restart_asked: false }),
+            inner: Mutex::new(Inner { install: InstallView::idle(), last_answers: None, feature_ask: None, restart_asked: false }),
         })
     }
 
@@ -423,6 +439,8 @@ impl Manager {
             disk_bytes,
             has_reset_point,
             reset_point_bytes,
+            kept: install_idle && self.sandbox.resume_options().is_some(),
+            choices: self.sandbox.resume_options().map(answers_of).or_else(|| self.inner.lock().last_answers.clone()),
             can_continue: status.state == State::Incomplete && install_idle && self.sandbox.resume_options().is_some(),
             install,
         })
@@ -440,6 +458,7 @@ impl Manager {
     /// (and can read `status()` any time).
     pub fn start_install(self: &Arc<Self>, answers: &WizardAnswers) -> SbxResult<()> {
         let options = self.prepare_install(answers)?;
+        self.inner.lock().last_answers = Some(answers.clone());
         self.spawn_install(options)
     }
 
@@ -589,6 +608,13 @@ impl Manager {
         }
         let _lane = self.claim()?;
         let result = self.sandbox.remove_desktop(word);
+        self.after();
+        result
+    }
+
+    pub fn set_disk_aside(self: &Arc<Self>, name: &str) -> SbxResult<()> {
+        let _lane = self.claim()?;
+        let result = self.sandbox.set_disk_aside(name);
         self.after();
         result
     }

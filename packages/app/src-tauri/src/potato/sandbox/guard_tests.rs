@@ -132,6 +132,13 @@ fn the_sandbox_folder_writes_no_file_on_windows_and_deletes_nothing_recursively(
             if name == IMAGE_CACHE_EXCEPTION.0 && IMAGE_CACHE_EXCEPTION.1.contains(&needle) {
                 continue;
             }
+            // The one rename: `set_disk_aside` moves a left-over disk to `ext4.vhdx.old-<time>`, deleting nothing.
+            if name == "mod.rs" && needle == "fs::rename(" {
+                let renames = lines_with(&code, needle);
+                assert!(renames.len() == 1 && renames[0].contains("rename(&disk, &aside)"), "{name} renames something else");
+                assert!(code.contains("ext4.vhdx.old-"), "{name} renames to something else");
+                continue;
+            }
             assert!(!code.contains(needle), "{name} uses {needle}");
         }
         if name != "mod.rs" && name != IMAGE_CACHE_EXCEPTION.0 {

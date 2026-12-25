@@ -310,6 +310,22 @@ fn tick_applies_border_events() {
 }
 
 #[test]
+fn the_window_coming_to_the_front_during_a_web_action_is_not_the_person() {
+    let (fake, mut core) = setup();
+    let id = core.lend(10, Mode::Visible).unwrap().id;
+    core.bot_begin(&id).unwrap();
+    core.quiet_for_web(&id).unwrap();
+    push(&fake, 10, Ev::UserFocused);
+    push(&fake, 10, Ev::Foregrounded);
+    core.tick();
+    assert_eq!(core.view(&id).unwrap().phase, Phase::Bot, "the bot's own input is not a take over");
+    // the person's own tab click still takes the app at once
+    push(&fake, 10, Ev::TabClicked(Shown::Bot));
+    assert!(core.tick());
+    assert_eq!(core.view(&id).unwrap().phase, Phase::You);
+}
+
+#[test]
 fn target_gone_event_and_a_dead_window_drop_the_lend() {
     let (fake, mut core) = setup();
     core.lend(10, Mode::Hidden).unwrap();

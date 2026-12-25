@@ -66,6 +66,10 @@ export interface SandboxView {
   resetPointBytes: number | null;
   /** State `incomplete` (set up did not finish) and the answers it started with are known: "Continue setup" works. Else only "Start over". */
   canContinue: boolean;
+  /** An unfinished computer is being kept (either one; `state` only speaks for the one in use). */
+  kept?: boolean;
+  /** What the person chose last, so a set up that was stopped or failed is not asked again from the defaults. */
+  choices?: WizardAnswers | null;
   install: InstallView;
 }
 
@@ -134,6 +138,8 @@ export interface SandboxTransport {
   install(answers: WizardAnswers): Promise<void>;
   /** Carries on a set up that did not finish (state `incomplete`), with the answers it started with. Follow `onInstall`. */
   continueInstall(): Promise<void>;
+  /** Renames the disk left by a computer WSL no longer lists (nothing is deleted), so set up can start again. */
+  setDiskAside(computer: string): Promise<void>;
   /** Installs another OS into a sandbox that is already set up, then switches to it. Follow `onInstall`. */
   addOs(desktop: Look): Promise<void>;
   /** Switches the sandbox to an OS it already has installed. */
@@ -177,6 +183,7 @@ export const tauriSandboxTransport: SandboxTransport = {
   detect: () => invoke<Detected>('potato_sandbox_detect'),
   install: (answers) => invoke<void>('potato_sandbox_install', { answers }),
   continueInstall: () => invoke<void>('potato_sandbox_continue_install'),
+  setDiskAside: (computer) => invoke<void>('potato_sandbox_set_disk_aside', { computer }),
   addOs: (desktop) => invoke<void>('potato_sandbox_add_os', { desktop }),
   switchOs: (desktop) => invoke<void>('potato_sandbox_switch_os', { desktop }),
   removeOs: (desktop) => invoke<void>('potato_sandbox_remove_os', { desktop }),
@@ -417,6 +424,33 @@ export function answersOf(draft: Draft): WizardAnswers {
     options['daily.images'] = draft.images;
   }
   return { look: draft.look, uses, options, resetPoint: draft.resetPoint };
+}
+
+/** The draft behind earlier answers; what they do not say keeps the first draft's value. */
+export function draftFrom(first: Draft, { look, uses, options, resetPoint }: WizardAnswers): Draft {
+  if (look === 'panacea') return { ...first, look, resetPoint };
+  const list = (key: string) => options[key]?.split(',') ?? [];
+  return {
+    look,
+    coding: uses.includes('coding'),
+    daily: uses.includes('daily'),
+    languages: list('coding.languages'),
+    packageManager: options['coding.pkg'] ?? first.packageManager,
+    extras: list('coding.extras'),
+    media: options['daily.media'] ?? first.media,
+    images: options['daily.images'] ?? first.images,
+    resetPoint,
+  };
+}
+
+/** Why a set up failed, in the person's language where the sentence is one we know. */
+export function installFailure(message: string | undefined): string {
+  if (!message) return t('Set up did not finish.');
+  const refused = /download server does not have this file \(error (\d+)\)/.exec(message);
+  if (refused) return t('The download server does not have this file (error {code}). Update the app, or try again later.', { code: refused[1]! });
+  if (/NETWORK: |Failed to fetch|Temporary failure|Could not resolve/.test(message)) return t('The download did not get through. Check your internet connection, then press Try again.');
+  const step = /^Set up failed at "(.+?)": ([\s\S]*)$/.exec(message);
+  return step ? t('Set up failed at "{step}": {reason}', { step: t(step[1]!), reason: step[2]! }) : t(message);
 }
 
 /** `Python, Go and Rust`. */
@@ -676,6 +710,7 @@ export function fakeSandboxTransport(seed: FakeSandboxSeed = {}): FakeSandboxTra
         view.install = { ...view.install, cancelling: true };
         emitInstall();
       }),
+    setDiskAside: (computer) => log('setDiskAside', [computer], () => undefined),
     dismissInstall: () =>
       log('dismissInstall', [], () => {
         if (view.install.state !== 'running') view.install = emptyInstall();

@@ -243,6 +243,7 @@ impl Sandbox for Switch {
         fn root_shell(&self, command: &str, timeout: Duration) -> SbxResult<ShellOutput>;
         fn secret_config(&self, servers: &Value) -> SbxResult<()>;
         fn relay_ensure(&self, forward: Arc<dyn super::relay_pipe::Forward>) -> SbxResult<()>;
+        fn cdp_open(&self) -> SbxResult<Box<dyn super::wsl::Pipe>>;
         fn agent_run(&self, script: &str, timeout: Duration, cancel: &Arc<AtomicBool>) -> SbxResult<ShellOutput>;
         fn agent_home_remove(&self, image: &str) -> SbxResult<()>;
         fn read_file(&self, path: &str, max: usize) -> SbxResult<Vec<u8>>;
@@ -334,6 +335,12 @@ impl Sandbox for Switch {
         first.and(second)
     }
 
+    fn set_disk_aside(&self, name: &str) -> SbxResult<()> {
+        let _busy = self.begin()?;
+        let target = if name == Desktop::Panacea.distro().as_str() { &self.panacea } else { &self.main };
+        target.set_disk_aside(name)
+    }
+
     fn observe(&self) -> SbxResult<Observation> {
         self.idle()?;
         self.cur().observe()
@@ -355,6 +362,16 @@ impl Sandbox for Switch {
     fn browser(&self, args: &[String]) -> SbxResult<String> {
         self.idle()?;
         self.cur().browser(args)
+    }
+
+    fn reaches_own_loopback(&self, port: u16) -> SbxResult<bool> {
+        self.idle()?;
+        self.cur().reaches_own_loopback(port)
+    }
+
+    fn browser_lend(&self, token: &str, args: &[String]) -> SbxResult<String> {
+        self.idle()?;
+        self.cur().browser_lend(token, args)
     }
 
     fn browser_login(&self, stdin: Vec<u8>) -> SbxResult<String> {

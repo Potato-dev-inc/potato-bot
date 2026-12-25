@@ -2196,5 +2196,139 @@ class PayTest(unittest.TestCase):
                 self.assertEqual((seen, enter), ([], []))
 
 
+class LendModeTest(unittest.TestCase):
+    """A lent web app: no cookies, storage, uploads, navigation or saved logins, and nothing typed into a password box."""
+
+    def setUp(self):
+        patcher = patch.object(helper, "LEND", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_command(self, *argv):
+        out = []
+        with patch("builtins.print", side_effect=out.append), patch.object(helper, "wait_for_cdp") as wait:
+            code = helper.run(["pm-sbx-page-browser", *argv])
+        wait.assert_not_called()
+        return code, json.loads(out[0])
+
+    def test_an_unreadable_page_gets_a_lend_specific_error_not_the_close_other_windows_advice(self):
+        client = Mock()
+        client.call.side_effect = lambda method, *a, **k: {"targetInfos": [{"type": "page", "targetId": "T"}]} if method == "Target.getTargets" else {"sessionId": "S"}
+        with patch.object(helper, "ensure_world", side_effect=RuntimeError("blocked")):
+            with self.assertRaises(RuntimeError) as caught:
+                helper.attach_page(client)
+        self.assertIn("lent app", str(caught.exception))
+        self.assertNotIn("desktop tools", str(caught.exception))
+        self.assertNotIn("tab", str(caught.exception).lower())
+
+    def test_navigate_login_pay_and_forget_are_refused_before_anything_is_read_or_connected(self):
+        for command in ("navigate", "login", "pay", "forget"):
+            with self.subTest(command=command), patch.object(helper, "read_stdin_line", side_effect=AssertionError("read stdin")):
+                code, result = self.run_command(command, "{}")
+                self.assertEqual(code, 0)
+                self.assertEqual((result["ok"], result["code"]), (False, "LEND_REFUSED"))
+
+    def test_the_functions_refuse_too_when_called_directly(self):
+        client = Mock()
+        for call in (lambda: helper.navigate(client, "s", "https://example.test"), lambda: helper.upload(client, "s", "e1", ["/tmp/x"]),
+                     lambda: helper.forget_site(client, "s", {"origin": "https://example.test"}), lambda: helper.login(client, "s", {}),
+                     lambda: helper.pay(client, "s", {})):
+            with self.assertRaisesRegex(RuntimeError, "lent app"):
+                call()
+        client.call.assert_not_called()
+
+    def test_upload_and_saved_login_steps_are_refused_before_any_action(self):
+        for step in ({"kind": "upload", "ref": "e1", "paths": ["/tmp/a"]},
+                     {"kind": "fill", "ref": "e1", "text": "x", "origin": "https://login.example.test", "field": "password"}):
+            with self.subTest(step=step["kind"]), patch.object(helper, "ensure_helpers") as ensure:
+                with self.assertRaisesRegex(RuntimeError, "lent app"):
+                    helper.act(Mock(), "session", [step])
+                ensure.assert_not_called()
+
+    def test_click_fill_and_type_still_work(self):
+        with patch.object(helper, "ensure_helpers"), patch.object(helper, "snapshot", return_value={"ok": True}), \
+                patch.object(helper, "wait_for_action", return_value=True), patch.object(helper, "eval_json", side_effect=[True, {}]):
+            result = helper.act(Mock(), "session", [{"kind": "fill", "ref": "e1", "text": "hello"}])
+        self.assertEqual(result["completed"], 1)
+
+    def test_the_page_helper_refuses_a_password_box_for_fill_and_for_the_keys_of_a_type_step(self):
+        # the helper source is made at import: load a copy of the program the way the host starts it for a lent app
+        with patch.dict(os.environ, {"PM_SBX_LEND": "1"}):
+            lent = importlib.util.module_from_spec(spec)
+            loader.exec_module(lent)
+        self.assertIn("const LEND = false;", helper.EVAL_HELPERS)
+        source = lent.EVAL_HELPERS
+        self.assertIn("const LEND = true;", source)
+        self.assertEqual(source.count("notPassword(el);"), 2)
+        fill = source[source.index("    fill(ref, value, origin, field) {"):source.index("    fileInput(ref, count)")]
+        keys = source[source.index("    focusForKeys(ref, whole = true) {"):source.index("    focusHolds()")]
+        self.assertIn("notPassword(el);", fill)
+        self.assertIn("notPassword(el);", keys)
+        self.assertLess(keys.index("notPassword(el);"), keys.index("el.readOnly"))
+
+    def test_a_password_refusal_is_settled_so_nothing_is_reported_as_half_done(self):
+        client = Mock()
+        client.call.side_effect = [{}, {"result": {"value": True}},
+                                   {"exceptionDetails": {"text": "Uncaught", "exception": {
+                                       "description": "Error: Refused: The bot may not type into a password box of a lent app.\n at"}}}]
+        with patch.object(helper, "ensure_helpers"):
+            result = helper.act(client, "session", [{"kind": "fill", "ref": "e1", "text": "x"}])
+        self.assertEqual((result["ok"], result["uncertain"]), (False, False))
+        self.assertIn("password box", result["error"])
+
+    def run_in_page(self, call):
+        """Runs the page-side helpers (lend mode on) in node against a stub page and one fake password box; skipped when node is missing."""
+        import shutil
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed")
+        js = helper.EVAL_HELPERS.replace("const LEND = false;", "const LEND = true;")
+        self.assertIn("const LEND = true;", js)
+        script = (
+            "globalThis.window = globalThis; class HTMLElement {} class HTMLInputElement extends HTMLElement {} class HTMLSelectElement extends HTMLElement {}\n"
+            "globalThis.HTMLElement = HTMLElement; globalThis.HTMLInputElement = HTMLInputElement; globalThis.HTMLSelectElement = HTMLSelectElement;\n"
+            "globalThis.MutationObserver = class { observe() {} }; globalThis.document = {};\n"
+            "const box = new HTMLInputElement(); box.type = 'password'; box.readOnly = false; box.focus = () => { throw new Error('focused'); };\n"
+            + js + "\nconst api = window.__pmSbxPageBrowser; api.resolve = () => box;\n"
+            "try { " + call + "; console.log('ran'); } catch (e) { console.log(String(e.message)); }\n"
+        )
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "page.js"
+            path.write_text(script, encoding="utf-8")
+            out = subprocess.run([node, str(path)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.strip()
+
+    def test_a_fill_or_key_step_on_a_password_box_is_refused_in_the_page_before_anything_is_typed(self):
+        self.assertIn("Refused: The bot may not type into a password box", self.run_in_page("api.fill('e1', 'fake-secret')"))
+        self.assertIn("Refused: The bot may not type into a password box", self.run_in_page("api.focusForKeys('e1')"))
+
+    def test_the_connect_sends_the_token_as_a_header_and_never_in_the_address(self):
+        sent = []
+        sock = Mock()
+        sock.sendall.side_effect = sent.append
+        key = helper.base64.b64encode(b"k" * 16).decode()
+        accept = helper.base64.b64encode(helper.hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        sock.recv.side_effect = [b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n"]
+        fake_token = "fake-" + "token-" + "abc123"
+        with patch.object(helper, "LEND_TOKEN", fake_token), patch.object(helper.socket, "create_connection", return_value=sock), \
+                patch.object(helper.os, "urandom", return_value=b"k" * 16):
+            helper.CdpClient("ws://127.0.0.1:9330/devtools/browser/lend").connect()
+        request = sent[0].decode()
+        self.assertIn(f"X-Pm-Token: {fake_token}\r\n", request)
+        self.assertNotIn(fake_token, request.split("\r\n")[0])
+
+    def test_the_token_is_read_from_stdin_and_the_environment_is_not_used(self):
+        fake_token = "fake-" + "token-" + "def456"
+        with patch.dict(os.environ, {"PM_SBX_CDP_TOKEN": "env-" + "token"}), patch.object(helper, "read_stdin_line", return_value=fake_token + "\n"), \
+                patch.object(helper, "cdp_port", side_effect=RuntimeError("stop here")):
+            try:
+                helper.run(["tool", "snapshot"])
+            except RuntimeError:
+                pass
+        self.assertEqual(helper.LEND_TOKEN, fake_token)
+
+
 if __name__ == "__main__":
     unittest.main()

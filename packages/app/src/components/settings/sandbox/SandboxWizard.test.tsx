@@ -334,6 +334,70 @@ describe('the progress', () => {
     expect(calls(fake, 'dismissInstall')).toHaveLength(1);
   });
 
+  it('a failed set up that kept the computer says so, and Try again carries on', async () => {
+    const { fake, host: h } = await installing();
+    await act(async () => {
+      fake.failInstall('Set up failed at "Installing the desktop and tools": NETWORK: Desktop base failed (exit 100): E: Failed to fetch http://x/y.deb');
+      fake.patch({ state: 'incomplete', canContinue: true });
+    });
+    await settle();
+    expect(h.querySelector('[role="alert"]')?.textContent).toBe('The download did not get through. Check your internet connection, then press Try again.');
+    expect(hasText(h, 'Nothing is left half-made.')).toBe(false);
+    expect(hasText(h, 'What is already done is kept.')).toBe(true);
+    await click(buttonByText(h, 'Try again'));
+    await settle();
+    expect(calls(fake, 'continueInstall')).toHaveLength(1);
+    expect(calls(fake, 'install')).toHaveLength(1);
+    expect(h.querySelector('[role="progressbar"]')).toBeTruthy();
+  });
+
+  it('stopping a carried-on set up keeps the computer, and Try again carries on', async () => {
+    const { fake, host: h } = await installing();
+    await act(async () => {
+      fake.pushInstall({ state: 'cancelled', percent: 30 });
+      fake.patch({ state: 'incomplete', canContinue: true });
+    });
+    await settle();
+    expect(hasText(h, 'Nothing is left behind.')).toBe(false);
+    expect(hasText(h, 'What is already done is kept.')).toBe(true);
+    await click(buttonByText(h, 'Try again'));
+    await settle();
+    expect(calls(fake, 'continueInstall')).toHaveLength(1);
+  });
+
+  it('a failed first Panacea that is kept says so, and Try again starts from the summary', async () => {
+    const { fake, host: h } = await installing();
+    await act(async () => {
+      fake.failInstall('Set up failed at "Checking it starts safely": x');
+      fake.patch({ kept: true });
+    });
+    await settle();
+    expect(hasText(h, 'What is already done is kept.')).toBe(true);
+    await click(buttonByText(h, 'Try again'));
+    await settle();
+    expect(calls(fake, 'continueInstall')).toHaveLength(0);
+    expect(calls(fake, 'remove')).toHaveLength(0);
+    expect(step(h)).toBe('summary');
+  });
+
+  it('opens with what the person chose last, not the defaults', async () => {
+    const { host: h } = await mount({ status: { choices: { look: 'light', uses: ['daily'], options: { 'daily.media': 'mpv' }, resetPoint: false } } });
+    expect(h.querySelector<HTMLInputElement>('input[name="sbx-look"]:checked')!.parentElement!.textContent).toContain('Light');
+  });
+
+  it('a left-over disk offers to rename it, not Try again', async () => {
+    const { fake, host: h } = await installing();
+    await act(async () => fake.failInstall('Set up failed at "Checking the name is free": LEFTOVER_DISK unknown pm-sbx-main: x'));
+    await settle();
+    expect(hasText(h, 'It may hold your files.')).toBe(true);
+    expect(hasText(h, 'LEFTOVER_DISK')).toBe(false);
+    expect(buttonByText(h, 'Try again')).toBeFalsy();
+    await click(buttonByText(h, 'Rename the old disk and set up again'));
+    await settle();
+    expect(calls(fake, 'setDiskAside')).toHaveLength(1);
+    expect(step(h)).toBe('summary');
+  });
+
   it('a stopped set up says nothing is left behind', async () => {
     const { fake, host: h } = await installing();
     await act(async () => fake.pushInstall({ state: 'cancelled', percent: 30 }));

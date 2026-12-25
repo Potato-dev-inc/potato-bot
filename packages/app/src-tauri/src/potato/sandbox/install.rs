@@ -45,7 +45,9 @@ use super::lifecycle::{Lifecycle, GUEST_SHARE};
 use parking_lot::Mutex;
 use super::wsl::{GuestUser, SandboxName, Wsl, WslError};
 
-const APPLY_TIMEOUT: Duration = Duration::from_secs(90 * 60);
+/// A backstop only: the guest gives up on a stall by itself, and Cancel stops it at once. A desktop set up at 150 KB/s
+/// downloads for about 3 hours.
+const APPLY_TIMEOUT: Duration = Duration::from_secs(8 * 60 * 60);
 const COPY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const PROGRESS_TEXT_CHARS: usize = 200;
 /// The short `/etc/wsl.conf` for the install (a file of the guest archive).
@@ -812,6 +814,10 @@ pub fn run(
         // The step failed because we killed it: that is a cancel, not a failure.
         outcome = Err(InstallError::Cancelled);
     }
+    if !created && options.resume && matches!(outcome, Err(InstallError::Cancelled)) {
+        // Killing wsl.exe is not proof that everything inside stopped: end the distro, so nothing keeps the dpkg lock.
+        let _ = env.wsl.terminate(&options.name);
+    }
     if created && outcome.is_err() {
         // A cancel takes our new distro away, so a retry starts clean. Any other failure after the distro exists keeps
         // it and its record (still "not finished"), so "Continue setup" can carry on. Before the distro is registered
@@ -926,6 +932,13 @@ fn run_steps(
                 }
                 Step::CheckFree => match env.wsl.is_installed(name) {
                     Ok(true) => return Err(InstallError::AlreadyInstalled),
+                    // WSL can answer "no such distro" while it is only unwell. Its disk on Windows says otherwise: never
+                    // set up over it, or a failure or Stop would unregister the person's computer.
+                    Ok(false) if env.layout.distro_dir(name).join("ext4.vhdx").exists() => {
+                        // The wizard reads the marker, explains, and offers to set the disk aside (never delete it).
+                        let kind = if env.records.load(name).is_some_and(|r| !r.done) { "unfinished" } else { "unknown" };
+                        return Err(step_error(step, format!("LEFTOVER_DISK {kind} {name}: a computer's disk is already on this PC")));
+                    }
                     Ok(false) => {}
                     // `--status` can answer while the virtual machine cannot start yet (a restart is pending).
                     // That is the feature, not a broken step.

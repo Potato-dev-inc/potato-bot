@@ -1,0 +1,296 @@
+#!/usr/bin/python3 -I
+# Puppet Master: the root program that lets the page tool in the sandbox drive a lent web app without any port on the PC being reachable. Written for this repo (no upstream code).
+"""Started by the Windows host with `wsl -u root --exec python3 -I /usr/local/sbin/pm-sbx-cdp-relay` and spoken to over that process's
+stdin and stdout, one JSON object per line. It is a tiny CDP "browser" on 127.0.0.1:PM_SBX_CDP_PORT (default 9330): /json/version over
+HTTP, then one websocket for each client, and each client is one host `conn`. It checks nothing itself: the host holds the token, the
+method allowlist and the picked pages. This program never sees the app.
+
+Frames, one CDP message per line, 1 MB at most:
+  to host    {"t":"ready"} once, when it listens; then {"t":"open","conn","token"} when a client connects (the token is its X-Pm-Token header),
+             {"t":"msg","conn","data"} for each message the client sends, {"t":"close","conn"} when the client is gone
+  from host  {"t":"msg","conn","data"} {"t":"close","conn","why"}   (a close shuts the client's connection at once)
+
+When stdin closes (the host went away, the sandbox stopped, Stop lending) this exits. It opens no file and logs nothing. Started as root
+only to be sure of its place: once it has bound the port it gives root up (user and group 65534, no other groups). A client that sends an
+Origin header (a web page in the sandbox) is refused, and at most MAX_CONNECTIONS clients are served at once.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+import threading
+
+HOST = "127.0.0.1"
+PORT = 9330
+MAX_MESSAGE = 1 << 20
+MAX_CONNECTIONS = 8
+HANDSHAKE_SECONDS = 10
+NOBODY = 65534
+# The only account that may connect: the page tool of a lend runs as it, and the bot's own shell cannot become it.
+LEND_USER = "pm-lend"
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+class Closed(Exception):
+    pass
+
+
+def recv_exact(sock, count):
+    data = b""
+    while len(data) < count:
+        piece = sock.recv(count - len(data))
+        if not piece:
+            raise Closed()
+        data += piece
+    return data
+
+
+def ws_send(sock, payload, opcode=1):
+    n = len(payload)
+    head = bytearray([0x80 | opcode])
+    if n < 126:
+        head.append(n)
+    elif n < 65536:
+        head += bytes([126]) + struct.pack("!H", n)
+    else:
+        head += bytes([127]) + struct.pack("!Q", n)
+    sock.sendall(bytes(head) + payload)
+
+
+def read_message(sock, pong):
+    """The next text message of a client, or Closed. `pong(payload)` answers a ping."""
+    data = b""
+    while True:
+        h = recv_exact(sock, 2)
+        fin, opcode, length = h[0] & 0x80, h[0] & 0x0F, h[1] & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", recv_exact(sock, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", recv_exact(sock, 8))[0]
+        if length > MAX_MESSAGE:
+            raise Closed()
+        mask = recv_exact(sock, 4) if h[1] & 0x80 else b"\0\0\0\0"
+        payload = recv_exact(sock, length)
+        if h[1] & 0x80:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        if opcode == 8:
+            raise Closed()
+        if opcode == 9:
+            pong(payload)
+            continue
+        if opcode == 0xA:
+            continue
+        data += payload
+        if len(data) > MAX_MESSAGE:
+            raise Closed()
+        if fin:
+            return data
+
+
+def tcp_owner(client_port, server_port, table="/proc/net/tcp"):
+    """The uid that owns the client end of a loopback connection (read from the kernel's table), or None. Loopback only."""
+    local = "0100007F:%04X" % client_port
+    remote = "0100007F:%04X" % server_port
+    try:
+        with open(table, encoding="ascii") as f:
+            next(f, None)
+            for line in f:
+                p = line.split()
+                if len(p) > 7 and p[1] == local and p[2] == remote:
+                    return int(p[7])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+class Relay:
+    def __init__(self, out, host=HOST, port=PORT, allowed_uid=None, owner_of=None):
+        self.out = out
+        # None means anybody (tests only); the program itself always sets it.
+        self.allowed_uid = allowed_uid
+        self.owner_of = owner_of or (lambda sock: tcp_owner(sock.getpeername()[1], self.port))
+        self.host = host
+        self.port = port
+        self.write_lock = threading.Lock()
+        self.table_lock = threading.Lock()
+        self.conns = {}
+        self.counter = 0
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.server = None
+
+    def send(self, frame):
+        line = json.dumps(frame, separators=(",", ":")) + "\n"
+        with self.write_lock:
+            self.out.write(line)
+            self.out.flush()
+
+    def bind(self):
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((self.host, self.port))
+        server.listen(8)
+        self.port = server.getsockname()[1]
+        self.server = server
+
+    def accept_loop(self):
+        while True:
+            sock, _ = self.server.accept()
+            # Only the lend's own account. Anything else (the bot's shell, a program it left running, a connection forwarded from
+            # Windows) is cut off before a byte is read; an answer that cannot be told is a refusal.
+            if self.allowed_uid is not None and not self.is_lend_peer(sock):
+                sock.close()
+                continue
+            # One thread a client, with a cap: a client that opens many cannot make this program grow without end.
+            if not self.slots.acquire(blocking=False):
+                sock.close()
+                continue
+            threading.Thread(target=self.client, args=(sock,), daemon=True).start()
+
+    def is_lend_peer(self, sock):
+        try:
+            return self.owner_of(sock) == self.allowed_uid
+        except OSError:
+            return False
+
+    def client(self, sock):
+        try:
+            sock.settimeout(HANDSHAKE_SECONDS)
+            raw = b""
+            while b"\r\n\r\n" not in raw:
+                piece = sock.recv(4096)
+                if not piece or len(raw) > 16384:
+                    return
+                raw += piece
+            lines = raw.split(b"\r\n\r\n")[0].decode("latin1").split("\r\n")
+            parts = lines[0].split(" ")
+            if len(parts) < 2 or parts[0] != "GET":
+                return
+            path = parts[1]
+            headers = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    name, value = line.split(":", 1)
+                    headers[name.strip().lower()] = value.strip()
+            if headers.get("upgrade", "").lower() == "websocket":
+                self.websocket(sock, headers)
+            else:
+                self.http(sock, path)
+        except (OSError, ValueError, Closed):
+            pass
+        finally:
+            self.slots.release()
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def http(self, sock, path):
+        if path.split("?")[0] in ("/json/version", "/json/version/"):
+            body = json.dumps({"Browser": "lend-relay/0", "Protocol-Version": "1.3", "webSocketDebuggerUrl": f"ws://{HOST}:{self.port}/devtools/browser/lend"}).encode()
+            status = "200 OK"
+        else:
+            body = b"{}"
+            status = "404 Not Found"
+        sock.sendall(f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+
+    def websocket(self, sock, headers):
+        key = headers.get("sec-websocket-key", "")
+        # A web page in the sandbox always sends Origin; the page tool never does.
+        if "origin" in headers or not key:
+            sock.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        accept = base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
+        sock.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n").encode())
+        sock.settimeout(None)
+        send_lock = threading.Lock()
+
+        def locked_send(payload, opcode=1):
+            with send_lock:
+                ws_send(sock, payload, opcode)
+
+        with self.table_lock:
+            self.counter += 1
+            number = self.counter
+            self.conns[number] = (sock, locked_send)
+        self.send({"t": "open", "conn": number, "token": headers.get("x-pm-token", "")[:256]})
+        try:
+            while True:
+                self.send({"t": "msg", "conn": number, "data": read_message(sock, lambda p: locked_send(p, 0xA)).decode("utf-8")})
+        except (OSError, ValueError, Closed):
+            pass
+        finally:
+            with self.table_lock:
+                self.conns.pop(number, None)
+            self.send({"t": "close", "conn": number})
+
+    def feed(self, line):
+        try:
+            frame = json.loads(line)
+            number = frame["conn"]
+            kind = frame["t"]
+        except (ValueError, KeyError, TypeError):
+            return
+        with self.table_lock:
+            entry = self.conns.get(number)
+        if entry is None:
+            return
+        sock, locked_send = entry
+        try:
+            if kind == "msg":
+                locked_send(str(frame.get("data", "")).encode("utf-8"))
+            elif kind == "close":
+                # close() alone does not wake the thread reading this client; shutdown() does.
+                sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def read_loop(self, stream, on_eof):
+        for line in stream:
+            self.feed(line)
+        on_eof()
+
+
+def give_up_root():
+    """The port is bound; nothing after this needs root. Order matters: groups, then group, then user."""
+    os.setgroups([])
+    os.setgid(NOBODY)
+    os.setuid(NOBODY)
+
+
+def main():
+    if getattr(os, "geteuid", lambda: -1)() != 0:
+        print("pm-sbx-cdp-relay: must run as root", file=sys.stderr)
+        return 77
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, lambda *_: os._exit(0))
+    try:
+        port = int(os.environ.get("PM_SBX_CDP_PORT", PORT))
+    except ValueError:
+        port = PORT
+    import pwd
+
+    try:
+        lend_uid = pwd.getpwnam(LEND_USER).pw_uid
+    except KeyError:
+        print("pm-sbx-cdp-relay: no " + LEND_USER + " account", file=sys.stderr)
+        return 79
+    relay = Relay(sys.stdout, port=port, allowed_uid=lend_uid)
+    relay.bind()
+    try:
+        give_up_root()
+    except OSError:
+        print("pm-sbx-cdp-relay: could not give up root", file=sys.stderr)
+        return 78
+    relay.send({"t": "ready"})
+    threading.Thread(target=relay.accept_loop, daemon=True).start()
+    relay.read_loop(sys.stdin, lambda: os._exit(0))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

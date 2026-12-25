@@ -685,6 +685,8 @@ impl Lifecycle {
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-mcp-hub > /usr/local/bin/pm-sbx-mcp-hub && chmod 0755 /usr/local/bin/pm-sbx-mcp-hub\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-secret-hub > /usr/local/sbin/pm-sbx-secret-hub && chmod 0750 /usr/local/sbin/pm-sbx-secret-hub\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-key-relay > /usr/local/sbin/pm-sbx-key-relay && chmod 0750 /usr/local/sbin/pm-sbx-key-relay\n\
+             tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-cdp-relay > /usr/local/sbin/pm-sbx-cdp-relay && chmod 0750 /usr/local/sbin/pm-sbx-cdp-relay\n\
+             getent group pm-lend >/dev/null 2>&1 || groupadd --system --gid 59998 pm-lend; id -u pm-lend >/dev/null 2>&1 || useradd --system --uid 59998 --gid 59998 --no-create-home --shell /usr/sbin/nologin pm-lend\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-limits > /usr/local/sbin/pm-sbx-limits && chmod 0750 /usr/local/sbin/pm-sbx-limits\n\
              tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-acp-tools > /usr/local/sbin/pm-sbx-acp-tools && chmod 0750 /usr/local/sbin/pm-sbx-acp-tools\n\
              install -d -m 0755 /usr/local/lib/pm-acp && tr -d '\\r' < {GUEST_SHARE}/control/pm-sbx-bot-tools > /usr/local/lib/pm-acp/pm-sbx-bot-tools && chmod 0755 /usr/local/lib/pm-acp/pm-sbx-bot-tools\n\

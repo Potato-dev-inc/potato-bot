@@ -205,7 +205,7 @@ impl FakeGuest {
         let mut argv: Vec<&str> = call.args[at + 1..].iter().map(String::as_str).collect();
         // The gate guarantees a call as pm starts with the sandbox display and without the WSLg variables; the guest
         // program then sees exactly its own argv.
-        if matches!(&call.verb, Verb::Guest { user: GuestUser::Pm, .. }) {
+        if matches!(&call.verb, Verb::Guest { user: GuestUser::Pm | GuestUser::Lend, .. }) {
             assert!(argv.starts_with(PM_ENV), "a call as pm reached the guest without the environment: {argv:?}");
             argv.drain(..PM_ENV.len());
         }
@@ -306,6 +306,8 @@ impl FakeGuest {
                 ok(if st.quiet_reply.is_empty() { b"{\"ok\": true}".to_vec() } else { st.quiet_reply.clone().into_bytes() })
             }
             ["/usr/bin/python3", "-I", script, ..] if script.ends_with("pm-sbx-page-browser") => ok(b"{\"ok\":true}".to_vec()),
+            ["/usr/bin/python3", "-I", "-c", code, _port] if code.contains("connect_ex") => ok(b"shut\n".to_vec()),
+            ["PM_SBX_LEND=1", _, "/usr/bin/python3", "-I", script, ..] if script.ends_with("pm-sbx-page-browser") => ok(b"{\"ok\":true}".to_vec()),
             _ => panic!("the fake guest was asked for something it does not know: {joined}"),
         }
     }

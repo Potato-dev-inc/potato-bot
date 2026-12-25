@@ -417,6 +417,17 @@
   color: var(--label);
   overflow-wrap: anywhere;
 }
+.cockpit .ck-potato-lend-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--label);
+  background: var(--fill-hover);
+  border: 1px solid var(--sep);
+  border-radius: 999px;
+}
 .cockpit .ck-potato-lend-state {
   margin: 2px 0 0;
   font-size: 12px;

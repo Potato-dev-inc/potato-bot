@@ -501,6 +501,27 @@ fn act(app: &str, action: &AppAction) -> Result<Value, CallError> {
     Ok(json!({ "ok": true, "done": done, "app": { "id": view.id, "name": view.app_name }, "note": "Call app_observe to see what changed." }))
 }
 
+/// What the bot is told when it reaches for the picture tools on an app that is lent as a web app.
+const USE_BROWSER_TOOLS: &str = "That app is lent as a web app, so app_observe and app_act do not drive it. Use browser_snapshot to read it and browser_act to click and type, with app set to its id or name.";
+
+fn web_lend_refusal(web: &super::lend::web::proxy::Hub, view: &LentView) -> Result<(), CallError> {
+    if web.has_lend(&view.id) {
+        return Err(CallError::new("USE_BROWSER_TOOLS", USE_BROWSER_TOOLS));
+    }
+    Ok(())
+}
+
+/// The list answer says which apps are web lends and how to use them.
+fn mark_web_lends(out: &mut Value, web: &super::lend::web::proxy::Hub) {
+    let Some(rows) = out.get_mut("apps").and_then(Value::as_array_mut) else { return };
+    for row in rows {
+        if row.get("id").and_then(Value::as_str).is_some_and(|id| web.has_lend(id)) {
+            row["web"] = json!(true);
+            row["use"] = json!("browser_snapshot / browser_act with app");
+        }
+    }
+}
+
 impl Calls {
     /// Runs `app_observe` / `app_act`. Not the sandbox: no VM, no screen lease, no `Sandbox` switch.
     pub(super) fn run_app_call(&self, gates: Gates, ctx: &Context, tool: Tool, args: &Value) -> Result<Value, CallError> {
@@ -515,15 +536,24 @@ impl Calls {
         }
         let request = super::sandbox_calls::validate(tool, args, None, &Default::default())?;
         let now = self.host.now_ms();
+        let web = super::lend::web::proxy::global();
         let mut answer = match request {
             Request::AppObserve { app, image } => {
+                // A web lend is driven through its page (browser_snapshot / browser_act with `app`), whatever tool the model reached for.
+                if let Some(name) = app.as_deref() {
+                    let apps = hub().list();
+                    web_lend_refusal(&web, resolve(&apps, name)?)?;
+                }
                 self.spend(ctx, now, 1)?;
-                observe(app.as_deref(), image, ctx.want_image)?
+                let mut out = observe(app.as_deref(), image, ctx.want_image)?;
+                mark_web_lends(&mut out, &web);
+                out
             }
             Request::AppAct { app, action } => {
                 // Refuse before the day's cap is spent when the person has the app or it is not lent.
                 let apps = hub().list();
                 let view = resolve(&apps, &app)?;
+                web_lend_refusal(&web, view)?;
                 if matches!(view.phase, Phase::You | Phase::NeedsYou) {
                     return Err(map_error(LendError::PersonHasControl));
                 }
@@ -532,6 +562,61 @@ impl Calls {
             }
             _ => return Err(CallError::new("UNKNOWN_TOOL", "There is no such app tool.")),
         };
+        super::sandbox_calls::redact(&mut answer);
+        Ok(answer)
+    }
+}
+
+impl Calls {
+    /// `browser_snapshot` / `browser_act` with an `app`: the bot drives a lent WEB app's page through the proxy
+    /// (`lend/web`). Same gates as the other app tools (Potato Bot on, the owner's chat, the Lend an App Labs switch) plus the
+    /// computer's own switch, because the page tool runs in it. The lease first: the person holding the app stops an action
+    /// before anything is spent (reading still works).
+    pub(super) fn run_web_call(&self, port: Option<&super::sandbox_calls::Port>, gates: Gates, ctx: &Context, tool: Tool, args: &Value, app: &str) -> Result<Value, CallError> {
+        if !gates.bot_on {
+            return Err(CallError::new("POTATO_OFF", "Potato Bot is switched off."));
+        }
+        if !super::rules::tool_access(ctx.trust).sandbox {
+            return Err(CallError::new("TOOL_NOT_ALLOWED", "This chat may not use the owner's apps."));
+        }
+        if !super::live::lend_labs_on() {
+            return Err(CallError::new("LEND_OFF", "Lending apps is switched off. Turn on Lend an App in Settings > General > Labs."));
+        }
+        if !gates.sandbox_on {
+            return Err(CallError::new("SANDBOX_OFF", "The bot's computer is switched off. Turn on Sandbox in Settings > General > Labs."));
+        }
+        let request = super::sandbox_calls::validate(tool, args, None, &Default::default())?;
+        let apps = hub().list();
+        let view = resolve(&apps, app)?.clone();
+        let id = view.id.clone();
+        self.web_call_for(port, ctx, &view, &super::lend::web::proxy::global(), &request, &|| hub().bot_begin(&id).and_then(|_| hub().quiet_for_web(&id)).map_err(map_error))
+    }
+
+    /// The rest of `run_web_call` for a resolved app: lend check, lease, the day's cap, then the page tool through the proxy.
+    /// `begin` takes the app's lease for the bot (an action only).
+    pub(super) fn web_call_for(&self, port: Option<&super::sandbox_calls::Port>, ctx: &Context, view: &LentView, web: &super::lend::web::proxy::Hub, request: &Request, begin: &dyn Fn() -> Result<(), CallError>) -> Result<Value, CallError> {
+        if !web.has_lend(&view.id) {
+            return Err(CallError::new("NOT_A_WEB_APP", "NOT_A_WEB_APP: that app is lent as a picture only. Use app_observe and app_act for it."));
+        }
+        let Some(port) = port else {
+            return Err(CallError::new("SANDBOX_NOT_SET_UP", "The bot's computer is not set up yet. Set it up in Settings > Potato Bot."));
+        };
+        let (argv, acts) = match request {
+            Request::Snapshot => (super::sandbox::browser::snapshot_args(), false),
+            Request::BrowserAct { actions } => (super::sandbox::browser::act_args(actions)?, true),
+            _ => return Err(CallError::new("UNKNOWN_TOOL", "There is no such app tool.")),
+        };
+        if acts && matches!(view.phase, Phase::You | Phase::NeedsYou) {
+            return Err(map_error(LendError::PersonHasControl));
+        }
+        self.spend(ctx, self.host.now_ms(), request.cost())?;
+        if acts {
+            begin()?;
+        }
+        let mut answer = super::lend::web::tool::run_page_tool(web, &*port.sandbox, &view.id, &ctx.bot, &argv)?;
+        if let Some(map) = answer.as_object_mut() {
+            map.insert("app".into(), json!({ "id": view.id, "name": view.app_name, "web": true }));
+        }
         super::sandbox_calls::redact(&mut answer);
         Ok(answer)
     }

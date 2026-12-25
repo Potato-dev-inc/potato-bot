@@ -39,6 +39,9 @@ pub mod screen_serve;
 pub mod manager;
 pub mod acp_open;
 pub mod relay_pipe;
+
+/// Where the web lend's relay program is installed in the computer (it listens on `lend::web::RELAY_PORT`).
+pub const CDP_RELAY_PATH: &str = "/usr/local/sbin/pm-sbx-cdp-relay";
 pub mod secret_hub;
 pub mod secrets;
 pub mod switch;
@@ -199,6 +202,10 @@ pub trait Sandbox: Send + Sync {
     fn reset(&self, snapshot: &str) -> SbxResult<()>;
     /// Removes the sandbox and its reset points.
     fn remove(&self) -> SbxResult<()>;
+    /// Renames the disk left by a computer `name` that WSL no longer lists, so a new one can be set up. Deletes nothing.
+    fn set_disk_aside(&self, _name: &str) -> SbxResult<()> {
+        Err(SandboxError::new("SANDBOX_NOT_LEFTOVER", "There is no left-over disk to set aside."))
+    }
     fn observe(&self) -> SbxResult<Observation>;
     fn act(&self, actions: &[Action]) -> SbxResult<Observation>;
     /// Computer mode: the screen runs fast (`true`) or at its normal pace. Default: unsupported.
@@ -207,6 +214,16 @@ pub trait Sandbox: Send + Sync {
     }
     /// Runs the page-browser tool inside the sandbox with `args` and returns what it printed.
     fn browser(&self, args: &[String]) -> SbxResult<String>;
+    /// Whether a program in the computer can open a connection to this port on ITS OWN loopback address. True means the computer shares
+    /// localhost with Windows, and a lent app's debug door would be open to it: web lending is refused. Default: not reachable.
+    fn reaches_own_loopback(&self, _port: u16) -> SbxResult<bool> {
+        Ok(false)
+    }
+    /// Runs the page tool on a LENT web app: like `browser`, with the lend switch on (`PM_SBX_LEND`), the relay's port, and this one-call
+    /// `token` (64 hex characters) that the relay hands to the host. Default: unsupported.
+    fn browser_lend(&self, _token: &str, _args: &[String]) -> SbxResult<String> {
+        Err(SandboxError::new("SANDBOX_CDP_UNSUPPORTED", "This sandbox cannot lend a web app."))
+    }
     /// Runs the page tool's `login` command with `stdin` as its only input (a user name and a password as one JSON line)
     /// and returns what it printed. The password travels on stdin, never in an argument list. Only the sign-in card calls
     /// this, with the screen held and the bot's tools blocked; the bot has no tool that reaches it.
@@ -259,6 +276,10 @@ pub trait Sandbox: Send + Sync {
     /// computer. Default: nothing to start.
     fn relay_ensure(&self, _forward: Arc<dyn relay_pipe::Forward>) -> SbxResult<()> {
         Ok(())
+    }
+    /// Starts `pm-sbx-cdp-relay` (the web lend's door in the computer) and gives its pipe to the host (see `lend/web/proxy.rs`).
+    fn cdp_open(&self) -> SbxResult<Box<dyn wsl::Pipe>> {
+        Err(SandboxError::new("SANDBOX_CDP_UNSUPPORTED", "This sandbox cannot lend a web app."))
     }
     /// Runs a shell command as the sandbox user (a terminal). `cwd` is an absolute path inside the sandbox.
     fn shell(&self, _command: &str, _cwd: Option<&str>, _timeout: std::time::Duration) -> SbxResult<ShellOutput> {
@@ -798,6 +819,23 @@ impl Sandbox for WslSandbox {
         Ok(())
     }
 
+    fn set_disk_aside(&self, name: &str) -> SbxResult<()> {
+        let dir = self.layout.distro_dir(&self.name);
+        let disk = dir.join("ext4.vhdx");
+        if name != self.name.as_str() || !disk.is_file() {
+            return Err(SandboxError::new("SANDBOX_NOT_LEFTOVER", "There is no left-over disk to set aside."));
+        }
+        if !self.wsl.surely_not_installed(&self.name) {
+            return Err(SandboxError::new("SANDBOX_DISK_IN_USE", "Windows did not confirm that this computer is gone, so its disk was not touched. Restart your PC and try again."));
+        }
+        let aside = dir.join(format!("ext4.vhdx.old-{}", now_ms()));
+        // `rename` would replace a file that is there: never.
+        let moved = if aside.exists() { Err(std::io::ErrorKind::AlreadyExists.into()) } else { std::fs::rename(&disk, &aside) };
+        moved.map_err(|_| SandboxError::new("SANDBOX_DISK_BUSY", "The old disk could not be renamed. Restart your PC and try again."))?;
+        self.records.clear(&self.name);
+        Ok(())
+    }
+
     fn observe(&self) -> SbxResult<Observation> {
         self.ensure_finished()?;
         let _busy = self.lifecycle.begin_use();
@@ -834,6 +872,36 @@ impl Sandbox for WslSandbox {
         let mut argv: Vec<&str> = vec!["/usr/bin/python3", "-I", &tool];
         argv.extend(args.iter().map(String::as_str));
         let out = self.wsl.exec(&self.name, GuestUser::Pm, &argv, None, BROWSER_TIMEOUT)?;
+        self.lifecycle.touch(now_ms());
+        Ok(out.stdout_text().chars().take(BROWSER_OUTPUT_CHARS).collect())
+    }
+
+    fn reaches_own_loopback(&self, port: u16) -> SbxResult<bool> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        // one line: an argument with a line break is refused by the gate
+        let code = "import socket,sys;s=socket.socket();s.settimeout(2);print('open' if s.connect_ex(('127.0.0.1',int(sys.argv[1])))==0 else 'shut')";
+        let port = port.to_string();
+        let out = self.wsl.exec(&self.name, GuestUser::Pm, &["/usr/bin/python3", "-I", "-c", code, &port], None, BROWSER_TIMEOUT)?;
+        Ok(out.stdout_text().trim() == "open")
+    }
+
+    fn browser_lend(&self, token: &str, args: &[String]) -> SbxResult<String> {
+        // The token goes in on stdin: only what a token is made of may.
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(SandboxError::new("SANDBOX_CDP_BAD_TOKEN", "That is not a lend token."));
+        }
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        let tool = format!("{}/page-browser/pm-sbx-page-browser", lifecycle::GUEST_SHARE);
+        let port = format!("PM_SBX_CDP_PORT={}", crate::potato::lend::web::RELAY_PORT);
+        // As the lend account, not `pm`: the relay only answers that account, and the token (one line on stdin) is in no argument list
+        // or environment that the bot's own programs can read.
+        let mut argv: Vec<&str> = vec!["PM_SBX_LEND=1", &port, "/usr/bin/python3", "-I", &tool];
+        argv.extend(args.iter().map(String::as_str));
+        let out = self.wsl.exec(&self.name, GuestUser::Lend, &argv, Some(format!("{token}\n").into_bytes()), BROWSER_TIMEOUT)?;
         self.lifecycle.touch(now_ms());
         Ok(out.stdout_text().chars().take(BROWSER_OUTPUT_CHARS).collect())
     }
@@ -1001,6 +1069,15 @@ impl Sandbox for WslSandbox {
         *relay = Some(started);
         self.lifecycle.touch(now_ms());
         Ok(())
+    }
+
+    fn cdp_open(&self) -> SbxResult<Box<dyn wsl::Pipe>> {
+        self.ensure_finished()?;
+        let _busy = self.lifecycle.begin_use();
+        self.lifecycle.ensure_ready(now_ms())?;
+        let pipe = self.wsl.spawn_piped_root(&self.name, &["/usr/bin/python3", "-I", CDP_RELAY_PATH], wsl::PipeLimits::CDP)?;
+        self.lifecycle.touch(now_ms());
+        Ok(pipe)
     }
 
     fn agent_run(&self, script: &str, timeout: std::time::Duration, cancel: &Arc<std::sync::atomic::AtomicBool>) -> SbxResult<ShellOutput> {
@@ -1506,6 +1583,8 @@ pub enum Recorded {
     /// Computer mode: `true` for the fast screen.
     ScreenSpeed(bool),
     Browser(Vec<String>),
+    /// A page tool call on a lent web app: the token it was given and the arguments.
+    BrowserLend(String, Vec<String>),
     /// A `login` call: how many bytes went on its stdin (the bytes themselves are only in `FakeSandbox::login_stdin`).
     BrowserLogin(usize),
     /// A `pay` call: how many bytes went on its stdin (the bytes are only in `FakeSandbox::pay_stdin`).
@@ -1539,6 +1618,8 @@ struct FakeState {
     generation: u64,
     fail_next: Option<SandboxError>,
     browser_reply: String,
+    /// The fake computer shares localhost with Windows: `reaches_own_loopback` says yes.
+    loopback_open: bool,
     /// The fake computer has no Chrome for the sign-in card to fill (`can_sign_in` says no).
     cannot_sign_in: bool,
     /// Answers to the next `browser` calls, first in first out; then `browser_reply`.
@@ -1547,6 +1628,8 @@ struct FakeState {
     login_seen: Vec<Vec<u8>>,
     pay_seen: Vec<Vec<u8>>,
     on_login: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    /// Runs in the middle of a lent web app's page tool call (a test stops the lend there).
+    on_lend: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// `None`: the default. Set by `set_idle_minutes`.
     idle_minutes: Option<u32>,
     no_linux_feature: bool,
@@ -1691,6 +1774,10 @@ impl FakeSandbox {
         self.state.lock().cannot_sign_in = on;
     }
 
+    pub fn set_loopback_open(&self, open: bool) {
+        self.state.lock().loopback_open = open;
+    }
+
     pub fn set_browser_reply(&self, reply: &str) {
         self.state.lock().browser_reply = reply.to_string();
     }
@@ -1711,6 +1798,10 @@ impl FakeSandbox {
     }
 
     /// Runs `hook` while a `browser_login` is in progress (the fill and submit moment).
+    pub fn on_lend(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.state.lock().on_lend = Some(std::sync::Arc::new(hook));
+    }
+
     pub fn on_login(&self, hook: impl Fn() + Send + Sync + 'static) {
         self.state.lock().on_login = Some(std::sync::Arc::new(hook));
     }
@@ -1964,6 +2055,20 @@ impl Sandbox for FakeSandbox {
 
     fn browser(&self, args: &[String]) -> SbxResult<String> {
         self.use_screen(Recorded::Browser(args.to_vec()))?;
+        let mut state = self.state.lock();
+        Ok(if state.browser_queue.is_empty() { state.browser_reply.clone() } else { state.browser_queue.remove(0) })
+    }
+
+    fn reaches_own_loopback(&self, _port: u16) -> SbxResult<bool> {
+        Ok(self.state.lock().loopback_open)
+    }
+
+    fn browser_lend(&self, token: &str, args: &[String]) -> SbxResult<String> {
+        self.use_screen(Recorded::BrowserLend(token.to_string(), args.to_vec()))?;
+        let hook = self.state.lock().on_lend.clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         let mut state = self.state.lock();
         Ok(if state.browser_queue.is_empty() { state.browser_reply.clone() } else { state.browser_queue.remove(0) })
     }

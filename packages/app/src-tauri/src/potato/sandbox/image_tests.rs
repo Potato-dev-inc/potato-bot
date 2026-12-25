@@ -162,3 +162,70 @@ fn unpack_reports_the_compressed_bytes_read_and_ends_at_the_file_size() {
     assert_eq!(last, (body.len() as u64, body.len() as u64));
     assert!(reports.iter().all(|&(done, total)| done <= total && total == body.len() as u64), "{reports:?}");
 }
+
+/// The release gate (release-build.sh runs it): what gets packed must be able to install Panacea on another PC.
+/// Reads the staged resources, so run `node scripts/bundle-potato-sandbox.mjs` first.
+#[test]
+#[ignore = "release check"]
+fn shipped_panacea_image_matches_the_guest_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/potato-sandbox");
+    let manifest = load_manifest(&root).expect("resources/potato-sandbox/images.json");
+    assert!(manifest.base_url.starts_with("https://") && !manifest.base_url.contains(".invalid"), "base_url is a placeholder: {}", manifest.base_url);
+    let entry = manifest.entry("panacea").expect("images.json has no panacea entry");
+    assert!(entry.size > 0 && entry.sha256.len() == 64 && entry.file.ends_with(".tar.zst"), "bad panacea entry: {entry:?}");
+    let digest = super::install::GuestFiles::new(&root).digest().expect("guest files");
+    assert_eq!(entry.guest_digest, digest, "the guest files changed: build a new Panacea image and update images.json");
+}
+
+#[test]
+fn a_dropped_download_carries_on_from_where_it_was() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/light.tar", server.local_addr().unwrap());
+    let seen = std::thread::spawn(move || {
+        let mut asked = Vec::new();
+        for reply in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123",
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 4-9/10\r\nConnection: close\r\n\r\n456789",
+        ] {
+            let (mut socket, _) = server.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = socket.read(&mut buf).unwrap();
+            asked.push(String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase());
+            socket.write_all(reply.as_bytes()).unwrap();
+        }
+        asked
+    });
+    let scratch = Scratch::new("resume");
+    let part = scratch.0.join("light.tar.part");
+    let no_wait = [std::time::Duration::ZERO];
+    download_resuming(&url, &part, 10, &no_wait, &AtomicBool::new(false), &mut |_, _| {}).expect("the second try finishes it");
+    assert_eq!(std::fs::read(&part).unwrap(), b"0123456789");
+    assert!(seen.join().unwrap()[1].contains("range: bytes=4-"));
+    // all there already: nothing is asked (the server is gone), the checksum judges the file
+    download_resuming(&url, &part, 10, &[], &AtomicBool::new(false), &mut |_, _| {}).expect("a whole part is not asked for again");
+}
+
+#[test]
+fn a_refusal_is_not_retried_and_an_oversized_answer_is_stopped() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/light.tar", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for reply in ["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n0123456789more"] {
+            let (mut socket, _) = server.accept().unwrap();
+            let _ = socket.read(&mut [0u8; 2048]);
+            socket.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    let scratch = Scratch::new("refused");
+    let part = scratch.0.join("light.tar.part");
+    // a long wait that a retry would sit in
+    let waits = [std::time::Duration::from_secs(600)];
+    let cancel = AtomicBool::new(false);
+    let refused = download_resuming(&url, &part, 10, &waits, &cancel, &mut |_, _| {}).unwrap_err();
+    assert_eq!(refused, ImageError::Refused(404));
+    let too_big = download_resuming(&url, &part, 10, &waits, &cancel, &mut |_, _| {}).unwrap_err();
+    assert_eq!(too_big, ImageError::HashMismatch);
+    assert!(!part.exists());
+}

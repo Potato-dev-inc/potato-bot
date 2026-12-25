@@ -103,6 +103,12 @@ pub async fn potato_sandbox_remove_os(desktop: String) -> Result<(), String> {
     run(move |m| m.remove_desktop(&desktop)).await
 }
 
+/// The wizard's button for a disk left behind by a computer WSL no longer lists: renamed aside, never deleted.
+#[tauri::command]
+pub async fn potato_sandbox_set_disk_aside(computer: String) -> Result<(), String> {
+    run(move |m| m.set_disk_aside(&computer)).await
+}
+
 #[tauri::command]
 pub async fn potato_sandbox_cancel_install() -> Result<(), String> {
     run(|m| m.cancel_install()).await

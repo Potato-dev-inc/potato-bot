@@ -37,10 +37,16 @@ step 1 "Downloading Google Chrome"
 DEB="${PM_SBX_CHROME_DEB:-}"
 if [ -z "$DEB" ]; then
   DEB="$WORK/chrome.deb"
-  n=0
-  until curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 20 --max-time 900 -o "$DEB" "$URL"; do
-    n=$((n + 1)); [ "$n" -lt 3 ] || fail "Google Chrome could not be downloaded (dl.google.com)" 3
-    sleep 5
+  # Carries on from what is there (-C -) and gives up on a stall (under 1 KB/s for 2 min), never on total time. Only
+  # tries that got no further count. A spliced or corrupt file fails the checks below and goes with $WORK.
+  fails=0 best=0
+  until curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 20 --speed-limit 1024 --speed-time 120 -C - -o "$DEB" "$URL"; do
+    case $? in 22 | 33 | 36) rm -f "$DEB" ;; esac # the server would not carry on: from zero
+    size=$(stat -c %s "$DEB" 2>/dev/null || echo 0)
+    if [ "$size" -ge $((best + 1048576)) ]; then best=$size fails=0; fi
+    fails=$((fails + 1))
+    [ "$fails" -lt 5 ] || fail "NETWORK: Google Chrome could not be downloaded (dl.google.com)" 3
+    sleep $((fails * 10))
   done
 fi
 [ "$(head -c 7 "$DEB" 2>/dev/null)" = '!<arch>' ] || fail "the Chrome download is not a package" 3
