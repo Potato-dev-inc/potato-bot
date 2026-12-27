@@ -1,4 +1,4 @@
-//! An agent from the ACP list as a bot's brain, running inside the bot's computer (never on this PC).
+//! An agent from the ACP list as a bot's brain, running inside the bot's computer, or (`BrainAgent::pc`) on this PC (`acp_host.rs`).
 //!
 //! The brain is a thread that plays the part of the Node brain: it asks the service for the inbox and posts events (`Port`), exactly the two
 //! calls the bridge routes make. On the other side it speaks ACP (JSON-RPC lines) to the agent over a pipe, and gets tool requests over a
@@ -18,6 +18,9 @@
 //! - the saved model of the bot is set after the session opened (`session/set_config_option`), or a plain note says it is not offered;
 //! - the keeper's rules hold: `hello` is posted at once (starting the agent can take longer than its 10 seconds), `shutdown` and `pause` items are
 //!   read, `try_wait` answers when the thread is gone, and `kill_tree` ends everything (cancel, both pipes, the agent's processes, the relay token).
+//!
+//! For an agent on this PC there are no tools and no key: it keeps its own tools, so every permission, file and terminal request is refused
+//! (never "allow"), it is held in its asking mode, and no usage is posted (it runs on the person's own plan).
 //!
 //! Not here: the guards and the launch (`acp_launch.rs`), the pipes (`sandbox/acp_open.rs`), the choice of who may talk (the service does that
 //! before an item reaches the inbox).
@@ -48,12 +51,22 @@ pub trait Port: Send + Sync {
     fn note(&self, bot: &str, text: &str);
     /// The first message of a run: the bot's instructions, notes and recent chat in front of the person's text.
     fn first_prompt(&self, bot: &str, message_id: &str, text: &str) -> String;
+    /// Whether this message id was taken from the owner's own words. Asked only for an agent on this PC, at the last step before the prompt.
+    fn from_owner(&self, bot: &str, message_id: &str) -> bool;
+    /// An agent on this PC used a tool its lock should have refused: it stays off until the app restarts.
+    fn lock_failed(&self, bot: &str, agent: &'static str);
 }
 
 /// Starts the two pipes in the computer, and clears the agent's processes afterwards.
 pub trait Opener: Send + Sync {
     fn open(&self, start: &Start) -> Result<Pipes, String>;
     fn clear(&self);
+    /// Ends the processes while the thread may still be stuck on a pipe.
+    fn cut(&self) {}
+    /// The lock of an agent on this PC is still as written. Asked before every prompt.
+    fn lock_intact(&self) -> bool {
+        true
+    }
 }
 
 /// The key relay (slice D): what the agent is given instead of a key. Revoked on every stop path.
@@ -105,6 +118,8 @@ pub struct Config {
     /// The bot's saved model for this agent, if any.
     pub wanted_model: Option<String>,
     pub script: String,
+    /// The folder the session opens in.
+    pub cwd: String,
     pub port: Arc<dyn Port>,
     pub opener: Arc<dyn Opener>,
     pub relay: Arc<dyn Relay>,
@@ -113,6 +128,8 @@ pub struct Config {
     pub on_exit: Box<dyn FnOnce() + Send>,
 }
 
+/// A thought is a sign of life: the typing line is said again this often, so it does not run out while the agent only thinks.
+const TYPING_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 30 });
 const RUNNING: i32 = i32::MIN;
 const SERVER: &str = "pm-bot-tools";
 /// Tool calls one run may have waiting at once.
@@ -123,12 +140,14 @@ pub struct AcpChild {
     stop: Arc<AtomicBool>,
     exit: Arc<AtomicI32>,
     handle: Option<JoinHandle<()>>,
+    opener: Arc<dyn Opener>,
 }
 
 impl AcpChild {
     pub fn start(cfg: Config) -> Result<AcpChild, String> {
         let (stop, exit) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicI32::new(RUNNING)));
         let (s, e) = (stop.clone(), exit.clone());
+        let opener = cfg.opener.clone();
         let handle = std::thread::Builder::new()
             .name("potato-acp-brain".into())
             .spawn(move || {
@@ -140,7 +159,7 @@ impl AcpChild {
                 e.store(code, Ordering::SeqCst);
             })
             .map_err(|e| format!("could not start the agent brain: {e}"))?;
-        Ok(AcpChild { stop, exit, handle: Some(handle) })
+        Ok(AcpChild { stop, exit, handle: Some(handle), opener })
     }
 }
 
@@ -161,7 +180,11 @@ impl Child for AcpChild {
         if let Some(handle) = self.handle.take() {
             // The thread ends its own pipes; it checks the flag every poll. A stuck pipe is stopped by the pipe's own `stop` in the thread.
             let deadline = Instant::now() + Duration::from_secs(8);
+            let patience = Instant::now() + Duration::from_secs(5);
             while !handle.is_finished() && Instant::now() < deadline {
+                if Instant::now() > patience {
+                    self.opener.cut();
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
             if handle.is_finished() {
@@ -189,6 +212,8 @@ struct Turn {
     /// tool call id -> the tool's name, for the calls of the app's own server.
     steps: HashMap<String, String>,
     done_steps: u64,
+    /// An agent on this PC asked for something in this turn and was refused.
+    refused: bool,
 }
 
 /// What came off a pipe.
@@ -247,6 +272,19 @@ struct Run<'a> {
     refused_note_sent: bool,
     model: String,
     seen_json: bool,
+    /// Set once the asking mode is in place: from then on any other mode ends the run.
+    mode_held: bool,
+    mode_left: bool,
+    /// When the typing line was last said.
+    typing_at: Instant,
+    /// The lock was seen to fail.
+    tripped: bool,
+    /// A tool failed in a way neither our "no" nor the lock's explains.
+    tool_failed: bool,
+    /// The mode the agent on this PC last named.
+    mode_now: Option<String>,
+    /// Why the agent on this PC cannot be used in this run: it is ended, and messages are answered with this line.
+    unusable: Option<String>,
 }
 
 /// Why a run ended. `Failed(Some(words))`: the plain sentence for the thread.
@@ -288,10 +326,111 @@ pub fn shape_result(result: &Value) -> Value {
     serde_json::from_str(&clean).unwrap_or_else(|_| json!({ "text": clean }))
 }
 
-/// The reply text split for the thread: at most 6 pieces of 2000 characters.
+/// The code block `text` leaves open, as (the line that opens it again, the line that closes it).
+fn open_fence(text: &str) -> Option<(String, String)> {
+    let mut open: Option<(String, String)> = None;
+    for line in text.lines() {
+        let body = line.trim_start();
+        let Some(mark) = body.chars().next().filter(|c| matches!(c, '`' | '~')) else { continue };
+        let run = body.len() - body.trim_start_matches(mark).len();
+        let indent = &line[..line.len() - body.len()];
+        // A very long run or indent is no fence anyone writes, and would not leave room for the text.
+        if run < 3 || run + indent.len() > 20 {
+            continue;
+        }
+        let info = body[run..].trim();
+        match &open {
+            // "```code``` here" is a line of text.
+            None if mark == '`' && info.contains('`') => {}
+            None => {
+                let close = format!("{indent}{}", &body[..run]);
+                let language: String = info.split_whitespace().next().unwrap_or("").chars().take(30).collect();
+                open = Some((format!("{close}{language}"), close));
+            }
+            Some((_, close)) => {
+                let close = close.trim_start();
+                if info.is_empty() && close.starts_with(mark) && run >= close.len() {
+                    open = None;
+                }
+            }
+        }
+    }
+    open
+}
+
+/// Ends the last piece of an answer too long for all the pieces. The PC and the phone put it in Chinese themselves.
+pub const CUT_MARK: &str = "\n\n(The answer was cut. Ask me to go on.)";
+
+/// The reply text split for the thread: at most 8 pieces of 2000 characters. A code block that is split is closed at the end of
+/// a piece and opened again in the next.
 pub fn segments(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.trim().chars().collect();
-    chars.chunks(protocol::MAX_SEGMENT_CHARS).take(protocol::MAX_SEGMENTS).map(|c| c.iter().collect::<String>()).filter(|s| !s.trim().is_empty()).collect()
+    split(text, protocol::MAX_SEGMENTS)
+}
+
+/// The pieces of a half answer, ending with `mark`: the half is cut shorter until the mark is not the part that is dropped.
+fn stopped_segments(half: &str, mark: &str) -> Vec<String> {
+    let mut half: String = half.chars().take(protocol::MAX_SEGMENTS * protocol::MAX_SEGMENT_CHARS).collect();
+    loop {
+        // A code block left open is closed first, so the mark is not shown as code.
+        let close = open_fence(&half).map(|(_, close)| format!("\n{close}")).unwrap_or_default();
+        let pieces = segments(&format!("{half}{close}{mark}"));
+        if half.is_empty() || pieces.last().is_some_and(|p| p.ends_with(mark.trim())) {
+            return pieces;
+        }
+        let keep = half.chars().count().saturating_sub(500);
+        half = half.chars().take(keep).collect();
+    }
+}
+
+fn split(text: &str, max_pieces: usize) -> Vec<String> {
+    let max = protocol::MAX_SEGMENT_CHARS;
+    let mut rest = text.trim();
+    let mut pieces = Vec::new();
+    let mut reopen = String::new();
+    while !rest.is_empty() && pieces.len() < max_pieces {
+        let left = max_pieces - pieces.len() - 1;
+        // The fence lines added to each piece take some of its room.
+        let fences = if rest.contains("```") || rest.contains("~~~") || !reopen.is_empty() { 60 } else { 0 };
+        let mut spare = reopen.chars().count();
+        let mut mark = "";
+        let (piece, cut) = loop {
+            let end = rest.char_indices().nth(max - spare).map_or(rest.len(), |(i, _)| i);
+            // Never inside a word: at the last line end, else the last space or full stop, of the second half. Only when what is left
+            // still fits in the pieces left: else the end of the answer would be dropped.
+            let room = left * (max - fences);
+            let after = |found: fn(char) -> bool| rest[..end].char_indices().rev().find(|(_, c)| found(*c)).map(|(i, c)| i + c.len_utf8()).filter(|at| *at > end / 2 && rest[*at..].chars().count() <= room);
+            let cut = if end == rest.len() { end } else { after(|c| c == '\n').or_else(|| after(|c| c.is_whitespace() || "。！？，".contains(c))).unwrap_or(end) };
+            let mut piece = format!("{reopen}{}", rest[..cut].trim_end());
+            if let Some((_, close)) = open_fence(&piece) {
+                piece = format!("{piece}\n{close}");
+            }
+            // The last piece and there is still text: it says so.
+            if left == 0 && cut < rest.len() && mark.is_empty() {
+                mark = CUT_MARK;
+                spare += mark.chars().count();
+                continue;
+            }
+            piece.push_str(mark);
+            let over = piece.chars().count().saturating_sub(max);
+            if over == 0 {
+                break (piece, cut);
+            }
+            spare += over;
+        };
+        let fence = open_fence(&format!("{reopen}{}", rest[..cut].trim_end()));
+        // Line ends only: the indent of a code line that starts the next piece stays.
+        rest = rest[cut..].trim_start_matches(['\r', '\n']);
+        reopen.clear();
+        if let Some((open, close)) = fence {
+            // Cut just before the closing line: the block is already closed, so that line is used up.
+            match rest.lines().next().filter(|l| l.trim() == close.trim()) {
+                Some(line) => rest = rest[line.len()..].trim_start_matches(['\r', '\n']),
+                None => reopen = format!("{open}\n"),
+            }
+        }
+        pieces.push(piece);
+    }
+    pieces
 }
 
 impl<'a> Run<'a> {
@@ -320,6 +459,12 @@ impl<'a> Run<'a> {
             offered,
             refused_note_sent: false,
             seen_json: false,
+            mode_held: false,
+            mode_left: false, mode_now: None,
+            typing_at: Instant::now(),
+            tripped: false,
+            tool_failed: false,
+            unusable: None,
             model: cfg.agent.label.to_string(),
         }
     }
@@ -349,12 +494,26 @@ impl<'a> Run<'a> {
 
     fn run(&mut self) -> Ended {
         if let Err(words) = self.open() {
-            return Ended::Failed(Some(words));
+            // An agent on this PC that may not start (its lock) is not started again and again.
+            return if self.on_pc() { self.answer_only(words) } else { Ended::Failed(Some(words)) };
         }
         if let Err(words) = self.setup() {
-            return if self.stop.load(Ordering::SeqCst) { Ended::Clean } else { Ended::Failed(words) };
+            if self.stop.load(Ordering::SeqCst) {
+                return Ended::Clean;
+            }
+            return match self.unusable.clone() {
+                Some(words) => self.answer_only(words),
+                // On this PC the program is never started again by itself: one line, not the same line at every restart.
+                None => match words.clone().filter(|_| self.on_pc()) {
+                    Some(line) => self.answer_only(line),
+                    None => Ended::Failed(words),
+                },
+            };
         }
         loop {
+            if let Some(words) = self.unusable.clone() {
+                return self.answer_only(words);
+            }
             if self.stop.load(Ordering::SeqCst) || (self.leaving && self.turn.is_none()) {
                 return Ended::Clean;
             }
@@ -372,6 +531,38 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// The agent on this PC could not be held in its asking mode: it is ended, and every message gets the line until the bot is stopped or
+    /// idle. Leaving with an error instead would start the real program again and again.
+    fn answer_only(&mut self, words: String) -> Ended {
+        if let Some(w) = self.agent.as_mut() {
+            w.write(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": self.session } }));
+            w.pipe.stop();
+        }
+        self.cfg.opener.clear();
+        self.agent = None;
+        let running = self.turn.take().map(|t| (t.id, t.conversation));
+        let mut waiting: Vec<(String, String)> = running.into_iter().collect();
+        self.read_inbox();
+        if waiting.is_empty() && self.queue.is_empty() {
+            self.cfg.port.note(&self.cfg.bot, &words);
+        }
+        while !self.stop.load(Ordering::SeqCst) {
+            self.read_inbox();
+            waiting.extend(self.queue.drain(..).filter_map(|i| Some((i["id"].as_str()?.to_string(), i["conversationId"].as_str()?.to_string()))));
+            for (id, conversation) in waiting.drain(..) {
+                self.post(vec![
+                    json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [words] }),
+                    json!({ "v": 1, "type": "typing", "conversationId": conversation, "on": false }),
+                ]);
+            }
+            if self.leaving {
+                break;
+            }
+            std::thread::sleep(self.cfg.limits.poll);
+        }
+        Ended::Clean
+    }
+
     // ---- opening and setup -----------------------------------------------------------------
 
     fn open(&mut self) -> Result<(), String> {
@@ -384,18 +575,39 @@ impl<'a> Run<'a> {
         let start = Start { bot: self.cfg.bot.clone(), script: self.cfg.script.clone(), env: grant.env.clone(), token: token.clone(), tools: self.cfg.tools.clone() };
         let pipes = self.cfg.opener.open(&start);
         self.grant = Some(grant);
-        let pipes = pipes.map_err(|e| format!("{} could not be started in its computer. {e}", self.label()))?;
+        let pipes = pipes.map_err(|e| {
+            let label = self.label();
+            if self.on_pc() {
+                format!("{label} could not be started on this computer. {e}")
+            } else {
+                format!("{label} could not be started in its computer. {e}")
+            }
+        })?;
         self.agent = Some(Wire { pipe: pipes.agent });
         self.tools = Some(Wire { pipe: pipes.tools });
         self.tools_token = Some(token);
         Ok(())
     }
 
+    fn on_pc(&self) -> bool {
+        self.cfg.agent.pc.is_some()
+    }
+
+    /// On this PC a refused run stays and repeats its line, so sending again is not enough: Stop ends it.
+    fn stopped_answering(&self) -> String {
+        let label = self.label();
+        if self.on_pc() {
+            format!("{label} stopped answering. Press Stop, then send your message again.")
+        } else {
+            format!("{label} stopped answering. Press Retry.")
+        }
+    }
+
     fn not_answering(&self) -> String {
         match self.guard_words.as_deref() {
             Some("not installed") => format!("{} isn't set up in its computer yet. Open Advanced and press Set up.", self.label()),
             Some(words) => words.to_string(),
-            None => format!("{} stopped answering. Press Retry.", self.label()),
+            None => self.stopped_answering(),
         }
     }
 
@@ -448,31 +660,152 @@ impl<'a> Run<'a> {
         let kind = error.pointer("/data/errorKind").and_then(Value::as_str);
         let label = self.label();
         match classify(message, kind) {
-            ErrorCode::ProviderAuth => format!("{label} needs a key. Add your key in Settings; it stays on this PC."),
+            // Only when the agent itself spoke of signing in.
+            ErrorCode::ProviderAuth if self.on_pc() && message.to_ascii_lowercase().contains("authenticat") => self.sign_in_words(),
+            ErrorCode::ProviderAuth if !self.on_pc() => format!("{label} needs a key. Add your key in Settings; it stays on this PC."),
             ErrorCode::ProviderLimit => format!("{label} is busy or out of credit. Try again later."),
             ErrorCode::ProviderDown | ErrorCode::Network => format!("{label} could not reach its model right now. Try again in a minute."),
-            _ => format!("{label} stopped answering. Press Retry."),
+            _ => self.stopped_answering(),
         }
     }
 
     fn setup(&mut self) -> Result<(), Option<String>> {
         let wait = self.cfg.limits.setup;
         let init = self.request("initialize", handshake::initialize_params("potato-bot", "1"), wait)?;
-        handshake::parse_initialize(&init).map_err(|_| Some(format!("{} answered in a way this app does not know. Update the app.", self.label())))?;
-        let server = json!({
-            "name": SERVER,
-            "command": "/usr/bin/python3",
-            "args": ["-I", acp_open::BOT_TOOLS],
-            "env": [
-                { "name": "PM_TOOLS_SOCK", "value": format!("/run/pm-acp/{}.sock", self.cfg.bot) },
-                { "name": "PM_TOOLS_TOKEN", "value": self.tools_token.clone().unwrap_or_default() },
-            ],
-        });
-        let new = self.request("session/new", json!({ "cwd": super::custom_agents::AGENT_HOME, "mcpServers": [server], "_meta": self.cfg.agent.session_meta() }), wait)?;
+        let caps = handshake::parse_initialize(&init).map_err(|_| Some(format!("{} answered in a way this app does not know. Update the app.", self.label())))?;
+        // The lock is only as good as its test: an untested version gets no session.
+        if let Some(pc) = self.cfg.agent.pc.as_ref() {
+            let version = caps.agent_version.unwrap_or_default();
+            if !pc.lock.versions.contains(&version.as_str()) {
+                let version: String = version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-".contains(*c)).take(20).collect();
+                self.unusable = Some(format!("{} changed (version {version}). It must be checked again before it can be used.", self.label()));
+                return Err(None);
+            }
+        }
+        // An agent on this PC has its session opened for the first message (`pc_session`).
+        if self.on_pc() {
+            return Ok(());
+        }
+        let params = {
+            let server = json!({
+                "name": SERVER,
+                "command": "/usr/bin/python3",
+                "args": ["-I", acp_open::BOT_TOOLS],
+                "env": [
+                    { "name": "PM_TOOLS_SOCK", "value": format!("/run/pm-acp/{}.sock", self.cfg.bot) },
+                    { "name": "PM_TOOLS_TOKEN", "value": self.tools_token.clone().unwrap_or_default() },
+                ],
+            });
+            json!({ "cwd": self.cfg.cwd, "mcpServers": [server], "_meta": self.cfg.agent.session_meta() })
+        };
+        let new = self.request("session/new", params, wait)?;
         let info = handshake::parse_session_info(&new);
-        self.session = info.session_id.ok_or_else(|| Some(format!("{} did not open a session. Press Retry.", self.label())))?;
+        self.session = info.session_id.clone().ok_or_else(|| Some(format!("{} did not open a session. Press Retry.", self.label())))?;
         self.pick_model(&info.config_options, wait);
         Ok(())
+    }
+
+    /// The session of an agent on this PC: two tries, then one plain line. The next message tries again, so a passing fault (a lost
+    /// sign-in, no models yet) does not stay. `Err(None)`: Stop, or the agent cannot be used at all (`unusable`).
+    fn pc_session(&mut self) -> Result<(), Option<String>> {
+        let mut words = None;
+        for attempt in 0..2 {
+            if attempt > 0 {
+                std::thread::sleep(self.cfg.limits.poll * 25);
+            }
+            match self.try_pc_session() {
+                Ok(()) => return Ok(()),
+                Err(Some(w)) if self.unusable.is_none() => words = Some(w),
+                Err(_) => return Err(None),
+            }
+        }
+        Err(words)
+    }
+
+    fn try_pc_session(&mut self) -> Result<(), Option<String>> {
+        let Some(pc) = self.cfg.agent.pc.as_ref() else { return Err(None) };
+        let wait = self.cfg.limits.setup;
+        (self.mode_held, self.mode_left, self.mode_now) = (false, false, None);
+        // The agent's raw words never reach the thread: the sign-in line when it said so, else this.
+        let none = format!("{} did not start a chat. Send your message again.", self.label());
+        let params = json!({ "cwd": self.cfg.cwd, "mcpServers": [] });
+        let new = self.request("session/new", params, wait).map_err(|e| e.map(|w| if w == self.sign_in_words() { w } else { none.clone() }))?;
+        let info = handshake::parse_session_info(&new);
+        // With no model to choose it answers every prompt with an error of its own.
+        let Some(session) = info.session_id.clone().filter(|_| choice::model_option_id(&info.config_options).is_some()) else { return Err(Some(none)) };
+        self.session = session;
+        let held = self.hold_asking_mode(pc.ask_mode, &info, wait);
+        if held.is_ok() {
+            self.pick_model(&info.config_options, wait);
+        }
+        // Choosing the model may have moved the mode.
+        if held.is_ok() && self.mode_now.as_deref() != Some(pc.ask_mode) {
+            self.unusable = Some(self.stopped_asking());
+            return Err(None);
+        }
+        held
+    }
+
+    fn sign_in_words(&self) -> String {
+        let label = self.label();
+        format!("{label} needs you to sign in. Open {label} on this computer, sign in, then press Stop and send your message again.")
+    }
+
+    /// Puts an agent on this PC in the mode where it asks first. Nothing is sent to it when that cannot be done.
+    fn hold_asking_mode(&mut self, want: &str, info: &handshake::SessionInfo, wait: Duration) -> Result<(), Option<String>> {
+        let line = format!("{} could not be set to ask before it acts, so nothing was sent to it.", self.label());
+        let option = info.config_options.iter().find(|o| o["category"] == "mode");
+        let modes = info.modes.as_ref();
+        // Both ways of naming the mode have to say the asking one.
+        let named = [modes.and_then(|m| m["currentModeId"].as_str()), option.and_then(|o| o["currentValue"].as_str())];
+        let current = named.into_iter().flatten().find(|m| *m != want).or(named[0]).or(named[1]);
+        self.mode_now = current.map(str::to_string);
+        if current != Some(want) {
+            // What the agent says while it answers wins over what was asked for.
+            self.mode_now = None;
+            let session = self.session.clone();
+            let listed = |list: Option<&Value>, key: &str| list.and_then(Value::as_array).is_some_and(|l| l.iter().any(|m| m[key] == want));
+            // When only the option is off, setting the mode again would not move it.
+            let (method, params) = if named[0] != Some(want) && listed(modes.map(|m| &m["availableModes"]), "id") {
+                ("session/set_mode", json!({ "sessionId": session, "modeId": want }))
+            } else if let Some(o) = option.filter(|o| listed(Some(&o["options"]), "value")) {
+                ("session/set_config_option", json!({ "sessionId": session, "configId": o["id"], "value": want }))
+            } else {
+                self.unusable = Some(line);
+                return Err(None);
+            };
+            // `None` from `request` is the person's Stop.
+            match self.request(method, params, wait) {
+                Ok(answer) => self.see_options(&answer["configOptions"]),
+                Err(e) => {
+                    self.unusable = e.map(|_| line);
+                    return Err(None);
+                }
+            }
+            self.mode_now.get_or_insert_with(|| want.to_string());
+        }
+        self.mode_held = true;
+        Ok(())
+    }
+
+    fn stopped_asking(&self) -> String {
+        format!("{} stopped asking before it acts, so it was stopped.", self.label())
+    }
+
+    /// The agent named its mode. Anything but the asking one, once held, ends the run.
+    fn see_mode(&mut self, now: Option<&str>) {
+        self.mode_now = now.map(str::to_string);
+        if self.mode_held && self.cfg.agent.pc.as_ref().is_some_and(|pc| now != Some(pc.ask_mode)) {
+            self.mode_left = true;
+        }
+    }
+
+    /// The mode among a session's options, when they have one.
+    fn see_options(&mut self, options: &Value) {
+        let mode = options.as_array().and_then(|l| l.iter().find(|o| o["category"] == "mode"));
+        if let Some(now) = mode.and_then(|o| o["currentValue"].as_str()) {
+            self.see_mode(Some(now));
+        }
     }
 
     /// The bot's saved model, when the agent offers it; else a plain note and the agent's own.
@@ -484,7 +817,10 @@ impl<'a> Run<'a> {
                     let id = choice::model_option_id(options).unwrap_or_else(|| "model".to_string());
                     let session = self.session.clone();
                     match self.request("session/set_config_option", json!({ "sessionId": session, "configId": id, "value": value }), wait) {
-                        Ok(_) => self.model = value,
+                        Ok(answer) => {
+                            self.see_options(&answer["configOptions"]);
+                            self.model = value;
+                        }
                         Err(_) => self.cfg.port.note(&self.cfg.bot, &format!("The {label} model {value} could not be set. {label} is using its own model.")),
                     }
                 } else {
@@ -504,6 +840,53 @@ impl<'a> Run<'a> {
 
     fn step(&mut self) -> Option<Ended> {
         self.read_inbox();
+        if self.on_pc() && self.session.is_empty() && self.turn.is_none() && !self.leaving && !self.queue.is_empty() {
+            if let Err(words) = self.pc_session() {
+                // Stop, or `unusable`: the loop sees to it. Else this message gets the line and the program stays.
+                if let Some(words) = words {
+                    if let Some(item) = self.queue.pop_front() {
+                        let (id, conversation) = (&item["id"], &item["conversationId"]);
+                        self.post(vec![
+                            json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [words] }),
+                            json!({ "v": 1, "type": "typing", "conversationId": conversation, "on": false }),
+                        ]);
+                    }
+                }
+                return None;
+            }
+        }
+        // Anything the agent has already said is heard before a prompt goes out: it may have left the asking mode.
+        if self.on_pc() && self.turn.is_none() && !self.queue.is_empty() {
+            while let Some(line) = self.agent.as_mut().map(|w| w.read(Duration::ZERO)) {
+                match line {
+                    Line::Json(v) => self.on_agent(v),
+                    Line::Text(t) => self.note_text(&t),
+                    Line::Closed => return Some(Ended::Failed(Some(self.not_answering()))),
+                    Line::Idle => break,
+                }
+            }
+        }
+        // The tripwire behind the lock: the program ends at once, and the turn's words are dropped (they may hold what it read).
+        if std::mem::take(&mut self.tripped) {
+            self.cfg.opener.cut();
+            self.unusable = Some(format!("{} used a tool that should have been refused, so it was stopped. It stays off until the app restarts.", self.label()));
+            self.cfg.port.lock_failed(&self.cfg.bot, self.cfg.agent.id);
+            return None;
+        }
+        // An honest failure looks the same as a tool that got past the lock and failed: this run ends, the agent stays on.
+        if std::mem::take(&mut self.tool_failed) && !self.leaving {
+            self.cfg.opener.cut();
+            self.unusable = Some(format!("{} tried a tool that did not end as a refused one does, so it was stopped. Press Stop, then send your message again.", self.label()));
+            return None;
+        }
+        if self.mode_left {
+            self.unusable = Some(self.stopped_asking());
+            return None;
+        }
+        if self.turn.is_none() && !self.leaving && !self.queue.is_empty() && !self.cfg.opener.lock_intact() {
+            self.unusable = Some(format!("{}'s lock was changed while it ran, so it was stopped. Press Stop, then send your message again.", self.label()));
+            return None;
+        }
         if self.turn.is_none() && !self.leaving {
             if let Some(item) = self.queue.pop_front() {
                 if let Some(ended) = self.begin(item) {
@@ -527,7 +910,7 @@ impl<'a> Run<'a> {
         }
         self.flush_partial(false);
         if self.turn.is_some() && self.open_calls.is_empty() && self.last_life.elapsed() > self.cfg.limits.quiet {
-            return Some(Ended::Failed(Some(format!("{} stopped answering. Press Retry.", self.label()))));
+            return Some(Ended::Failed(Some(self.stopped_answering())));
         }
         None
     }
@@ -540,7 +923,16 @@ impl<'a> Run<'a> {
         for item in answer.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
             match item.get("type").and_then(Value::as_str) {
                 Some("send") => self.queue.push_back(item),
-                Some("shutdown") => self.leaving = true,
+                Some("shutdown") => {
+                    // An agent on this PC is told to stop at once, not left to finish.
+                    if !self.leaving && self.on_pc() && self.turn.is_some() {
+                        let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": self.session } });
+                        if let Some(w) = self.agent.as_mut() {
+                            w.write(&cancel);
+                        }
+                    }
+                    self.leaving = true;
+                }
                 Some("pause") => self.paused = Some(item.get("reason").and_then(Value::as_str).unwrap_or("stopped_by_you").to_string()),
                 Some("resume") => self.paused = None,
                 Some("sandbox_result") => self.answer_tool(&item),
@@ -559,7 +951,8 @@ impl<'a> Run<'a> {
         // Only the owner's own words in the owner's private chat: one agent session holds the owner's whole history and notes, so
         // anything from another bot, a group or someone else's message is turned away and never reaches it.
         let own_chat = conversation == crate::potato::store::app_conversation(&self.cfg.bot);
-        if !own_chat || item.pointer("/from/trust").and_then(Value::as_str) != Some("owner_pc") && item.pointer("/from/trust").and_then(Value::as_str) != Some("owner_remote") {
+        let not_owner = self.on_pc() && !self.cfg.port.from_owner(&self.cfg.bot, &id);
+        if !own_chat || not_owner || item.pointer("/from/trust").and_then(Value::as_str) != Some("owner_pc") && item.pointer("/from/trust").and_then(Value::as_str) != Some("owner_remote") {
             self.post(vec![json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [format!("{} answers only you in your private chat, so this message was not passed on.", self.label())] })]);
             return None;
         }
@@ -568,8 +961,9 @@ impl<'a> Run<'a> {
             self.post(vec![json!({ "v": 1, "type": "error", "code": code, "conversationId": conversation, "inReplyTo": id })]);
             return None;
         }
+        // A context can carry a notification's words (a card answered "Other"), so an agent on this PC gets none.
         let mut text = get("text");
-        if let Some(context) = item.get("context").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
+        if let Some(context) = item.get("context").and_then(Value::as_str).filter(|c| !c.trim().is_empty() && !self.on_pc()) {
             text = format!("{context}\n\n{text}");
         }
         let prompt = if self.first { self.cfg.port.first_prompt(&self.cfg.bot, &id, &text) } else { text };
@@ -585,8 +979,9 @@ impl<'a> Run<'a> {
             return Some(Ended::Failed(Some(self.not_answering())));
         }
         self.prompt_id = Some(rid);
+        self.typing_at = Instant::now();
         self.last_life = Instant::now();
-        self.turn = Some(Turn { id, conversation, text: String::new(), partial_sent_at: None, partial_dirty: false, steps: HashMap::new(), done_steps: 0 });
+        self.turn = Some(Turn { id, conversation, text: String::new(), partial_sent_at: None, partial_dirty: false, steps: HashMap::new(), done_steps: 0, refused: false });
         None
     }
 
@@ -605,13 +1000,31 @@ impl<'a> Run<'a> {
                 if let Some(w) = self.agent.as_mut() {
                     w.write(&reply);
                 }
+                if self.on_pc() {
+                    self.say_refused();
+                }
             }
             (None, Some(id)) if id.as_u64().is_some() && id.as_u64() == self.prompt_id => self.on_turn_end(&v),
             _ => {}
         }
     }
 
+    /// One line a turn: a refusal must not look like silence.
+    fn say_refused(&mut self) {
+        let first = match self.turn.as_mut() {
+            Some(turn) => !std::mem::replace(&mut turn.refused, true),
+            None => !std::mem::replace(&mut self.refused_note_sent, true),
+        };
+        if first {
+            self.cfg.port.note(&self.cfg.bot, &format!("{} asked to do something on this computer. It was not allowed.", self.label()));
+        }
+    }
+
     fn tool_name_of<'b>(&self, title: &'b str) -> Option<&'b str> {
+        // An agent on this PC has none of the app's tools: no name of its own is ever read as one.
+        if self.on_pc() {
+            return None;
+        }
         title.strip_prefix(self.cfg.agent.tool_prefix).filter(|name| self.offered.contains(*name))
     }
 
@@ -619,6 +1032,22 @@ impl<'a> Run<'a> {
         let call = &params["toolCall"];
         let name = call.get("name").and_then(Value::as_str).or_else(|| call.get("title").and_then(Value::as_str)).unwrap_or("");
         let options = params.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+        if self.on_pc() {
+            // The agent's own "no, this time" choice. Never "allow", and never an "always" that would change its saved rules.
+            let reject = options.iter().find(|o| o["kind"] == "reject_once").and_then(|o| o.get("optionId").cloned());
+            // An id an "allow" choice shares is not a clear "no".
+            let reject = reject.filter(|id| options.iter().filter(|o| o.get("optionId") == Some(id)).count() == 1);
+            let outcome = match reject {
+                Some(option) => json!({ "outcome": "selected", "optionId": option }),
+                None => json!({ "outcome": "cancelled" }),
+            };
+            if let Some(w) = self.agent.as_mut() {
+                w.write(&json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }));
+            }
+            // With the lock on it never asks (seen with the real program): a question means the hook did not run.
+            self.tripped = true;
+            return;
+        }
         let allow = self.tool_name_of(name).and_then(|_| options.iter().find(|o| o.get("kind").and_then(Value::as_str) == Some("allow_once"))).and_then(|o| o.get("optionId").cloned());
         let outcome = match allow {
             Some(option) => json!({ "outcome": "selected", "optionId": option }),
@@ -637,7 +1066,27 @@ impl<'a> Run<'a> {
 
     fn on_update(&mut self, update: Value) {
         let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else { return };
+        if let Some(pc) = self.cfg.agent.pc.as_ref().filter(|_| kind.starts_with("tool_call")) {
+            // Success: the tool got past the lock. The lock's word counts only in the result, never in what the model wrote.
+            let status = update.get("status").and_then(Value::as_str);
+            // Only a text of the result that begins with it: a diff there holds the model's own words, and so can another error.
+            let text = |c: &Value| c["type"] == "content" && c.pointer("/content/text").and_then(Value::as_str).is_some_and(|t| t.starts_with(pc.lock.denial));
+            let locked = || update["content"].as_array().is_some_and(|c| c.iter().any(text));
+            match status {
+                Some("completed") => self.tripped = true,
+                Some("failed") if !locked() => self.tool_failed = true,
+                _ => {}
+            }
+            return;
+        }
         match kind {
+            "current_mode_update" => self.see_mode(update.get("currentModeId").and_then(Value::as_str)),
+            "config_option_update" => self.see_options(&update["configOptions"]),
+            "agent_thought_chunk" => {
+                let Some(conversation) = self.turn.as_ref().filter(|_| self.on_pc() && self.typing_at.elapsed() >= TYPING_AGAIN).map(|t| t.conversation.clone()) else { return };
+                self.typing_at = Instant::now();
+                self.post(vec![json!({ "v": 1, "type": "typing", "conversationId": conversation, "on": true })]);
+            }
             "agent_message_chunk" => {
                 if let (Some(turn), Some(text)) = (self.turn.as_mut(), update.pointer("/content/text").and_then(Value::as_str)) {
                     if turn.text.chars().count() < 60_000 {
@@ -688,16 +1137,36 @@ impl<'a> Run<'a> {
         let Some(turn) = self.turn.take() else { return };
         self.prompt_id = None;
         self.open_calls.clear();
+        // Stopped: the half answer is kept, marked, with the words every brain uses. The service cannot keep it here: a message
+        // this brain has taken up is no longer in its list of open ones.
+        if self.on_pc() && self.leaving && v.pointer("/result/stopReason").and_then(Value::as_str) == Some("cancelled") {
+            const MARK: &str = "\n\n(Stopped before it finished.)";
+            let half = turn.text.trim();
+            if half.is_empty() {
+                self.cfg.port.note(&self.cfg.bot, "Stopped.");
+            } else {
+                let pieces = stopped_segments(half, MARK);
+                self.post(vec![json!({ "v": 1, "type": "reply", "conversationId": turn.conversation, "inReplyTo": turn.id, "segments": pieces })]);
+            }
+            self.post(vec![json!({ "v": 1, "type": "typing", "conversationId": turn.conversation, "on": false })]);
+            return;
+        }
         let mut events: Vec<Value> = Vec::new();
         match v.get("error") {
             Some(error) => {
-                let code = classify(error.get("message").and_then(Value::as_str).unwrap_or(""), error.pointer("/data/errorKind").and_then(Value::as_str));
+                let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+                let code = match classify(message, error.pointer("/data/errorKind").and_then(Value::as_str)) {
+                    // An agent on this PC: "sign in" only when the agent spoke of it.
+                    ErrorCode::ProviderAuth if self.on_pc() && !message.to_ascii_lowercase().contains("authenticat") => ErrorCode::Internal,
+                    code => code,
+                };
                 events.push(json!({ "v": 1, "type": "error", "code": code.as_str(), "conversationId": turn.conversation, "inReplyTo": turn.id, "steps": turn.done_steps }));
             }
             None => {
                 let result = &v["result"];
                 let usage = result.get("usage").or_else(|| result.pointer("/_meta/usage"));
-                if let Some(u) = usage {
+                // An agent on this PC runs on the person's own plan: nothing is counted.
+                if let Some(u) = usage.filter(|_| !self.on_pc()) {
                     let n = |keys: &[&str]| keys.iter().find_map(|k| u.get(*k).and_then(Value::as_u64)).unwrap_or(0);
                     events.push(json!({ "v": 1, "type": "usage", "model": self.model,
                         "promptTokens": n(&["inputTokens", "input_tokens"]), "completionTokens": n(&["outputTokens", "output_tokens"]),
@@ -705,7 +1174,12 @@ impl<'a> Run<'a> {
                 }
                 let stop = result.get("stopReason").and_then(Value::as_str).unwrap_or("");
                 let pieces = segments(&turn.text);
-                if stop == "cancelled" {
+                let not_allowed = self.on_pc() && !self.leaving && (stop == "cancelled" || turn.refused && pieces.is_empty());
+                if not_allowed {
+                    let mut pieces = split(&turn.text, protocol::MAX_SEGMENTS - 1);
+                    pieces.push(format!("{} stopped because it was not allowed to do that.", self.label()));
+                    events.push(json!({ "v": 1, "type": "reply", "conversationId": turn.conversation, "inReplyTo": turn.id, "segments": pieces }));
+                } else if stop == "cancelled" {
                     // Stop was pressed: nothing is said.
                 } else if pieces.is_empty() {
                     events.push(json!({ "v": 1, "type": "error", "code": "INTERNAL", "conversationId": turn.conversation, "inReplyTo": turn.id, "steps": turn.done_steps }));

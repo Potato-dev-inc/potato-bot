@@ -27,7 +27,7 @@ fn line(id: &str, text: &str) -> Line {
     Line { id: id.into(), from_kind: "person", from_id: "11".repeat(32), from_name: "Sam".into(), text: text.into(), at: 1_000, in_reply_to: None }
 }
 
-fn delivery(id: &str, owner: bool) -> Delivery {
+pub(super) fn delivery(id: &str, owner: bool) -> Delivery {
     Delivery {
         id: id.into(),
         bot_local: "nimbus".into(),

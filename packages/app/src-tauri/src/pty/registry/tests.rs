@@ -434,3 +434,23 @@ fn linux_pane_json_carries_place() {
     let json: serde_json::Value = serde_json::to_value(&info).unwrap();
     assert_eq!(json["place"]["distro"], "Ubuntu-Test");
 }
+
+/// A Potato Bot's own Codex pane asks; every other Codex pane is started as before. One approval flag either way.
+#[cfg(windows)]
+#[test]
+fn a_bots_codex_pane_and_a_normal_one_have_exact_arguments() {
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let bot: Vec<String> = crate::tui::profile_for("codex").bot_pane_args().iter().map(|a| (*a).to_string()).collect();
+    let run = |policy: &str| {
+        let line = format!("& 'codex' '--sandbox' 'workspace-write' '--ask-for-approval' {policy}");
+        ["powershell.exe", "-NoLogo", "-NoExit", "-Command"].map(String::from).into_iter().chain([line]).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        argv_of(&spawn_command_for("codex", &cwd, &[])),
+        run("'never'")
+    );
+    assert_eq!(
+        argv_of(&spawn_command_for("codex", &cwd, &bot)),
+        run("'on-request' '-c' 'approvals_reviewer=user'")
+    );
+}

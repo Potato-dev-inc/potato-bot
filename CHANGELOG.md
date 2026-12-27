@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.0.23
+
+This is a beta. You can now use Agy on this PC as a bot's model, a bot's Codex asks before it acts, and long answers and code show properly.
+
+**Agy on this PC (Labs, "Agents on this PC", off by default)**
+- Turn it on in Settings > Labs, then pick Agy as a bot's model. It runs on your PC with your own Agy sign-in and plan.
+- It is chat only: its own tools are locked off and it has none of the bot's tools yet, so it can only talk. It answers only you, in your private chat.
+- Only Agy 1.5.16 works for now, until a newer one is checked. If a tool ever gets past the lock, or Agy asks to use one, Agy is stopped and stays off until the app restarts (a tool that just fails ends only that run).
+- It is not started if Windows has a Command Processor AutoRun setting.
+
+**A bot's Codex**
+- It now asks before it acts on your PC, instead of getting full access while the Sandbox switch is on. So it will ask you more often, even if your Codex is set to "Approve for me". This is true for Codex chats and for a bot's terminal; the bot's chat says when its terminal agent is waiting, with an Open terminal button.
+- Potato Bot never types into a Codex window that is asking a question.
+- Messages and check-ins reach a bot's Codex 0.174 again: its empty input box was read as holding text, and a numbered message could leave the bot stuck on "waiting for your answer".
+
+**Long answers**
+- Code that is longer than one message now stays code in the next ones, with its indentation.
+- A long answer can now be about 16,000 characters before it is cut. When it is cut, the last message says so, and you can ask the bot to go on.
+
+**Setting up the bot's computer**
+- If virtualization is turned off on your PC, setup now says to turn it on in the BIOS/UEFI settings, instead of asking you to restart.
+- After a download fails, the message now names the button you see (Continue setup).
+
+**Good to know**
+- We could not try the virtualization message on a PC with virtualization turned off.
+- In groups, an answer over about 8,000 characters is still cut without a note.
+
 ## 1.0.22
 
 This is a beta. Setting up the bot's computer now works much better on other PCs and on slow or unstable internet, and your bot can use web-based apps you lend it.

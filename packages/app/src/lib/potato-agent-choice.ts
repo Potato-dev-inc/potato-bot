@@ -62,6 +62,7 @@ export function announceAgentChoice(botId: string): void {
 export const SANDBOX_NOTICE =
   "Puppet Master instruction (no reply needed): this computer has a Linux sandbox you can use. " +
   "Run it from this Windows shell with: wsl.exe -d pm-sbx-main -u pm --exec /usr/local/bin/pm-sbx-cli run \"<command>\". " +
+  "If your own sandbox blocks it, ask the person to approve running it outside that sandbox. " +
   "The same CLI drives its desktop: status, page (text of the front Chrome tab), shot /tmp/shot.png, " +
   "click X Y, move X Y, drag X Y TO_X TO_Y, type \"text\", key ctrl+l, scroll X Y down 3, " +
   "and open chrome / terminal / files / editor / paint. " +

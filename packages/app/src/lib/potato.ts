@@ -58,6 +58,10 @@ export interface PotatoBotView {
   partial?: string | null;
   mood: MoodNow | null;
   provider: string | null;
+  /** The agent on this PC that is this bot's brain, when it is one. */
+  pcAgent?: string | null;
+  /** Why that agent cannot answer now. */
+  pcBlocked?: string | null;
   unread: number;
   lastLine: string | null;
   lastAt: number | null;
@@ -518,7 +522,7 @@ export const COPY = {
     return t('Mood and personas need the DeepSeek or OpenCode Go brain.');
   },
   get needsAgent() {
-    return t("This brain is not ready yet. Open Advanced and check that its agent is set up and its computer is on.");
+    return t("This brain is not ready yet. Open Advanced and check its agent.");
   },
   get missingProgram() {
     return t("Potato Bot's brain is missing from this install. Reinstall Potato Bot to get it back.");

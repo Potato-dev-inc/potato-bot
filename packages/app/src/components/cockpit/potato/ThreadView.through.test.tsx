@@ -65,6 +65,17 @@ describe('ThreadView through my agents', () => {
     expect(onOpenCompanion).toHaveBeenCalledWith('fish');
   });
 
+  it('a terminal agent waiting for an answer says so and opens its terminal', () => {
+    const onOpenPane = vi.fn();
+    const panes = (status: string) => [{ id: 'companion-fish', agentType: 'codex', status }];
+    act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish', panes: panes('running'), onOpenPane })} />));
+    expect(buttonByText(host, 'Open terminal')).toBeFalsy();
+    act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish', panes: panes('waiting_input'), onOpenPane })} />));
+    expect(host.textContent).toContain("Fish's agent is waiting for your answer in its terminal.");
+    act(() => buttonByText(host, 'Open terminal')!.click());
+    expect(onOpenPane).toHaveBeenCalledWith('companion-fish');
+  });
+
   it('a new pane id for the same bot makes a new chat', () => {
     act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish' })} />));
     act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish-2' })} />));

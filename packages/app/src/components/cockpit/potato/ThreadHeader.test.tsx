@@ -52,6 +52,12 @@ function render(over: Partial<ThreadHeaderProps['bot']>) {
 }
 
 describe('ThreadHeader today line', () => {
+  it('names the agent on this PC, not an agent in its computer', () => {
+    const text = render({ pcAgent: 'Agy' }).textContent;
+    expect(text).toContain('Agy on this PC');
+    expect(text).not.toContain('in its computer');
+  });
+
   it('stays hidden at or under half the cap', () => {
     expect(render({ usedTodayNano: 50 * CENT })?.textContent).not.toContain('Today');
   });

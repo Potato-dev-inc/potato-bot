@@ -656,9 +656,9 @@ test("events are posted in batches of at most 32 and 64 KB", async () => {
   }
 });
 
-test("segments are capped at 6 x 2000 characters", () => {
+test("segments are capped at 8 x 2000 characters", () => {
   const out = capSegments(["a".repeat(5000), "b", "c", "d", "e", "f", "g"]);
-  assert.equal(out.length, 6);
+  assert.equal(out.length, 8);
   assert.ok(out.every((s) => s.length <= 2000));
   assert.deepEqual(capSegments(["  ", ""]), ["..."]);
 });
@@ -986,3 +986,25 @@ test("a long reply is cut on a paragraph or sentence, never in the middle of a w
   assert.ok(cut.length > 1 && cut.every((s) => s.length <= 2000));
   assert.equal(cut.join(" "), words, "cut on a space, so no word is split");
 });
+
+test("a split code block is closed and opened again in every piece", async () => {
+  const { capSegments } = await import("../src/channels/potato.ts");
+  const code = Array.from({ length: 250 }, (_, i) => `    def __init__(self_${i}):`).join("\n");
+  const out = capSegments([`Here:\n\n\`\`\`python\n${code}\n\`\`\`\n\nDone.`]);
+  assert.ok(out.length > 3 && out.every((s) => s.length <= 2000), out.map((s) => s.length).join(","));
+  for (const s of out.slice(1)) assert.ok(s.startsWith("```python\n    def "), s.slice(0, 30));
+  for (const s of out.slice(0, -1)) assert.ok(s.endsWith("\n```"), s.slice(-30));
+  assert.equal(out.join("\n").split("def __init__").length - 1, 250);
+});
+
+test("an answer too long for all the pieces says it was cut", async () => {
+  const { capSegments, CUT_NOTE } = await import("../src/channels/potato.ts");
+  assert.equal(capSegments(["word ".repeat(2800)]).join(" ").split(/\s+/).length, 2800);
+  for (const input of [["word ".repeat(5000)], ["a", "b", "c", "d", "e", "f", "g", "h", "i"]]) {
+    const out = capSegments(input);
+    assert.ok(out.length === 8 && out.every((s) => s.length <= 2000), String(out.length));
+    assert.ok(out[7]!.endsWith(CUT_NOTE.trim()), out[7]);
+    assert.ok(!out[6]!.includes(CUT_NOTE.trim()));
+  }
+});
+

@@ -259,6 +259,7 @@ impl Sandbox for Switch {
         fn idle_tick(&self) -> ();
         fn linux_feature(&self) -> bool;
         fn restart_pending(&self) -> bool;
+        fn restart_text(&self) -> &'static str;
     }
 
     fn start(&self) -> SbxResult<()> {

@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use super::install::{Desktop, InstallError, InstallOptions, Layout, Progress, BASE_SNAPSHOT};
 use super::wsl::SandboxName;
-use super::{Sandbox, SandboxError, SbxResult, State, RESTART_PENDING_TEXT};
+use super::{Sandbox, SandboxError, SbxResult, State};
 
 /// The word the person types to remove the sandbox.
 pub const REMOVE_WORD: &str = "remove";
@@ -423,7 +423,7 @@ impl Manager {
         }
         let mut reason = status.reason;
         if restart_pending && status.state == State::NotInstalled {
-            reason = Some(RESTART_PENDING_TEXT.to_string());
+            reason = Some(self.sandbox.restart_text().to_string());
         }
         let install_idle = install.state != "running";
         let state = if install.state == "running" { "installing" } else { state_word(status.state) };

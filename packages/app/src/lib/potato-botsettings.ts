@@ -74,12 +74,20 @@ export const SITES_COPY = localized({
 } as const);
 
 /** What the Advanced tab reads. `versions` are newest first. `brain` null is "Use the default". */
-/** One agent a bot can use as its brain, inside its computer. `setupDone`: it was installed there. */
+/** One agent a bot can use as its brain. `setupDone`: it was installed in its computer, or (`onPc`) found on this PC. */
 export interface AcpAgentChoice {
   id: string;
   label: string;
   setupDone: boolean;
+  /** It runs on this PC, not in the bot's computer. */
+  onPc?: boolean;
 }
+
+/** What the person reads where an agent on this PC is picked. */
+export const pcAgentWarning = (agent: string): string[] => [
+  t('{agent} runs on this PC with your own sign-in. In this chat its own tools are off, so it can only talk. It answers only you.', { agent }),
+  t('It uses your own {agent} plan, so it is not counted in this bot\'s cost or daily limit.', { agent }),
+];
 
 export interface BotOptions {
   brain: BrainKind | null;
@@ -87,6 +95,8 @@ export interface BotOptions {
   acpBrain?: string | null;
   /** The agents that can be a brain. Absent from an older app: none. */
   acpAgents?: AcpAgentChoice[];
+  /** The saved agent's name, also when it is not listed (its Labs switch is off). */
+  acpLabel?: string | null;
   /** The bot's own provider. `null`: the default in Settings. */
   custom: BotProvider | null;
   /** The bot's own Go plan model. `null`: the default in Settings. Absent from an older app: the default. */
@@ -228,7 +238,7 @@ export function modelMenuItems(opts: BotOptions, defaultBrain: BrainKind, defaul
     { id: 'deepseek', label: deepseek.label, group: brain },
     { id: 'custom', label: custom.label, group: brain, hint: opts.custom ? undefined : setup, disabled: !opts.custom },
     { id: 'agents', label: agents.label, group: brain },
-    ...(opts.acpAgents ?? []).map((a) => ({ id: `agent:${a.id}`, label: a.label, group: brain, hint: a.setupDone ? undefined : setup, disabled: !a.setupDone })),
+    ...(opts.acpAgents ?? []).map((a) => ({ id: `agent:${a.id}`, label: a.label, group: brain, hint: a.onPc ? (a.setupDone ? t('On this PC') : t('Not found on this PC')) : a.setupDone ? undefined : setup, disabled: !a.setupDone })),
     { id: 'anthropic', label: claude.label, group: brain },
     { id: 'anthropic_plan', label: claudePlan.label, group: brain },
     ...goIds.map((m) => ({ id: `go:${m.id}`, label: m.label, group: BRAIN_CHOICE_LABEL.go })),
@@ -253,7 +263,7 @@ export function currentModelLabel(opts: BotOptions, defaultBrain: BrainKind, def
     brain === 'go'
       ? goModelLabel(opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL))
       : brain === 'acp'
-        ? opts.acpAgents?.find((a) => a.id === opts.acpBrain)?.label ?? BRAIN_CHOICE_LABEL.acp
+        ? opts.acpAgents?.find((a) => a.id === opts.acpBrain)?.label ?? opts.acpLabel ?? BRAIN_CHOICE_LABEL.acp
         : BRAIN_CHOICE_LABEL[brain];
   // Following Settings reads "Default (DeepSeek)", so it never looks like the explicit DeepSeek row.
   return opts.brain === null ? t('Default ({brain})', { brain: name }) : name;

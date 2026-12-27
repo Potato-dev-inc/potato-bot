@@ -6,6 +6,7 @@
 //!   CLI's MCP servers (Codex starts about 25 processes) all go. Terminating the job is also how a
 //!   session is stopped. The adapter is assigned a moment after it starts; the gap is far shorter than
 //!   the adapter's own start-up, so it has started nothing yet. Jobs nest on Windows 8 and later.
+//!   A program with access to this PC does not rely on that: [`spawn_held`] starts it suspended.
 //! * **Elsewhere** (and on Windows when the job cannot be made): the adapter leads its own process group
 //!   and a stop kills the tree below its pid through `pty::proc_tree`, by pid and never by image name.
 //!   There is no "die with the app" there; a stale-adapter sweep at start (A3) covers a crashed app.
@@ -37,6 +38,56 @@ pub fn prepare(command: &mut Command) {
     #[cfg(not(unix))]
     {
         let _ = command;
+    }
+}
+
+/// Starts `command` so that nothing it starts can be outside its container: on Windows it is created suspended, put in the job, and only
+/// then let run. A job that cannot be made ends the child and is an error. Replaces the command's creation flags (no window is kept).
+pub fn spawn_held(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+    prepare(command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(crate::proc_util::CREATE_NO_WINDOW | windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+    }
+    #[allow(unused_mut)] // only Windows ends it here
+    let mut child = command.spawn()?;
+    let job = Containment::attach(&child);
+    #[cfg(windows)]
+    let job = {
+        let ready = require_job(job).and_then(|job| win::resume(child.id()).map(|()| job));
+        match ready {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
+    };
+    Ok((child, job))
+}
+
+#[cfg(windows)]
+fn require_job(job: Containment) -> std::io::Result<Containment> {
+    match job.mechanism() {
+        Mechanism::JobObject => Ok(job),
+        Mechanism::ProcessTree => Err(std::io::Error::other("it could not be held in a job object")),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_child_runs_in_its_job_and_no_job_is_an_error() {
+        let mut command = crate::proc_util::hidden_command("cmd");
+        command.args(["/c", "exit 7"]);
+        let (mut child, job) = spawn_held(&mut command).unwrap();
+        assert_eq!(job.mechanism(), Mechanism::JobObject);
+        assert_eq!(child.wait().unwrap().code(), Some(7), "it was let run");
+        assert!(require_job(Containment { pid: child.id(), job: None }).is_err());
     }
 }
 
@@ -112,12 +163,45 @@ mod win {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
+
+    /// Lets a child created suspended run: it has one thread, found by its process id.
+    pub fn resume(pid: u32) -> io::Result<()> {
+        // SAFETY: the snapshot and thread handles are checked and closed once; the entry is zeroed and sized.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut resumed = false;
+            let mut more = Thread32First(snapshot, &mut entry);
+            while more != 0 {
+                if entry.th32OwnerProcessID == pid {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if thread != 0 {
+                        resumed |= ResumeThread(thread) != u32::MAX;
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            if resumed {
+                Ok(())
+            } else {
+                Err(io::Error::other("it could not be let run"))
+            }
+        }
+    }
 
     #[derive(Debug)]
     pub struct Job(HANDLE);

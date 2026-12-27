@@ -8,7 +8,7 @@ use super::service_card_tests::{rig, tool, DM};
 use super::workflow::files;
 use super::workflow::live::Env as _;
 
-const TINY: &str = "---
+pub(super) const TINY: &str = "---
 name: Tiny
 version: 1
 starts: watch Shopee Seller

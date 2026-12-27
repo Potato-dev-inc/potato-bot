@@ -28,6 +28,13 @@ describe('the sandbox row after a set up that did not finish', () => {
     expect(hasText(host, 'Continue setup')).toBe(true);
   });
 
+  it('a network failure names the button the row has', async () => {
+    const network = { ...failed, error: { code: 'SANDBOX_INSTALL_FAILED', message: 'NETWORK: Temporary failure' } };
+    const host = await open({ status: { state: 'incomplete', canContinue: true, install: network } });
+    expect(hasText(host, 'then press Continue setup.')).toBe(true);
+    expect(hasText(host, 'press Try again')).toBe(false);
+  });
+
   it('says it in Traditional Chinese', async () => {
     setLocalePref('zh-TW');
     const host = await open({ status: { state: 'incomplete', canContinue: true, install: failed } });

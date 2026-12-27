@@ -332,12 +332,19 @@ impl Service {
 
     /// The prompt: the bot's instructions, a short excerpt of its notes, the recent chat, the new message. Every part has its
     /// keys taken out (`redact`). Nothing from connectors, settings or the credential store goes in.
-    pub(super) fn agent_prompt(&self, bot: &str, name: &str, own: &BotSettings, newest_id: &str, text: &str) -> String {
+    pub(in crate::potato) fn agent_prompt(&self, bot: &str, name: &str, own: &BotSettings, newest_id: &str, text: &str) -> String {
         let clean = |s: &str| crate::redact::text(s).into_inner();
-        let persona = clean(bot_settings::current_instructions(own));
+        let mut persona = clean(bot_settings::current_instructions(own));
+        // An agent on this PC reads this PC's files: no notes (their source is unknown) and no line from outside goes to it.
+        // The saved agent stays after a move to another brain: the brain now is what counts.
+        let on_pc = self.pc_agent(bot).is_some();
+        if on_pc {
+            // So it answers instead of trying a tool the lock refuses.
+            persona.push_str("\n\nYou have no tools in this chat: you cannot read files, run commands or open web pages. Answer from the chat.");
+        }
         let mut memory = String::new();
         if let Ok(notes) = super::super::memory_notes::list(&self.root, bot) {
-            for note in notes.iter().take(3) {
+            for note in notes.iter().take(if on_pc { 0 } else { 3 }) {
                 if let Ok(body) = super::super::memory_notes::read(&self.root, bot, &note.path) {
                     let piece: String = body.chars().take(400).collect();
                     memory.push_str(&format!("- {}: {}\n", note.path, piece.trim()));
@@ -349,6 +356,7 @@ impl Service {
             .unwrap_or_default()
             .into_iter()
             .filter(|m| m.kind == MsgKind::Text && m.id != newest_id && matches!(m.from.kind, FromKind::You | FromKind::Bot))
+            .filter(|m| !on_pc || !super::super::history::is_outside(m))
             .map(|m| (if m.from.kind == FromKind::You { "Owner".to_string() } else { name.to_string() }, clean(&m.text.chars().take(600).collect::<String>())))
             .collect();
         agents::build_prompt(name, &persona, &memory, &history, text)

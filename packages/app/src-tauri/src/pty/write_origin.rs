@@ -56,6 +56,28 @@ impl WriteOrigin<'_> {
         }
     }
 
+    /// Whether this write may go into a pane whose screen is asking a question: a person's keys, an answer to
+    /// that question, a startup notice's own dismiss keys, and Esc / Ctrl+C. Never a task, an Enter or text the
+    /// app or a program sends on its own.
+    pub(crate) fn may_write_over_a_question(&self, text: &str, append_newline: bool) -> bool {
+        let stops_only = stops_only(text, append_newline);
+        match self {
+            Self::User => crate::flight::tag_for(self) != crate::flight::InputTag::Agent,
+            Self::Answer | Self::WizardAnswer | Self::Decided(_) | Self::Gate(_) => true,
+            Self::Task(_) | Self::Nudge | Self::Api | Self::Structured => stops_only,
+        }
+    }
+
+    /// Whether output printed after the question check makes this write stale once the writer is held. The app's
+    /// own Enter and keys look again; Esc / Ctrl+C never do, Stop has to work while the pane prints.
+    pub(crate) fn looks_again_for_output(&self, text: &str, append_newline: bool) -> bool {
+        match self {
+            Self::Task(_) | Self::Gate(_) | Self::Decided(_) => true,
+            Self::Nudge | Self::Api => !stops_only(text, append_newline),
+            Self::User | Self::Answer | Self::WizardAnswer | Self::Structured => false,
+        }
+    }
+
     /// The write path's check for a terminal write. `emitted_now` is the pane's output position
     /// right now; `agent` reads the agent process (only called for a permit's first write).
     pub(crate) fn admit_terminal_write(
@@ -75,6 +97,43 @@ impl WriteOrigin<'_> {
                 crate::agent_runs::readiness::PERMIT_REFUSED
             )),
             Self::User | Self::Answer | Self::WizardAnswer | Self::Nudge | Self::Api => Ok(()),
+        }
+    }
+}
+
+/// Esc / Ctrl+C alone: keys that stop and can never approve.
+fn stops_only(text: &str, append_newline: bool) -> bool {
+    !append_newline && !text.is_empty() && text.chars().all(|c| c == '\u{1b}' || c == '\u{3}')
+}
+
+#[cfg(test)]
+mod question_gate_tests {
+    use super::WriteOrigin;
+
+    #[test]
+    fn only_a_persons_keys_an_answer_or_a_stop_go_into_a_question() {
+        for answer in [WriteOrigin::User, WriteOrigin::Answer] {
+            assert!(answer.may_write_over_a_question("", true), "{}", answer.tag());
+        }
+        for own in [WriteOrigin::Nudge, WriteOrigin::Api] {
+            assert!(!own.may_write_over_a_question("", true), "a bare Enter");
+            assert!(!own.may_write_over_a_question("y", false), "a choice key");
+            assert!(!own.may_write_over_a_question("do this", true), "a task");
+            assert!(own.may_write_over_a_question("\u{1b}", false), "Esc");
+            assert!(own.may_write_over_a_question("\u{3}", false), "Ctrl+C");
+        }
+    }
+
+    #[test]
+    fn the_apps_own_enter_looks_again_for_new_output_and_stop_never_does() {
+        for own in [WriteOrigin::Nudge, WriteOrigin::Api] {
+            assert!(own.looks_again_for_output("", true), "{}", own.tag());
+            assert!(own.looks_again_for_output("\u{15}", false), "{}", own.tag());
+            assert!(!own.looks_again_for_output("\u{1b}", false), "Esc");
+            assert!(!own.looks_again_for_output("\u{3}", false), "Ctrl+C");
+        }
+        for person in [WriteOrigin::User, WriteOrigin::Answer] {
+            assert!(!person.looks_again_for_output("", true), "{}", person.tag());
         }
     }
 }

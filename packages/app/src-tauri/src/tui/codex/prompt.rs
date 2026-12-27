@@ -157,6 +157,8 @@ pub(super) fn trust_prompt(agent_type: &str, screen: &str) -> Option<Value> {
 pub(super) fn prompt_reply(prompt: &Value, choice: &str, allow_broad: bool) -> Result<Reply, String> {
     let menu = match prompt.get("menu") {
         Some(menu) if prompt.get("kind").and_then(Value::as_str) == Some(KIND_TRUST) => menu,
+        // An approval: Codex's "no" is Esc (its list has no `n`).
+        _ if choice == "deny" => return Ok(Reply::key("\u{1b}")),
         _ => return generic::prompt_reply(prompt, choice, allow_broad),
     };
     let options = menu.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -173,6 +175,18 @@ pub(super) fn prompt_reply(prompt: &Value, choice: &str, allow_broad: bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approval_answer_presses_one_key_and_never_enter() {
+        use crate::tui::TuiProfile;
+        let prompt = json!({"kind": "command_approval"});
+        for (choice, key) in [("allow_once", "y"), ("deny", "\u{1b}")] {
+            assert_eq!(prompt_reply(&prompt, choice, false).unwrap(), Reply::key(key));
+            assert!(!super::super::Codex.answer_takes_enter(key), "{key:?}");
+        }
+        assert!(super::super::Codex.answer_takes_enter(""), "trust: Enter alone trusts");
+        assert!(super::super::Codex.answer_takes_enter(ARROW_DOWN));
+    }
 
     const LIVE_TRUST_FOLDER: &str = include_str!("fixtures/trust_folder_live.txt");
     const OLD_TRUST: &str = "> You are running Codex in ~/sandbox\n\n  Do you trust the files in this folder?\n\n\u{203a} 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue\n";

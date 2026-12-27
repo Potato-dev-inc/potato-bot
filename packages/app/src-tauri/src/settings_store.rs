@@ -29,6 +29,7 @@ pub const DEV_LABS_KEYS: &[&str] = &[
     "potato_templates_enabled",
     "potato_template_locks_enabled",
     "potato_duet_enabled",
+    "potato_pc_agents_enabled",
 ];
 
 /// Tests turn the override on through this; it is off in every test unless a test sets it.
@@ -108,6 +109,7 @@ const PATCHABLE_KEYS: &[&str] = &[
     "potato_templates_enabled",
     "potato_template_locks_enabled",
     "potato_duet_enabled",
+    "potato_pc_agents_enabled",
 ];
 
 pub fn default_public_settings() -> Value {
@@ -159,6 +161,8 @@ pub fn default_public_settings() -> Value {
         "potato_template_locks_enabled": false,
         // The "New look" (Duet) for Potato Bot (Labs): paper colours, soft cards, face avatars. Off until chosen.
         "potato_duet_enabled": false,
+        // An agent on this PC as a bot's brain (Labs, needs Potato Bot). Off until chosen.
+        "potato_pc_agents_enabled": false,
         // Bot groups (Labs, needs Potato Bot): one chat with several of your bots. Off until chosen.
         "potato_groups_enabled": false,
         // Chat over the Agent Client Protocol (Labs): agents driven through a protocol instead of a terminal

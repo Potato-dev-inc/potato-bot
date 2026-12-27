@@ -285,6 +285,13 @@ impl Service {
         self.watch_look.store(0, Ordering::SeqCst);
     }
 
+    /// As after a card answered "Other": the next message the person types carries `context`.
+    #[cfg(test)]
+    pub(in crate::potato) fn set_wake_other_for_test(&self, bot: &str, context: &str) {
+        let until = self.host.now_ms() + OTHER_MS;
+        self.inner.lock().bots.entry(bot.to_string()).or_insert_with(BotRt::new).wake_other = Some(WakeOther { context: context.to_string(), until, room: None });
+    }
+
     /// The last step of the engine's tick: ends wakes that were cut off, then starts the groups that are due.
     pub(super) fn wake_tick(&self, now: i64) {
         self.clean_lost_wakes();

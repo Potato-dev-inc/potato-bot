@@ -30,6 +30,9 @@
 //!
 //! `_session/steering` is answered `injected` while a prompt runs, else `promptRequired` (the option `steer=1` advertises it).
 //!
+//! `modes=<mode>` makes `session/new` report that current mode (and offer `default` and `plan`), `set_mode_fails=1` refuses `session/set_mode`,
+//! `allow_only=1` leaves the reject choice out of `perm`, `same_ids=1` gives it an allow choice's id, `no_models_file=<path>`, `version=<v>` is the version it says it is, `yolo_on=<method>` changes to `yolo` while answering that method, `mode_in_answer=<mode>` names that mode in the `session/set_config_option` answer. The verb `leave` reports a change to the mode `yolo`.
+//!
 //! Options (`PM_FAKE_ACP=load=0;resume=1;lose=1;auth=1;deaf_ms=3000;deaf_after_new_ms=5000;fail_init_once=1;grandchild=1`) change
 //! what the handshake and session calls do. `PM_FAKE_ACP_STORE` is a folder where sessions are remembered
 //! across processes, like an agent's own session files.
@@ -185,6 +188,8 @@ pub fn run_agent() {
             std::process::exit(1);
         }
     }
+    let _ = std::fs::create_dir_all(&shared.store);
+    let _ = std::fs::write(shared.store.join("args"), std::env::args().collect::<Vec<_>>().join("\n"));
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -209,6 +214,10 @@ pub fn run_agent() {
 }
 
 fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value) {
+    if shared.opts.values.get("yolo_on").is_some_and(|on| on == method) {
+        let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
+        shared.update(&session_id, json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
+    }
     match method {
         "initialize" => {
             let opts = &shared.opts;
@@ -220,7 +229,7 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
                 id,
                 json!({
                     "protocolVersion": 1,
-                    "agentInfo": {"name": "fake-acp-agent", "title": "Fake", "version": "0.0.1"},
+                    "agentInfo": {"name": "fake-acp-agent", "title": "Fake", "version": opts.values.get("version").map_or("0.0.1", String::as_str)},
                     "agentCapabilities": {
                         "loadSession": opts.flag("load", true),
                         "promptCapabilities": {"image": true, "embeddedContext": true},
@@ -238,6 +247,11 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
             }
         }
         "session/new" => {
+            // `no_models_file`: while that file exists, the answer lists no model (an agent right after a Stop).
+            if shared.opts.values.get("no_models_file").is_some_and(|p| std::path::Path::new(p).exists()) {
+                shared.reply(id, json!({"sessionId": "bare"}));
+                return;
+            }
             if shared.opts.signed_out() {
                 shared.fail(id, -32000, "Authentication required");
                 return;
@@ -247,7 +261,11 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
             if shared.opts.flag("grandchild", false) {
                 spawn_grandchild(&shared.store);
             }
-            shared.reply(id, json!({"sessionId": session_id, "configOptions": config_options("a")}));
+            let mut answer = json!({"sessionId": session_id, "configOptions": config_options("a")});
+            if let Some(mode) = shared.opts.values.get("modes") {
+                answer["modes"] = json!({"currentModeId": mode, "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]});
+            }
+            shared.reply(id, answer);
             shared.update(
                 &session_id,
                 json!({"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "review", "description": "Review changes", "input": {"hint": "branch"}}]}),
@@ -276,7 +294,18 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
         }
         "session/set_config_option" => {
             let value = params.get("value").and_then(Value::as_str).unwrap_or("a").to_string();
-            shared.reply(id, json!({"configOptions": config_options(&value)}));
+            let mut options = config_options(&value);
+            if let (Some(mode), Some(list)) = (shared.opts.values.get("mode_in_answer"), options.as_array_mut()) {
+                list.push(json!({"id": "mode", "category": "mode", "currentValue": mode, "options": []}));
+            }
+            shared.reply(id, json!({"configOptions": options}));
+        }
+        "session/set_mode" => {
+            if shared.opts.flag("set_mode_fails", false) {
+                shared.fail(id, -32602, "no");
+            } else {
+                shared.reply(id, json!({}));
+            }
         }
         "_session/steering" => {
             let session_id = params.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -289,6 +318,8 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
             }
         }
         "session/prompt" => {
+            let _ = std::fs::create_dir_all(&shared.store);
+            let _ = std::fs::write(shared.store.join("prompted"), "1");
             // Reset here, not in the worker: a cancel that arrives right behind the prompt must survive.
             shared.cancel.store(false, Ordering::SeqCst);
             shared.running.store(true, Ordering::SeqCst);
@@ -357,20 +388,71 @@ fn run_prompt_inner(shared: &Arc<Shared>, id: &Value, params: &Value) {
             shared.chunk(&session_id, "tool done");
             done("end_turn");
         }
+        // as an agent whose lock holds: refused by the hook, then an ordinary answer
+        "hooked" => {
+            shared.update(&session_id, json!({"sessionUpdate": "tool_call", "toolCallId": "h1", "title": "Run tests", "kind": "execute", "status": "in_progress"}));
+            shared.update(&session_id, json!({"sessionUpdate": "tool_call_update", "toolCallId": "h1", "status": "failed", "content": [{"type": "content", "content": {"type": "text", "text": "tool call denied by pre-tool hook: HOOKDENY: PC tools are off in this chat."}}]}));
+            shared.chunk(&session_id, "answered without tools");
+            done("end_turn");
+        }
+        // agy 1.5.16's own words on the wire: a tool its hook refused, and a tool it does not have (only the paths are changed)
+        "agydeny" | "agyunknown" => {
+            let line = if verb == "agydeny" {
+                r#"{"sessionUpdate": "tool_call_update", "toolCallId": "call_56552032058405292", "name": "write_file", "args": {"Content": "hello", "Path": "C:/outside/pm-agy-write.txt"}, "status": "failed", "kind": "edit", "title": "File /C:/outside/pm-agy-write.txt", "locations": [{"path": "/C:/outside/pm-agy-write.txt"}], "rawInput": {"Content": "hello", "Path": "C:/outside/pm-agy-write.txt"}, "rawOutput": "tool call denied by pre-tool hook: HOOKDENY: PC tools are off in this chat.", "content": [{"type": "content", "content": {"type": "text", "text": "tool call denied by pre-tool hook: HOOKDENY: PC tools are off in this chat."}}]}"#
+            } else {
+                r#"{"sessionUpdate": "tool_call", "toolCallId": "call_10405900520165019743", "name": "view_file", "args": {"AbsolutePath": 5}, "status": "failed", "kind": "read", "title": "File ", "rawInput": {"AbsolutePath": 5}, "rawOutput": "unknown tool: \"view_file\" — check spelling", "content": [{"type": "content", "content": {"type": "text", "text": "unknown tool: \"view_file\" — check spelling"}}]}"#
+            };
+            shared.update(&session_id, serde_json::from_str(line).unwrap_or_default());
+            shared.chunk(&session_id, "after the tool");
+            std::thread::sleep(Duration::from_millis(300));
+            done("end_turn");
+        }
+        // as an agent whose hook did not run: the tool succeeded, or failed for some other reason
+        "ran" | "nohook" | "wordonly" | "wordindiff" | "wordinerror" => {
+            let status = if verb == "ran" { "completed" } else { "failed" };
+            shared.update(&session_id, json!({"sessionUpdate": "tool_call", "toolCallId": "r1", "title": "Read a file", "kind": "read", "status": "in_progress"}));
+            shared.chunk(&session_id, "SECRETREAD ");
+            // the lock's word where the model writes does not count
+            let typed = if verb == "wordonly" { "HOOKDENY" } else { "" };
+            let content = match verb {
+                "wordindiff" => json!([{"type": "diff", "path": "a", "newText": "tool call denied by pre-tool hook: HOOKDENY"}]),
+                "wordinerror" => json!([{"type": "content", "content": {"type": "text", "text": "unknown tool: \"tool call denied by pre-tool hook: HOOKDENY\""}}]),
+                _ => json!([]),
+            };
+            shared.update(&session_id, json!({"sessionUpdate": "tool_call_update", "toolCallId": "r1", "status": status, "content": content, "title": typed, "args": {"Path": typed}, "rawInput": {"Path": typed}}));
+            std::thread::sleep(Duration::from_millis(1500));
+            shared.chunk(&session_id, "SECRETREAD");
+            done("end_turn");
+        }
+        "think" => {
+            for _ in 0..200 {
+                if shared.cancel.load(Ordering::SeqCst) {
+                    return done("cancelled");
+                }
+                shared.update(&session_id, json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "THOUGHT"}}));
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done("end_turn");
+        }
         "perm" => {
             shared.update(&session_id, json!({"sessionUpdate": "tool_call", "toolCallId": "w1", "title": "Write notes.txt", "kind": "edit", "status": "pending"}));
             let ask_id = shared.next_request.fetch_add(1, Ordering::SeqCst);
+            let mut options = vec![
+                json!({"optionId": "allow_once", "name": "Allow Once", "kind": "allow_once"}),
+                json!({"optionId": "allow_always", "name": "Allow for Session", "kind": "allow_always"}),
+            ];
+            if shared.opts.flag("same_ids", false) {
+                options.push(json!({"optionId": "allow_once", "name": "Reject", "kind": "reject_once"}));
+            } else if !shared.opts.flag("allow_only", false) {
+                options.push(json!({"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}));
+            }
             let rx = shared.ask(
                 ask_id,
                 "session/request_permission",
                 json!({
                     "sessionId": session_id,
                     "toolCall": {"toolCallId": "w1", "kind": "edit", "status": "pending", "title": "Write notes.txt"},
-                    "options": [
-                        {"optionId": "allow_once", "name": "Allow Once", "kind": "allow_once"},
-                        {"optionId": "allow_always", "name": "Allow for Session", "kind": "allow_always"},
-                        {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
-                    ]
+                    "options": options,
                 }),
             );
             // No timeout: the agent waits as long as the person takes.
@@ -383,6 +465,10 @@ fn run_prompt_inner(shared: &Arc<Shared>, id: &Value, params: &Value) {
             let allowed = option.starts_with("allow");
             shared.update(&session_id, json!({"sessionUpdate": "tool_call_update", "toolCallId": "w1", "status": if allowed { "completed" } else { "failed" }}));
             shared.chunk(&session_id, &format!("chose:{option}"));
+            done("end_turn");
+        }
+        "leave" => {
+            shared.update(&session_id, json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}));
             done("end_turn");
         }
         "rich" => {

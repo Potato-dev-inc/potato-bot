@@ -41,7 +41,8 @@ list_args = ["mcp", "list", "--json", "--disable", "plugins"]
 name_field = "name"
 disable_path = ["mcp_servers", "{name}"]
 disable_value = { enabled = false }
-base = { features = { plugins = false } }
+# `approvals_reviewer`: a question goes to the person, never to a reviewer model the person's own config names.
+base = { approvals_reviewer = "user", features = { plugins = false } }
 on_list_failure = "refuse"
 
 # Codex's own state database can be locked for a moment by a previous process that is still closing.

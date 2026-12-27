@@ -1027,6 +1027,26 @@ export function fmtTime(ms, nowMs) {
 // swapped for its translation at show time; the saved row never changes and an unknown line stays as written. This list is the
 // same as the desktop's (src/locales/zh-TW.potato-notes.ts): static.test.ts checks they match.
 export const NOTES = [
+  // Lines of an agent on this PC: replies as well as notes (`replyText`).
+  ["{agent} changed (version {version}). It must be checked again before it can be used.", "{agent} 換了版本（{version}）。要重新檢查後才能使用。"],
+  ["{agent} used a tool that should have been refused, so it was stopped. It stays off until the app restarts.", "{agent} 用了一個本該被拒絕的工具，所以已停止。在應用程式重新啟動前，它會保持關閉。"],
+  ["{agent} is off until the app restarts, because it used a tool that should have been refused.", "{agent} 用過一個本該被拒絕的工具，在應用程式重新啟動前會保持關閉。"],
+  ["{agent} did not start a chat. Send your message again.", "{agent} 沒有開始對話。請再傳一次訊息。"],
+  ["{agent} needs you to sign in. Open {agent} on this computer, sign in, then press Stop and send your message again.", "{agent} 需要你登入。請在這台電腦上開啟 {agent} 並登入，然後按「停止」，再傳一次訊息。"],
+  ["{agent} could not be set to ask before it acts, so nothing was sent to it.", "無法讓 {agent} 在行動前先詢問，所以沒有傳任何內容給它。"],
+  ["{agent} stopped asking before it acts, so it was stopped.", "{agent} 不再於行動前詢問，所以已停止。"],
+  ["{agent} can't see its earlier replies here.", "{agent} 在這裡看不到它之前的回覆。"],
+  ["{agent} asked to do something on this computer. It was not allowed.", "{agent} 要求在這台電腦上做某件事，已拒絕。"],
+  ["{agent} stopped because it was not allowed to do that.", "{agent} 因為不被允許做那件事而停下。"],
+  ["{agent} answers only you in your private chat, so this message was not passed on.", "{agent} 只在你的私人聊天裡回覆你，所以這則訊息沒有轉給它。"],
+  ["{agent} runs on this computer, and that is switched off. Turn on Agents on this PC in Settings > Labs, or pick another model.", "{agent} 在這台電腦上執行，而這項功能已關閉。請到「設定」>「實驗室」開啟「這台電腦上的代理程式」，或改選其他模型。"],
+  ["{agent} stopped answering. Press Stop, then send your message again.", "{agent} 沒有回應了。請按「停止」，再傳一次訊息。"],
+  ["{agent} was not found on this computer.", "這台電腦找不到 {agent}。"],
+  ["{agent} could not be started on this computer. A file named {name} in its work folders can unlock it. Remove it, then press Stop and send your message again.", "{agent} 無法在這台電腦上啟動。工作資料夾裡名為 {name} 的檔案可以解除它的鎖定。請移除它，再按「停止」並重新傳送訊息。"],
+  ["{agent} tried a tool that did not end as a refused one does, so it was stopped. Press Stop, then send your message again.", "{agent} 嘗試使用工具，結果和被拒絕時不一樣，所以已停止。請按「停止」，再傳一次訊息。"],
+  ["{agent}'s lock was changed while it ran, so it was stopped. Press Stop, then send your message again.", "{agent} 的鎖定在執行中被更改，所以已停止。請按「停止」，再傳一次訊息。"],
+  ["{agent} could not be started on this computer. Its lock could not be set up.", "{agent} 無法在這台電腦上啟動。它的鎖定設定不起來。"],
+  ["{agent} could not be started on this computer. A Command Processor AutoRun setting on this PC can break its lock. Remove it, then press Stop and send your message again.", "{agent} 無法在這台電腦上啟動。這台電腦的命令處理器 AutoRun 設定可能破壞它的鎖定。請移除該設定，再按「停止」並重新傳送訊息。"],
   ["{name} would like to start a notebook: {title}", "{name} 想開一本筆記本：{title}"],
   ["It keeps the to-dos, dates and notes for it in one place.", "把相關的待辦、日期和筆記放在同一個地方。"],
   ["{name} would like to save a web address for {app}", "{name} 想記下 {app} 的網址"],
@@ -1124,6 +1144,7 @@ export const NOTES = [
   ["Changed its persona from {a} to {b}.", "已把口吻從 {a} 改成 {b}。"],
   ["Changed its model from {a} to {b}.", "已把模型從 {a} 改成 {b}。"],
   ["(Stopped before it finished.)", "（還沒做完就停了。）"],
+  ["(The answer was cut. Ask me to go on.)", "（回答太長，後面被截掉了。可以請我接著說。）"],
 ];
 
 let compiled = null;
@@ -1136,7 +1157,7 @@ function patterns() {
       slots.push(part);
       return '(.+?)';
     }).join('');
-    return { zhText, slots, len: key.replace(/\{\w+\}/g, '').length, pattern: new RegExp('^' + source + '$', 's') };
+    return { key, zhText, slots, len: key.replace(/\{\w+\}/g, '').length, pattern: new RegExp('^' + source + '$', 's') };
   }).sort((a, b) => b.len - a.len);
   return compiled;
 }
@@ -1159,6 +1180,7 @@ function whole(text) {
 
 const ASKED = 'I asked. I will pick this up when you answer.';
 const STOPPED_TAIL = '(Stopped before it finished.)';
+const CUT_TAIL = '(The answer was cut. Ask me to go on.)';
 const WAIT_NOTE = 'Routine: Wait finished';
 
 /** A note row in the language of the page: Traditional Chinese for a known note, anything else as it came. */
@@ -1177,8 +1199,10 @@ export function noteText(text) {
 /** A bot's reply: only the lines the app writes (it asked with a card; it was cut off) are swapped. */
 export function replyText(text) {
   if (text === ASKED && current === 'zh') return noteByKey(ASKED);
-  if (!text || current !== 'zh' || !text.endsWith('\n\n' + STOPPED_TAIL)) return text;
-  return text.slice(0, -STOPPED_TAIL.length) + noteByKey(STOPPED_TAIL);
+  if (text && current === 'zh' && patterns().some((p) => p.key.startsWith('{agent}') && p.pattern.test(text))) return whole(text);
+  const tail = [STOPPED_TAIL, CUT_TAIL].find((x) => text && text.endsWith('\n\n' + x));
+  if (!tail || current !== 'zh') return text;
+  return text.slice(0, -tail.length) + noteByKey(tail);
 }
 
 /** A step's tool in plain words ("Searched the web"); a tool with no entry shows as it came. */

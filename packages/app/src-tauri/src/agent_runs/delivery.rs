@@ -1144,9 +1144,14 @@ mod tests {
         on_write: Box<dyn FnMut(&mut FakePane, &str, bool)>,
         /// The pane's id as a readiness look reports it (empty: a double with no recording).
         pane_id: String,
+        /// Whose profile the pane runs (empty: the generic one).
+        agent: &'static str,
     }
 
     impl DeliveryIo for FakePane {
+        fn profile(&mut self) -> Arc<dyn TuiProfile> {
+            crate::tui::profile_for(self.agent)
+        }
         fn write(&mut self, origin: WriteOrigin<'_>, text: &str, enter: bool) -> Result<(), String> {
             // The invariant, checked on every write a delivery makes: run input carries a permit.
             assert!(matches!(origin, WriteOrigin::Task(_) | WriteOrigin::Gate(_)), "unpermitted write {text:?}");
@@ -1181,6 +1186,40 @@ mod tests {
             paused: Duration::ZERO,
             on_write: Box::new(on_write),
             pane_id: String::new(),
+            agent: "",
+        }
+    }
+
+    /// Real capture (Codex 0.162.1): "Would you like to make the following edits?" with "Yes" preselected.
+    const CODEX_APPROVAL: &str = include_str!("../tui/codex/fixtures/approval_edit_0_162_1_live.txt");
+    const CODEX_IDLE: &str = include_str!("../tui/codex/fixtures/standby_ready_live.txt");
+
+    #[test]
+    fn a_waiting_question_is_never_typed_over_and_the_task_goes_in_after_the_answer() {
+        let codex = crate::tui::profile_for("codex");
+        // The second screen is a wording nobody has described, with the same list shape.
+        let unknown = "  Shall Codex go ahead?\n\n\u{203a} 1. Sure\n  2. Stop\n";
+        for question in [CODEX_APPROVAL, unknown] {
+            let mut pane = pane(|pane, text, enter| {
+                if enter {
+                    pane.screen = "\u{2022} Working (1s \u{2022} esc to interrupt)\n\n\u{203a} Ask Codex to do anything\n".into();
+                    pane.busy = true;
+                } else if text == PROMPT {
+                    pane.screen = format!("\u{203a} {PROMPT}\n\n  ? for shortcuts\n");
+                }
+            });
+            pane.screen = question.into();
+            pane.agent = "codex";
+            let mut trace = Vec::new();
+            let blocked = deliver_text(&mut pane, codex.as_ref(), codex.clear_input_sequence(), PROMPT, &mut trace);
+            assert!(matches!(blocked, Delivery::Blocked(_)), "{blocked:?} {trace:#?} {question}");
+            assert!(pane.writes.is_empty(), "{:?}", pane.writes);
+            assert!(crate::pane_prompt::dispatch_blocker("codex", question).is_some());
+
+            // The person answered: Codex draws its input box again, and the task goes in.
+            pane.screen = CODEX_IDLE.into();
+            deliver_text(&mut pane, codex.as_ref(), codex.clear_input_sequence(), PROMPT, &mut trace);
+            assert!(pane.writes.iter().any(|(text, _)| text == PROMPT), "{:?} {trace:?}", pane.writes);
         }
     }
 

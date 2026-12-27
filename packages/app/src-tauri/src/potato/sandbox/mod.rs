@@ -189,6 +189,7 @@ pub struct PageHop {
 /// The sandbox, as the rest of the app sees it.
 /// What the page says when the feature is on but Windows has not restarted yet.
 pub const RESTART_PENDING_TEXT: &str = "Restart your PC to finish, then come back.";
+pub const VIRTUALIZATION_OFF_TEXT: &str = "Virtualization is turned off on this PC. Turn it on in the BIOS/UEFI settings, then come back.";
 
 pub trait Sandbox: Send + Sync {
     fn status(&self) -> SbxResult<Status>;
@@ -405,6 +406,10 @@ pub trait Sandbox: Send + Sync {
     /// Windows' Linux feature is turned on but cannot run yet: the computer has to restart first.
     fn restart_pending(&self) -> bool {
         false
+    }
+    /// What to tell the person while `restart_pending`.
+    fn restart_text(&self) -> &'static str {
+        RESTART_PENDING_TEXT
     }
     /// Saves new CPU and memory limits for the desktop work and puts them in force now if the sandbox is running. Returns what the
     /// guest reports (None when it is not running).
@@ -711,7 +716,7 @@ impl Sandbox for WslSandbox {
             wsl::FeatureState::Missing => {
                 return Ok(make(State::NotInstalled, Some("Needs Windows' Linux feature (admin + restart).".to_string())));
             }
-            wsl::FeatureState::RestartPending => return Ok(make(State::NotInstalled, Some(RESTART_PENDING_TEXT.to_string()))),
+            wsl::FeatureState::RestartPending => return Ok(make(State::NotInstalled, Some(self.wsl.restart_text().to_string()))),
             wsl::FeatureState::Ready => {}
         }
         match self.wsl.is_installed(&self.name) {
@@ -719,7 +724,7 @@ impl Sandbox for WslSandbox {
             Ok(false) => return Ok(make(State::NotInstalled, None)),
             // The feature answered but the distro list did not: the virtual machine cannot start yet. That is not an
             // internal error.
-            Err(_) => return Ok(make(State::NotInstalled, Some(RESTART_PENDING_TEXT.to_string()))),
+            Err(_) => return Ok(make(State::NotInstalled, Some(self.wsl.restart_text().to_string()))),
         }
         let phase = self.lifecycle.phase();
         if !matches!(phase, Phase::Ready | Phase::Starting) && !self.setup_finished() {
@@ -1544,6 +1549,9 @@ impl Sandbox for WslSandbox {
 
     fn restart_pending(&self) -> bool {
         self.wsl.feature_state() == wsl::FeatureState::RestartPending
+    }
+    fn restart_text(&self) -> &'static str {
+        self.wsl.restart_text()
     }
 
     fn set_limits(&self, limits: limits::Limits) -> Option<limits::GuestStatus> {

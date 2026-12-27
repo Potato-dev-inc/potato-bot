@@ -490,7 +490,7 @@ pub fn assess(profile: &dyn TuiProfile, observation: Observation) -> Verdict {
     if let Some(gate) = profile.startup_gate(&screen) {
         return verdict(Readiness::Gate(gate), Basis::Recognised, ComposerState::Unknown, gate.summary);
     }
-    if crate::pane_prompt::detect_in_screen(profile.id(), &screen, false).is_some() {
+    if profile.asks_question(&screen) || crate::pane_prompt::detect_in_screen(profile.id(), &screen, false).is_some() {
         return verdict(Readiness::Gate(PROMPT_GATE), Basis::Recognised, ComposerState::Unknown, PROMPT_GATE.summary);
     }
     // The agent stopped at its usage limit (or shows the vendor's own limit menu): nothing is typed

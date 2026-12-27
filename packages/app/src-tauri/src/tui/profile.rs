@@ -117,13 +117,21 @@ pub trait TuiProfile: Send + Sync {
         None
     }
 
-    /// Extra launch flags this agent needs when Puppet Master's own agent (a Potato Bot) must reach
-    /// Windows' WSL from its pane. Codex's Windows sandbox cannot start a WSL distro
-    /// (`Wsl/Service/CreateInstance/E_ACCESSDENIED`), so its profile returns a flag that turns that
-    /// sandbox off for the bot's pane. Empty (the default) for every other agent; a normal pane never
-    /// gets these flags.
-    fn wsl_extra_args(&self) -> &'static [&'static str] {
+    /// The screen shows a question whose answer a key would pick (an approval, a chosen list). Nothing but a
+    /// person's own answer is written into such a screen (`agent_runs::readiness`, `pty::write_origin`).
+    fn asks_question(&self, _screen: &str) -> bool {
+        false
+    }
+
+    /// Extra launch flags for a Potato Bot's own companion pane, replacing the same flags of a normal pane.
+    fn bot_pane_args(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Whether an answer's key needs Enter after it. `false` for a key the menu acts on at once: an Enter after it
+    /// would pick the preselected row of the next question.
+    fn answer_takes_enter(&self, _key: &str) -> bool {
+        true
     }
 
     /// Re-checked at every spawn (APR-4, SEC-4): a definition-backed profile verifies that its file
@@ -650,17 +658,5 @@ impl PartialEq<str> for AgentId {
 impl PartialEq<&str> for AgentId {
     fn eq(&self, other: &&str) -> bool {
         &*self.0 == *other
-    }
-}
-
-#[cfg(test)]
-mod wsl_tests {
-    use crate::tui::profile_for;
-
-    #[test]
-    fn only_codex_asks_for_the_wsl_full_access_flag() {
-        let expected: &[&str] = if cfg!(windows) { &["--sandbox", "danger-full-access"] } else { &[] };
-        assert_eq!(profile_for("codex").wsl_extra_args(), expected);
-        assert!(profile_for("claude").wsl_extra_args().is_empty());
     }
 }

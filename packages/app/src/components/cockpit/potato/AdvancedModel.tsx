@@ -10,7 +10,7 @@ import { isTauri } from '../../../lib/cockpit-api';
 import { sendPaneMessage } from '../../../lib/paneOutbox';
 import type { BrainKind } from '../../../lib/potato';
 import { plainError } from '../../../lib/potato';
-import { ADVANCED_COPY, brainChoices, brainFromValue, brainValue, type AcpAgentChoice, type BotProvider } from '../../../lib/potato-botsettings';
+import { ADVANCED_COPY, brainChoices, brainFromValue, brainValue, pcAgentWarning, type AcpAgentChoice, type BotProvider } from '../../../lib/potato-botsettings';
 import { GO_DEFAULT_MODEL, GO_MODELS, GO_REGION_HINT, goModelLabel } from '../../../lib/potato-go-models';
 import { ApiKeyField } from '../../settings/ApiKeyField';
 import { ClaudeBrain } from './ClaudeBrain';
@@ -215,7 +215,16 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
           </option>
         ))}
       </select>
-      {acpAgent && (
+      {acpAgent?.onPc && (
+        <div className="ck-potato-adv-provider">
+          {pcAgentWarning(acpAgent.label).map((line) => (
+            <p key={line} className="ck-sub">
+              {line}
+            </p>
+          ))}
+        </div>
+      )}
+      {acpAgent && !acpAgent.onPc && (
         <div className="ck-potato-adv-provider">
           <p className="ck-sub">{t("It runs inside the bot's computer and can use only the bot's own tools. Its key stays on this PC.")}</p>
           {!acpAgent.setupDone && (
@@ -325,6 +334,7 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
           ) : (
             <p className="ck-sub">{t('Make the companion first, then pick the agent it runs on.')}</p>
           )}
+          {current.endsWith(':codex') && <p className="ck-sub">{t("Codex asks before it uses the bot's computer. Unattended work waits for your answer.")}</p>}
           <p className="ck-sub">
             {t("Terminal keeps the agent's own screen. Chat (ACP) starts a chat session in the bot's own folder, with the agent's model, mode and effort chips.")}
           </p>

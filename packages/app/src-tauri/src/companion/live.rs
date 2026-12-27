@@ -89,17 +89,21 @@ impl LiveHost {
     }
 }
 
-/// The profile's own flags plus, for a Potato Bot's companion, what its TUI needs to reach the bot's
-/// computer (Codex's Windows sandbox denies `wsl.exe`). A normal companion gets nothing extra.
-fn spawn_extra_args(spec: &SpawnSpec) -> Vec<String> {
+/// A startup screen only the person can pass. A question the agent asked is not one: it has nothing to sign in to.
+fn is_sign_in(id: &str, dismiss: Option<&str>) -> bool {
+    dismiss.is_none() && id != readiness::PROMPT_GATE.id
+}
+
+/// The profile's own arguments, plus, for a Potato Bot's companion, its agent's bot flags (Codex: ask before
+/// leaving the sandbox). Any other companion pane gets nothing extra.
+fn spawn_extra_args(spec: &SpawnSpec, is_bot: bool) -> Vec<String> {
     let mut args = spec.extra_args.clone();
-    if crate::potato::sandbox_host::enabled() && crate::potato::live::is_bot_companion_pane(&spec.pane_id) {
-        args.extend(
-            crate::tui::profile_for(&spec.agent_type)
-                .wsl_extra_args()
-                .iter()
-                .map(|arg| (*arg).to_string()),
-        );
+    if is_bot {
+        let own = crate::tui::profile_for(&spec.agent_type).bot_pane_args();
+        // A first flag (with its value) that the saved arguments already carry is theirs: Codex refuses it twice.
+        // What follows it (the reviewer pin) is added all the same.
+        let carried = own.first().is_some_and(|flag| args.iter().any(|arg| arg == flag));
+        args.extend(own.iter().skip(if carried { 2 } else { 0 }).map(|arg| (*arg).to_string()));
     }
     args
 }
@@ -134,7 +138,7 @@ impl Host for LiveHost {
 
     fn spawn(&self, spec: &SpawnSpec) -> Result<(), String> {
         crate::tui::registry::admit(&spec.agent_type, &spec.cwd).map_err(|e| e.message)?;
-        let extra_args = spawn_extra_args(spec);
+        let extra_args = spawn_extra_args(spec, crate::potato::live::is_bot_companion_pane(&spec.pane_id));
         let args = SpawnPaneArgs {
             agent_type: spec.agent_type.clone(),
             cwd: Some(spec.cwd.clone()),
@@ -189,7 +193,7 @@ impl Host for LiveHost {
         let profile = crate::tui::profile_for(&agent);
         let verdict = readiness::assess(profile.as_ref(), delivery::observe_pane(&self.registry, pane_id));
         // A startup screen the person must pass (sign-in, onboarding). Puppet Master never passes it.
-        matches!(verdict.readiness(), Readiness::Gate(gate) if gate.dismiss.is_none())
+        matches!(verdict.readiness(), Readiness::Gate(gate) if is_sign_in(gate.id, gate.dismiss))
     }
 
     fn notice_gate(&self, pane_id: &str) -> bool {
@@ -335,5 +339,34 @@ impl Host for LiveHost {
     fn reply_pushed(&self, companion_id: &str, name: &str, text: &str, enabled: bool) {
         // The push layer returns at once: it sends from its own thread, never from the keeper's.
         crate::push::notify_companion_reply(companion_id, name, text, enabled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_not_a_sign_in_screen() {
+        assert!(!is_sign_in(readiness::PROMPT_GATE.id, None));
+        assert!(is_sign_in("sign_in", None));
+    }
+
+    #[test]
+    fn only_a_bots_codex_pane_is_started_asking() {
+        let spec = |agent: &str, extra: &[&str]| SpawnSpec {
+            pane_id: "companion-fish".into(),
+            agent_type: agent.into(),
+            cwd: "bot-home".into(),
+            extra_args: extra.iter().map(|a| (*a).to_string()).collect(),
+            account: None,
+        };
+        let asks = ["--ask-for-approval", "on-request", "-c", "approvals_reviewer=user"];
+        assert_eq!(spawn_extra_args(&spec("codex", &[]), true), asks);
+        assert_eq!(spawn_extra_args(&spec("codex", &["--model", "x"]), true), [&["--model", "x"][..], &asks].concat());
+        let own_policy = spawn_extra_args(&spec("codex", &["--ask-for-approval", "untrusted"]), true);
+        assert_eq!(own_policy, ["--ask-for-approval", "untrusted", "-c", "approvals_reviewer=user"]);
+        assert_eq!(spawn_extra_args(&spec("codex", &[]), false), Vec::<String>::new());
+        assert_eq!(spawn_extra_args(&spec("claude", &[]), true), Vec::<String>::new());
     }
 }

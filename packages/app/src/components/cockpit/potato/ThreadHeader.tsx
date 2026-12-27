@@ -100,7 +100,7 @@ export function ThreadHeader({ bot, brain, through, onPersona, onStop, onStart, 
             )}
           </h1>
           <p className="ck-sub ck-potato-brain">
-            {brainLabel(brain)} · {duet && status ? <RingWord tone={status} word={status === 'working' || status === 'needs' ? LIST_COPY.status[status] : brainStateWord(bot.brainState) || LIST_COPY.status[status]} /> : brainStateWord(bot.brainState)}
+            {bot.pcAgent ? t('{agent} on this PC', { agent: bot.pcAgent }) : brainLabel(brain)} · {duet && status ? <RingWord tone={status} word={status === 'working' || status === 'needs' ? LIST_COPY.status[status] : brainStateWord(bot.brainState) || LIST_COPY.status[status]} /> : brainStateWord(bot.brainState)}
           </p>
         </div>
         {!duet && today}

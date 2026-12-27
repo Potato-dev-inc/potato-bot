@@ -74,6 +74,7 @@ pub mod install_registry;
 pub mod job;
 pub mod journal;
 pub mod lane;
+pub mod pc_lock;
 pub mod model_probe;
 pub mod model_view;
 pub mod overlay;
@@ -93,7 +94,7 @@ pub mod writers;
 #[cfg(test)]
 mod conversation_tests;
 #[cfg(test)]
-mod fake_agent;
+pub(crate) mod fake_agent;
 #[cfg(test)]
 mod guard_tests;
 #[cfg(test)]

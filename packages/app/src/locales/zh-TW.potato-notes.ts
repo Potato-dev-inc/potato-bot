@@ -2,7 +2,31 @@
 // English in the saved thread, and swapped for these when the language is Traditional Chinese: `lib/potato-notes.ts`).
 // Key = the English sentence the Rust side writes, with {name} style slots for the changing parts. `potato-notes.test.ts` checks
 // each key still appears in the Rust files, so a reworded note cannot silently drop out of this list.
+/** The lines about an agent on this PC. Some are sent as the bot's reply, not as a note (`replyText`). */
+export const ZH_TW_PC_AGENT_LINES: Record<string, string> = {
+  "{agent} changed (version {version}). It must be checked again before it can be used.": "{agent} 換了版本（{version}）。要重新檢查後才能使用。",
+  "{agent} used a tool that should have been refused, so it was stopped. It stays off until the app restarts.": "{agent} 用了一個本該被拒絕的工具，所以已停止。在應用程式重新啟動前，它會保持關閉。",
+  "{agent} is off until the app restarts, because it used a tool that should have been refused.": "{agent} 用過一個本該被拒絕的工具，在應用程式重新啟動前會保持關閉。",
+  "{agent} did not start a chat. Send your message again.": "{agent} 沒有開始對話。請再傳一次訊息。",
+  "{agent} needs you to sign in. Open {agent} on this computer, sign in, then press Stop and send your message again.": "{agent} 需要你登入。請在這台電腦上開啟 {agent} 並登入，然後按「停止」，再傳一次訊息。",
+  "{agent} could not be set to ask before it acts, so nothing was sent to it.": "無法讓 {agent} 在行動前先詢問，所以沒有傳任何內容給它。",
+  "{agent} stopped asking before it acts, so it was stopped.": "{agent} 不再於行動前詢問，所以已停止。",
+  "{agent} can't see its earlier replies here.": "{agent} 在這裡看不到它之前的回覆。",
+  "{agent} asked to do something on this computer. It was not allowed.": "{agent} 要求在這台電腦上做某件事，已拒絕。",
+  "{agent} stopped because it was not allowed to do that.": "{agent} 因為不被允許做那件事而停下。",
+  "{agent} answers only you in your private chat, so this message was not passed on.": "{agent} 只在你的私人聊天裡回覆你，所以這則訊息沒有轉給它。",
+  "{agent} runs on this computer, and that is switched off. Turn on Agents on this PC in Settings > Labs, or pick another model.": "{agent} 在這台電腦上執行，而這項功能已關閉。請到「設定」>「實驗室」開啟「這台電腦上的代理程式」，或改選其他模型。",
+  "{agent} stopped answering. Press Stop, then send your message again.": "{agent} 沒有回應了。請按「停止」，再傳一次訊息。",
+  "{agent} was not found on this computer.": "這台電腦找不到 {agent}。",
+  "{agent} could not be started on this computer. A file named {name} in its work folders can unlock it. Remove it, then press Stop and send your message again.": "{agent} 無法在這台電腦上啟動。工作資料夾裡名為 {name} 的檔案可以解除它的鎖定。請移除它，再按「停止」並重新傳送訊息。",
+  "{agent} tried a tool that did not end as a refused one does, so it was stopped. Press Stop, then send your message again.": "{agent} 嘗試使用工具，結果和被拒絕時不一樣，所以已停止。請按「停止」，再傳一次訊息。",
+  "{agent}'s lock was changed while it ran, so it was stopped. Press Stop, then send your message again.": "{agent} 的鎖定在執行中被更改，所以已停止。請按「停止」，再傳一次訊息。",
+  "{agent} could not be started on this computer. Its lock could not be set up.": "{agent} 無法在這台電腦上啟動。它的鎖定設定不起來。",
+  "{agent} could not be started on this computer. A Command Processor AutoRun setting on this PC can break its lock. Remove it, then press Stop and send your message again.": "{agent} 無法在這台電腦上啟動。這台電腦的命令處理器 AutoRun 設定可能破壞它的鎖定。請移除該設定，再按「停止」並重新傳送訊息。",
+};
+
 export const ZH_TW_POTATO_NOTES: Readonly<Record<string, string>> = {
+  ...ZH_TW_PC_AGENT_LINES,
   "{name}'s brain stopped before it answered.": '{name} 的大腦在回答之前就停了。',
   "{name}'s brain stopped: {reason}. Press Start again.": '{name} 的大腦停了：{reason}。請再按一次「開始」。',
   "{name}'s brain stopped. Press Start again.": '{name} 的大腦停了。請再按一次「開始」。',
@@ -106,4 +130,5 @@ export const ZH_TW_POTATO_NOTES: Readonly<Record<string, string>> = {
   'Changed its persona from {a} to {b}.': '已把口吻從 {a} 改成 {b}。',
   'Changed its model from {a} to {b}.': '已把模型從 {a} 改成 {b}。',
   '(Stopped before it finished.)': '（還沒做完就停了。）',
+  '(The answer was cut. Ask me to go on.)': '（回答太長，後面被截掉了。可以請我接著說。）',
 };

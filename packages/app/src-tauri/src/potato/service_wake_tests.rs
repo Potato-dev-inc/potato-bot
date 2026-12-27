@@ -48,7 +48,7 @@ fn w_live(name: &str) -> W {
     W { rig, sandbox, watch }
 }
 
-fn watch(rig: &Rig, extra: Value) -> Watch {
+pub(super) fn watch(rig: &Rig, extra: Value) -> Watch {
     let mut patch = json!({ "bot": "nimbus", "appName": "School", "job": "Tell me about homework", "package": PKG });
     patch.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     wstore::save(&rig.root, &patch, None, rig.host.now_ms(), &day(rig)).unwrap()
@@ -58,17 +58,17 @@ fn day(rig: &Rig) -> String {
     rig.host.local_day(rig.host.now_ms())
 }
 
-fn event(rig: &Rig, id: &str, title: &str, text: &str) -> PhoneEvent {
+pub(super) fn event(rig: &Rig, id: &str, title: &str, text: &str) -> PhoneEvent {
     PhoneEvent { id: id.into(), package: PKG.into(), app_name: "Not the watch's name".into(), title: Some(title.into()), text: Some(text.into()), posted_at: rig.host.now_ms(), hidden: false, category: None, channel_id: None, catch_up: false }
 }
 
-fn feed(rig: &Rig, events: Vec<PhoneEvent>) {
+pub(super) fn feed(rig: &Rig, events: Vec<PhoneEvent>) {
     wstore::intake(&rig.root, "phone", events, rig.host.now_ms(), &day(rig)).unwrap();
     rig.svc.watch_wake_soon();
 }
 
 /// The 20 seconds of a group pass, and the engine looks.
-fn later(rig: &Rig) {
+pub(super) fn later(rig: &Rig) {
     rig.advance(wstore::GROUP_MS);
     rig.svc.tick();
 }

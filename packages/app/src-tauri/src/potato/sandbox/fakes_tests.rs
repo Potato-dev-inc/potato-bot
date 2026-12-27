@@ -39,6 +39,8 @@ pub struct State {
     pub install_registers: bool,
     /// The distro list fails, as when WSL 2 cannot start (a restart is pending, or virtualization is off).
     pub list_fails: bool,
+    /// Virtualization is off in the BIOS.
+    pub virtualization_off: bool,
     /// What the last `pm-sbx-limits apply` set, and how many times `reclaim` ran.
     pub limits_applied: Option<(u32, u32)>,
     pub reclaims: u32,
@@ -131,6 +133,7 @@ impl FakeGuest {
                 install_code: 0,
                 install_registers: true,
                 list_fails: false,
+                virtualization_off: false,
                 limits_applied: None,
                 reclaims: 0,
                 list_failure_text: None,
@@ -314,6 +317,10 @@ impl FakeGuest {
 }
 
 impl Runner for FakeGuest {
+    fn virtualization_off(&self) -> bool {
+        self.st.lock().virtualization_off
+    }
+
     /// A file copy: the bytes are read and counted, and the reply is the path the file lands at (`dir/name`, the last three argv).
     fn run_file(&self, call: &Prepared, src: &std::path::Path, on_sent: &mut dyn FnMut(u64)) -> Result<Output, WslError> {
         self.st.lock().calls.push(call.clone());

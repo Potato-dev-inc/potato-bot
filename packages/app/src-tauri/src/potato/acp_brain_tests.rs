@@ -75,6 +75,10 @@ impl Port for FakePort {
     fn note(&self, _bot: &str, text: &str) {
         self.notes.lock().push(text.to_string());
     }
+    fn from_owner(&self, _: &str, _: &str) -> bool {
+        true
+    }
+    fn lock_failed(&self, _: &str, _: &'static str) {}
     fn first_prompt(&self, _bot: &str, _id: &str, text: &str) -> String {
         format!("[brief] {text}")
     }
@@ -129,6 +133,10 @@ fn tool_specs() -> Value {
 }
 
 fn rig(key: bool, wanted_model: Option<&str>) -> Rig {
+    rig_for(&crate::acp::brains::CLAUDE, key, wanted_model)
+}
+
+fn rig_for(agent_kind: &'static crate::acp::brains::BrainAgent, key: bool, wanted_model: Option<&str>) -> Rig {
     let (agent_pipe, agent) = pipe();
     let (tools_pipe, tools) = pipe();
     let port = Arc::new(FakePort::default());
@@ -138,10 +146,11 @@ fn rig(key: bool, wanted_model: Option<&str>) -> Rig {
     let flag = exited.clone();
     let cfg = Config {
         bot: "bot1".into(),
-        agent: &crate::acp::brains::CLAUDE,
+        agent: agent_kind,
         tools: tool_specs(),
         wanted_model: wanted_model.map(str::to_string),
         script: "true".into(),
+        cwd: super::custom_agents::AGENT_HOME.into(),
         port: port.clone(),
         opener: opener.clone(),
         relay: relay.clone(),
@@ -286,7 +295,7 @@ fn replies_are_cut_and_results_are_shaped() {
     assert_eq!(segments("hi"), vec!["hi".to_string()]);
     let long = "a".repeat(100_000);
     let pieces = segments(&long);
-    assert!(pieces.len() <= 6 && pieces.iter().all(|p| p.chars().count() <= 2000));
+    assert!(pieces.len() <= 8 && pieces.iter().all(|p| p.chars().count() <= 2000));
     let cut = shape_result(&json!({ "text": "z".repeat(50_000) }));
     assert_eq!(cut["cut"], true);
     assert!(cut["text"].as_str().unwrap().chars().count() <= 20_000);
@@ -347,6 +356,10 @@ fn a_panic_still_revokes_the_token_and_frees_the_place() {
         }
         fn ingest(&self, _: &str, _: Vec<Event>) {}
         fn note(&self, _: &str, _: &str) {}
+        fn from_owner(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn lock_failed(&self, _: &str, _: &'static str) {}
         fn first_prompt(&self, _: &str, _: &str, t: &str) -> String {
             t.to_string()
         }
@@ -363,6 +376,7 @@ fn a_panic_still_revokes_the_token_and_frees_the_place() {
         tools: tool_specs(),
         wanted_model: None,
         script: "true".into(),
+        cwd: super::custom_agents::AGENT_HOME.into(),
         port: Arc::new(Boom),
         opener: opener.clone(),
         relay: relay.clone(),
@@ -380,3 +394,86 @@ fn a_panic_still_revokes_the_token_and_frees_the_place() {
     assert_eq!(opener.cleared.load(Ordering::SeqCst), 1);
     assert!(child.try_wait().is_some());
 }
+
+#[test]
+fn a_long_answer_is_never_split_inside_a_word() {
+    let text = "November ".repeat(600);
+    let pieces = super::acp_brain::segments(&text);
+    assert!(pieces.len() > 1 && pieces.iter().all(|p| p.chars().count() <= 2000 && p.split(' ').all(|w| w == "November")), "{pieces:?}");
+    assert_eq!(pieces.join(" "), text.trim());
+    // no place to cut: cut anyway
+    assert_eq!(super::acp_brain::segments(&"x".repeat(2500)).len(), 2);
+}
+
+#[test]
+fn a_long_answer_keeps_its_end_and_a_code_line_keeps_its_indent() {
+    use super::acp_brain::segments;
+    let paragraph = format!("{}\n\n", "word ".repeat(220).trim_end());
+    let text: String = paragraph.repeat(10).trim().to_string() + " LASTWORD";
+    assert!(text.chars().count() > 11_000);
+    let pieces = segments(&text);
+    assert!(pieces.len() <= 8 && pieces.iter().all(|p| p.chars().count() <= 2000));
+    let plain = |s: &str| s.split_whitespace().collect::<String>();
+    assert_eq!(plain(&pieces.concat()), plain(&text));
+    let code = format!("{}\n    let x = 1;", "a".repeat(1900));
+    let pieces = segments(&format!("{code}{}", " b".repeat(100)));
+    assert!(pieces[1].starts_with("    let x"), "{:?}", &pieces[1][..20]);
+}
+
+#[test]
+fn a_question_from_the_locked_agent_on_this_pc_gets_no_allow() {
+    let allow = json!({ "optionId": "yes", "kind": "allow_once" });
+    let no = json!({ "optionId": "no", "kind": "reject_once" });
+    for (options, want) in [(json!([allow.clone(), no]), json!({ "outcome": "selected", "optionId": "no" })), (json!([allow]), json!({ "outcome": "cancelled" }))] {
+        let r = rig_for(&crate::acp::brains::AGY, true, None);
+        let init = r.agent.hear();
+        r.agent.say(json!({ "jsonrpc": "2.0", "id": init["id"], "result": { "protocolVersion": 1, "agentCapabilities": {}, "agentInfo": { "version": "1.5.16" } } }));
+        send_item(&r, "go");
+        let new = r.agent.hear();
+        let model = json!({ "id": "model", "category": "model", "type": "select", "currentValue": "a", "options": [{ "value": "a", "name": "A" }] });
+        r.agent.say(json!({ "jsonrpc": "2.0", "id": new["id"], "result": { "sessionId": "s1", "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }] }, "configOptions": [model] } }));
+        assert_eq!(r.agent.hear()["method"], "session/prompt");
+        r.agent.say(json!({ "jsonrpc": "2.0", "id": 90, "method": "session/request_permission", "params": { "toolCall": { "toolCallId": "w1" }, "options": options } }));
+        assert_eq!(r.agent.hear()["result"]["outcome"], want);
+    }
+}
+
+#[test]
+fn a_split_code_block_is_closed_and_opened_again_in_every_piece() {
+    use super::acp_brain::segments;
+    let code = (0..300).map(|i| format!("    def __init__(self_{i}):")).collect::<Vec<_>>().join("\n");
+    for fence in ["```", "~~~~"] {
+        let text = format!("Here:\n\n{fence}python\n{code}\n{fence}\n\nDone.");
+        let pieces = segments(&text);
+        assert!(pieces.len() > 3 && pieces.iter().all(|p| p.chars().count() <= 2000), "{}", pieces.len());
+        for p in &pieces[1..] {
+            assert!(p.starts_with(&format!("{fence}python\n    def ")), "{:?}", &p[..30]);
+        }
+        for p in &pieces[..pieces.len() - 1] {
+            assert!(p.ends_with(&format!("\n{fence}")), "{:?}", &p[p.len() - 30..]);
+        }
+        assert_eq!(pieces.iter().map(|p| p.matches("def __init__").count()).sum::<usize>(), 300);
+    }
+    // no new line anywhere, and a cut that falls right before the closing line
+    let one = segments(&format!("```\n{}\n```", "x".repeat(5000)));
+    assert!(one.iter().all(|p| p.chars().count() <= 2000 && p.starts_with("```\n") && p.ends_with("\n```")), "{one:?}");
+    let exact = segments(&format!("```\n{}\n```\n\nafter", "y".repeat(1992)));
+    assert_eq!(exact.last().map(String::as_str), Some("after"), "{exact:?}");
+}
+
+#[test]
+fn an_answer_too_long_for_all_the_pieces_says_it_was_cut() {
+    use super::acp_brain::{segments, CUT_MARK};
+    let long = "word ".repeat(2800); // 14,000 characters: all of it now fits
+    let pieces = segments(&long);
+    assert_eq!(pieces.join(" ").split_whitespace().count(), 2800);
+    for text in ["word ".repeat(5000), format!("```js\n{}", "let a = 1;\n".repeat(2000))] {
+        let pieces = segments(&text);
+        assert!(pieces.len() == 8 && pieces.iter().all(|p| p.chars().count() <= 2000), "{}", pieces.len());
+        assert!(pieces[7].ends_with(CUT_MARK.trim()) && !pieces[6].contains("answer was cut"), "{:?}", pieces[7]);
+        if text.starts_with("```") {
+            assert!(pieces[7].ends_with(&format!("\n```{CUT_MARK}")), "the mark is outside the code block");
+        }
+    }
+}
+

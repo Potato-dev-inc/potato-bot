@@ -4,7 +4,7 @@
 //!
 //! - Every item and event carries `"v":1`. An unknown `type` is ignored on both sides.
 //! - Reading is forgiving about what it does not know and strict about sizes: a post has at most 32
-//!   events and 64 KB, a reply at most 6 segments of 2000 characters, and so on.
+//!   events and 64 KB, a reply at most 8 segments of 2000 characters, and so on.
 //! - An event that is known but malformed is dropped on its own, it never fails the whole post.
 //!
 //! Nothing here names an agent or a chat app. Pure: no files, no clock, no network.
@@ -17,7 +17,7 @@ pub const MAX_POST_BYTES: usize = 64 * 1024;
 pub const MAX_SEND_TEXT: usize = 4000;
 pub const MAX_CONTEXT: usize = 6000;
 pub const MAX_SUMMARY: usize = 1500;
-pub const MAX_SEGMENTS: usize = 6;
+pub const MAX_SEGMENTS: usize = 8;
 pub const MAX_SEGMENT_CHARS: usize = 2000;
 pub const MAX_TASK: usize = 600;
 pub const MAX_PROJECT: usize = 120;

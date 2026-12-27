@@ -70,7 +70,7 @@ pub fn options_of(offered: &[OptionBrief]) -> Vec<CardOption> {
     for (at, o) in list {
         let fits = !o.id.trim().is_empty() && o.id.chars().count() <= MAX_LABEL_CHARS && !out.iter().any(|known| known.choice_id == o.id.trim());
         let choice_id = if fits { o.id.trim().to_string() } else { format!("opt{at}") };
-        let name = if o.name.trim().is_empty() { o.kind.clone() } else { cut_to(o.name.trim(), MAX_LABEL_CHARS) };
+        let name = if o.name.trim().is_empty() { o.kind.clone() } else { cut_to(o.name.trim(), MAX_LABEL_CHARS - 1) };
         out.push(CardOption { choice_id, option_id: o.id.clone(), name, kind: o.kind.clone() });
     }
     out
@@ -141,6 +141,15 @@ mod tests {
         assert_eq!(options[1].choice_id, "dup");
         assert_eq!(options[2].choice_id, "opt2");
         assert_eq!(options[2].option_id, "dup");
+    }
+
+    /// Live, codex-acp 1.1.4: "allow commands starting with `<long command>`" made a label one over the limit (the
+    /// cut adds an ellipsis), the store refused the card, and the person had nothing to answer with.
+    #[test]
+    fn a_long_option_name_still_fits_a_card() {
+        let long = "x".repeat(300);
+        let options = options_of(&offered(&[("allow", &long, "allow_once")]));
+        assert_eq!(options[0].name.chars().count(), MAX_LABEL_CHARS);
     }
 
     #[test]

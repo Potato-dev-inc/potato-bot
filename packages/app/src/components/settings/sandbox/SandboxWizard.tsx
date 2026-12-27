@@ -342,7 +342,7 @@ export function SandboxWizard({ transport, onClose, panacea = false }: { transpo
               </>
             )}
             {restart || status.restartPending ? (
-              <Note role="status">Restart your PC to finish, then come back.</Note>
+              <Note role="status">{t((status.restartPending && status.reason) || 'Restart your PC to finish, then come back.')}</Note>
             ) : (
               <div className="sbx-actions-inline">
                 <Btn primary disabled={busy} onClick={() => void openAsk()}>

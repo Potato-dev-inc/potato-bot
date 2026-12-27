@@ -23,7 +23,7 @@ import '../../../styles/cockpit-potato-advanced.css';
 import '../../../styles/cockpit-potato-settings.css';
 
 export interface AdvancedTabProps {
-  bot: { id: string; name: string };
+  bot: { id: string; name: string; pcAgent?: string | null };
   /** The brain a bot gets when it has none of its own (the Settings choice). */
   defaultBrain?: BrainKind;
   /** The engine's calls. The app passes nothing; tests pass a fake. */
@@ -152,11 +152,14 @@ export function AdvancedTab({ bot, defaultBrain = 'deepseek', transport = tauriB
         agentsTransport={agentsTransport}
       />
       <h3 className="ck-potato-adv-group">{t('What it may do')}</h3>
-      <AdvancedTools
-        tools={options.tools}
-        sandboxOn={options.sandboxOn}
-        onChange={(tools: ToolSwitches) => void apply(() => transport.setTools(bot.id, tools))}
-      />
+      {/* an agent on this PC has none of these tools */}
+      {!bot.pcAgent && (
+        <AdvancedTools
+          tools={options.tools}
+          sandboxOn={options.sandboxOn}
+          onChange={(tools: ToolSwitches) => void apply(() => transport.setTools(bot.id, tools))}
+        />
+      )}
       <AdvancedSites limit={options.siteLimit ?? { enabled: false, sites: [] }} onSave={(limit) => apply(() => transport.setSites(bot.id, limit))} />
       <AdvancedAskLevel
         value={options.level}

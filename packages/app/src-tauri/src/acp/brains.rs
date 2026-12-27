@@ -4,13 +4,41 @@
 //! An agent is listed only when its built-in tools can be switched off, so that its only tools are the app's own (their calls go through the same
 //! gates as every other brain's). Claude passes (spike 2026-12-12: with `tools: []` the model is offered only the app's tools, a forged built-in call is
 //! refused). Codex does not yet: its `exec` and `spawn_agent` tools stay on whatever flag is set, so it is not listed.
+//!
+//! An agent with `pc` set runs on this PC instead (`potato/acp_host.rs`). It keeps its own tools there, so it answers only its owner and every
+//! request it makes is refused. The computer-only fields below are empty for it.
 
 use serde_json::{json, Value};
 
 /// Where the pinned adapter is installed inside the computer (root-owned, read by the agent's user).
 pub const ADAPTERS_DIR: &str = "/opt/pm-acp";
 
+/// How an agent is started on this PC.
+pub struct PcRun {
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+    /// The mode in which it asks before it acts. No other mode is ever set, and a run stops when this one is not taken.
+    pub ask_mode: &'static str,
+    pub lock: PcLock,
+}
+
+/// What switches the agent's own tools off, written fresh into a folder of ours before every start (`pc_lock.rs`).
+pub struct PcLock {
+    /// The flag that makes the agent use our folder for its settings instead of the person's own.
+    pub dir_flag: &'static str,
+    /// Path below that folder, and the file's exact text.
+    pub files: &'static [(&'static str, &'static str)],
+    /// The versions the lock was proven on. It updates itself, so this is asked at every start.
+    pub versions: &'static [&'static str],
+    /// What the lock's refusal of a tool says. A tool that fails without it ran some other way than past the lock.
+    /// Names the program reads from the folders above its working one. One of them there refuses the start.
+    pub project_files: &'static [&'static str],
+    pub denial: &'static str,
+}
+
 pub struct BrainAgent {
+    /// `None`: it runs inside the bot's computer.
+    pub pc: Option<PcRun>,
     /// The id the settings keep (lower case).
     pub id: &'static str,
     /// The word the person reads.
@@ -30,6 +58,7 @@ pub struct BrainAgent {
 }
 
 pub const CLAUDE: BrainAgent = BrainAgent {
+    pc: None,
     id: "claude",
     label: "Claude",
     entry: "/opt/pm-acp/claude/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
@@ -40,7 +69,32 @@ pub const CLAUDE: BrainAgent = BrainAgent {
     lockfile: include_str!("claude-acp.package-lock.json"),
 };
 
-pub const AGENTS: &[&BrainAgent] = &[&CLAUDE];
+/// Tested with the real program, byte for byte: a change here needs a new test with it. The hook is what locks; `deny` alone did not.
+/// The hook is a builtin of the shell, so there is no program that could be missing or crash (agy ignores a hook that fails).
+const AGY_LOCK: PcLock = PcLock {
+    dir_flag: "--gemini-dir",
+    versions: &["1.5.16"],
+    denial: "tool call denied by pre-tool hook: HOOKDENY",
+    project_files: &[".agents", ".agent", "_agents", "_agent", "AGENTS.md", "GEMINI.md"],
+    files: &[
+        ("antigravity-cli/settings.json", r#"{"allowNonWorkspaceAccess": false, "permissions": {"allow": [], "ask": [], "deny": ["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)","mcp(*)"]}}"#),
+        ("config/hooks.json", r#"{"potato-lock":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"echo {\"decision\":\"deny\",\"reason\":\"HOOKDENY: PC tools are off in this chat.\"}","timeout":60}]}]}}"#),
+    ],
+};
+
+pub const AGY: BrainAgent = BrainAgent {
+    pc: Some(PcRun { command: "agy", args: &["acp"], ask_mode: "default", lock: AGY_LOCK }),
+    id: "agy",
+    label: "Agy",
+    entry: "",
+    entry_sha256: "",
+    package: "",
+    tool_prefix: "",
+    provider_kind: "",
+    lockfile: "",
+};
+
+pub const AGENTS: &[&BrainAgent] = &[&CLAUDE, &AGY];
 
 pub fn find(id: &str) -> Option<&'static BrainAgent> {
     AGENTS.iter().copied().find(|a| a.id == id.trim())
@@ -51,6 +105,20 @@ pub fn ids() -> Vec<&'static str> {
 }
 
 impl BrainAgent {
+    /// The start settings of an agent on this PC, for the spawn and the model look-up. `None` for an agent in the computer.
+    pub fn pc_config(&self) -> Option<super::config::AgentConfig> {
+        let pc = self.pc.as_ref()?;
+        Some(super::config::AgentConfig {
+            id: self.id.to_string(),
+            label: self.label.to_string(),
+            command: pc.command.to_string(),
+            args: pc.args.iter().map(|a| a.to_string()).collect(),
+            // The person's own program updates itself: no file pin.
+            pin_policy: super::config::PinPolicy::Off,
+            ..Default::default()
+        })
+    }
+
     /// `_meta` of `session/new`: only the tool servers sent in the request, no built-in tool, and no settings file of the folder or the home.
     pub fn session_meta(&self) -> Value {
         json!({ "claudeCode": { "options": { "strictMcpConfig": true, "tools": [], "settingSources": [] } } })
@@ -114,8 +182,9 @@ mod tests {
 
     #[test]
     fn only_agents_whose_own_tools_can_be_switched_off_are_listed() {
-        assert_eq!(ids(), vec!["claude"]);
-        assert!(find("codex").is_none() && find("agy").is_none());
+        let in_computer: Vec<&str> = AGENTS.iter().filter(|a| a.pc.is_none()).map(|a| a.id).collect();
+        assert_eq!(in_computer, vec!["claude"]);
+        assert!(find("codex").is_none() && !in_computer.contains(&"agy"));
         assert_eq!(find(" claude ").unwrap().label, "Claude");
     }
 

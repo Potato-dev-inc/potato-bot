@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { COPY, errorSentence, plainError, type BrainKind, type BrainState } from '../../../lib/potato';
+import { noteText } from '../../../lib/potato-notes';
 import { openSettingsAt, SETUP_CHECK_ROW_ID } from '../../../lib/openSettingsAt';
 import '../../../styles/cockpit-potato-cards.css';
 
@@ -26,11 +27,13 @@ export interface BrainStateCardProps {
   brain?: BrainKind;
   /** Opens this bot's panel on its Settings tab, where the Claude key and sign-in are. */
   onOpenBotSettings?: () => void;
+  /** Why the bot's agent on this PC cannot answer: said instead of the general line. */
+  blocked?: string | null;
   /** The thread already ends with a note that tells the error: the card keeps only its button. */
   told?: boolean;
 }
 
-export function BrainStateCard({ name, state, lastError, limitCents, onStart, onRetry, lastAsked, working = false, brain, onOpenBotSettings, told = false }: BrainStateCardProps) {
+export function BrainStateCard({ name, state, lastError, limitCents, onStart, onRetry, lastAsked, working = false, brain, onOpenBotSettings, told = false, blocked }: BrainStateCardProps) {
   const claude = (brain === 'anthropic' || brain === 'anthropic_plan') && onOpenBotSettings ? onOpenBotSettings : null;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -71,7 +74,7 @@ export function BrainStateCard({ name, state, lastError, limitCents, onStart, on
       action = { label: t('Start again'), run: () => void run(onStart) };
       break;
     case 'needs_agent':
-      text = COPY.needsAgent;
+      text = blocked ? noteText(blocked) : COPY.needsAgent;
       action = { label: t('Check again'), run: () => void run(onStart) };
       break;
     case 'missing_program':

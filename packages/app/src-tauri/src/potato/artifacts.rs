@@ -247,7 +247,7 @@ pub fn put(root: &Path, bot: &str, name: &str, bytes: &[u8], now_ms: i64) -> Sto
 
 /// The default name of a message saved as a file: its first line (no heading marks), at most 60 characters, `.md`.
 pub fn default_message_name(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```") && !l.starts_with("~~~")).unwrap_or("");
     let stem: String = line.trim_start_matches('#').trim().chars().take(60).collect();
     let stem = stem.trim();
     if stem.is_empty() {
@@ -423,6 +423,7 @@ mod tests {
     #[test]
     fn default_names_come_from_the_first_line() {
         assert_eq!(default_message_name("## Plan for Friday\nmore"), "Plan for Friday.md");
+        assert_eq!(default_message_name("```python\nimport os\n```"), "import os.md");
         assert_eq!(default_message_name("\n\n  \n"), "message.md");
         let long = "a".repeat(200);
         assert_eq!(default_message_name(&long), format!("{}.md", "a".repeat(60)));

@@ -64,9 +64,18 @@ const COMPOSER_PLACEHOLDERS: [&str; 5] = [
 /// so on a pane with history the composer sits at the END of one long line that starts with an old
 /// message (`fixtures/submitted_live.txt`). Reading the first row that starts with the glyph took that
 /// old message for the composer.
+/// Where the input box's glyph is. Codex 0.174 prints the chat's title under the box, and a title can hold the
+/// same glyph ("Settings \u{203a} Model"): one that follows a word and a single space is text, not the box.
+fn box_glyph(screen: &str) -> Option<usize> {
+    let in_text = |at: usize| screen[..at].strip_suffix(' ').is_some_and(|before| before.ends_with(|c: char| !c.is_whitespace()));
+    screen.match_indices('\u{203a}').map(|(at, _)| at).filter(|at| !in_text(*at)).last()
+}
+
 fn composer_row(screen: &str) -> Option<&str> {
-    let at = screen.rfind('\u{203a}')?;
-    screen[at + '\u{203a}'.len_utf8()..].lines().next()
+    let at = box_glyph(screen)?;
+    // Codex 0.174 fills the box's row to the edge, so the emulator glues the rule and the footer under it to the
+    // row: the row ends where the rule starts.
+    screen[at + '\u{203a}'.len_utf8()..].lines().next().map(|row| row.split("\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}").next().unwrap_or(row))
 }
 
 /// The screen text readiness reads (`TuiProfile::input_screen`): the emulator's text without the
@@ -84,12 +93,66 @@ pub(super) fn without_placeholder(screen: &vt100::Screen) -> String {
     crate::tui::faint::contents_without(screen, |row, col, cell| usize::from(row) == composer && col > 0 && cell.dim())
 }
 
+// `___`: the status check blanks the working folder (`pty::status::mask_folder`), and with a draft in the box the
+// folder line is the only footer Codex 0.174 draws.
+static COMPOSER_FOOTER: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"for shortcuts|context left|tab to queue| \u{b7} (?:~|[a-z]:\\|/|___)").expect("codex composer footer")
+});
+
+/// The input box, empty or holding a draft, with its own footer under it. Codex draws no question then, whatever
+/// words the draft or the history above it hold.
+pub(super) fn shows_input_box(screen: &str) -> bool {
+    matches!(composer_state(screen), ComposerState::Empty | ComposerState::HasText)
+        && box_glyph(screen).is_some_and(|at| COMPOSER_FOOTER.is_match(&screen[at..].to_ascii_lowercase()))
+}
+
 /// What the composer holds. A turn in flight (`esc to interrupt`) wins: Codex keeps the composer
 /// visible under the status row, and text typed there is queued, not waiting to be submitted.
 /// `Unknown` when no composer row is on screen (startup, a menu, a full-screen view).
+/// Codex puts its `\u{203a}` on the chosen row of a question's list, where the input box would be, and Enter there
+/// picks that row (usually "Yes"). Such a screen must never be typed into. This errs on the side of "it is a
+/// question": a row that looks like a choice counts unless the input box's own footer is drawn under it.
+// shortcut: reads the text, not the wording of each question; a footer Codex words differently turns a typed
+// numbered list into "a question", which only makes the app wait.
+pub(super) fn asks_question(screen: &str) -> bool {
+    static NUMBERED: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[1-9]\.\s").expect("codex choice row"));
+    static KEY_HINT: Lazy<Regex> = Lazy::new(|| Regex::new(r"\((?:y|esc)\)(?:\s{2,}|$)").expect("codex answer key"));
+    // A menu's own footer on the last rows settles it before any glyph is looked for: an option quotes a command
+    // the agent chose, and that command can carry the glyph and something like the input box's footer.
+    let last_rows = screen.lines().map(str::trim).filter(|row| !row.is_empty()).rev().take(2);
+    if last_rows.map(str::to_ascii_lowercase).any(|row| row.contains("to confirm") && row.contains("to cancel")) {
+        return true;
+    }
+    let Some(at) = screen.rfind('\u{203a}') else { return false };
+    let after = screen[at + '\u{203a}'.len_utf8()..].to_ascii_lowercase();
+    let rows: Vec<&str> = after.lines().map(str::trim).filter(|row| !row.is_empty()).collect();
+    // A numbered list with an answer key or a menu footer is a question whatever is drawn under it. A numbered
+    // draft has neither, so it still goes in, even one that starts "1. Yes".
+    let numbered = rows.first().is_some_and(|row| NUMBERED.is_match(row));
+    let menu_row = |row: &&str| {
+        KEY_HINT.is_match(row) || row.contains("esc to cancel") || (row.starts_with("press ") && row.contains("to confirm"))
+    };
+    if numbered && rows.iter().any(menu_row) {
+        return true;
+    }
+    if rows.iter().any(|row| COMPOSER_FOOTER.is_match(row) || is_chrome_line(row)) {
+        return false;
+    }
+    let Some((chosen, below)) = rows.split_first() else { return false };
+    NUMBERED.is_match(chosen)
+        || ["yes", "no,", "allow", "approve", "deny"].iter().any(|word| chosen.starts_with(word))
+        || below.iter().any(|row| {
+            NUMBERED.is_match(row)
+                || row.starts_with("press enter")
+                || (row.starts_with("esc ") && !row.contains("to interrupt"))
+                || row.contains("to confirm")
+                || row.contains("to cancel")
+        })
+}
+
 pub(super) fn composer_state(screen: &str) -> ComposerState {
     // A startup menu marks its selected option with the composer's glyph; it is not an input box.
-    if startup_gate(screen).is_some() {
+    if startup_gate(screen).is_some() || asks_question(screen) {
         return ComposerState::Unknown;
     }
     if shows_work_in_progress(screen) {
@@ -504,7 +567,8 @@ mod tests {
             assert_eq!(classify_agent_observation("codex", gate, ""), PaneStatus::WaitingInput, "{gate:.60}");
         }
         for other in [LIVE_READY_BANNER, LIVE_UNSENT, LIVE_SUBMITTED, LIVE_WORKING, READY, WORKING, TYPED, UPDATE] {
-            assert_eq!(codex.classify_screen(&tail(other)), None, "{other:.60}");
+            // `None`, or `Running` for a draft in the box (the word lists must not read it).
+            assert_ne!(codex.classify_screen(&tail(other)), Some(PaneStatus::WaitingInput), "{other:.60}");
         }
     }
 
@@ -728,4 +792,84 @@ mod tests {
 /// `pty::status::classify_agent_observation` (removed in 9a9bef5; the folder-less form of `classify_agent_observation_in`).
 fn classify_agent_observation(agent_type: &str, screen: &str, recent: &str) -> crate::pty::status::PaneStatus {
     crate::pty::status::classify_agent_observation_in(agent_type, screen, recent, None)
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+
+    #[test]
+    fn a_question_is_told_from_the_input_box() {
+        // Codex 0.174.0, live: a draft in the box, only the folder line under it, and the folder blanked by the status check.
+        let draft = "\u{203a} 1. Yes, use blue\n  2. Keep the logo\n\u{2500}\u{2500}\u{2500}\n  test-model default \u{b7} D:\\work\\bot-home  \u{26a0} 1 warning \u{b7} f2 to view\n";
+        for folder in [None, Some("D:\\work\\bot-home")] {
+            let status = crate::pty::status::classify_agent_observation_in("codex", draft, "", folder);
+            assert_ne!(status, crate::pty::status::PaneStatus::WaitingInput, "{folder:?}");
+        }
+        // Codex 0.174.0, live: the box's row glued to the rule and footer under it.
+        let rule = "\u{2500}".repeat(40);
+        let glued = |typed: &str| format!("\u{203a} {typed}        {rule}  test-model default \u{b7} D:\\work\\bot-home  \u{2190} for agents");
+        assert!(composer_state(&glued("")) == ComposerState::Empty);
+        assert!(composer_state(&glued("Ask Codex to do anything")) == ComposerState::Empty);
+        assert!(composer_state(&glued("hello")) == ComposerState::HasText);
+        let titled = |typed: &str| format!("{} \u{b7} open Settings \u{203a} Model", glued(typed));
+        assert!(composer_state(&titled("")) == ComposerState::Empty);
+        assert!(composer_state(&titled("go to Settings \u{203a} Model")) == ComposerState::HasText);
+        assert!(shows_input_box(&titled("")));
+        // Codex 0.174.0, live: a sent message that says "1. Yes" stays above the empty box.
+        let sent = "\u{203a} held HELLO  1. Yes, use blue  2. Keep the logo\n\u{2022} done\n\u{203a} \n  test-model default \u{b7} D:\\work\\bot-home\n  \u{2190} for agents \u{b7} ? for shortcuts\n";
+        let status = crate::pty::status::classify_agent_observation_in("codex", sent, "", None);
+        assert_ne!(status, crate::pty::status::PaneStatus::WaitingInput);
+        // Codex 0.174.0, live: cut off under option 2, options 1 and 2 glued into one row, and a command that
+        // looks like the input box's footer.
+        let real = include_str!("fixtures/approval_exec_0_174_0_live.txt");
+        assert!(asks_question(real));
+        let clipped = &real[..real.find("3. No").expect("third option")];
+        let crafted = clipped.replace("-Value ok", "-Value \u{b7} ~/x");
+        assert!(crafted != clipped && asks_question(&crafted));
+        let approval = include_str!("fixtures/approval_edit_0_162_1_live.txt");
+        assert!(asks_question(approval));
+        assert_eq!(composer_state(approval), ComposerState::Unknown);
+        assert_eq!(
+            crate::pty::status::classify_agent_observation("codex", approval, ""),
+            crate::pty::status::PaneStatus::WaitingInput
+        );
+        // A status row under the options does not turn the list back into an input box.
+        for under in ["  low \u{b7} D:\\work\n", "  ? for shortcuts\n", "  40% context left\n"] {
+            assert!(asks_question(&format!("{approval}\n{under}")), "{under}");
+        }
+        // A command in option 2 that carries the glyph and a look-alike footer does not hide the question.
+        for quoted in ["`echo \u{203a} a \u{b7} ~/x` (p)", "`echo \u{203a}\n     x` (p)"] {
+            let crafted = format!(
+                "\u{203a} 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with {quoted}\n  3. No (esc)\n\n  Press enter to confirm or esc to cancel\n"
+            );
+            assert!(asks_question(&crafted), "{crafted}");
+            assert!(asks_question(&format!("{crafted}  low \u{b7} D:\\work\n")), "{crafted}");
+        }
+        for question in [
+            "\u{203a} 1. Yes, proceed (y)\n  2. No (esc)\n",
+            "Allow it?\n\u{203a} Yes\n  No\n",
+            "Pick one\n\u{203a} Here\n  There\n  press enter to confirm or esc to cancel\n",
+        ] {
+            assert!(asks_question(question), "{question}");
+        }
+        for composer in [
+            include_str!("fixtures/standby_ready_live.txt"),
+            include_str!("fixtures/composer_unsent_live.txt"),
+            include_str!("fixtures/composer_unsent_glued_live.txt"),
+            include_str!("fixtures/composer_pasted_live.txt"),
+            include_str!("fixtures/submitted_live.txt"),
+            include_str!("fixtures/working_live.txt"),
+            "\u{203a} 1. fix the bug\n  2. add a test\n\n  ? for shortcuts\n",
+            "\u{203a} 1. fix the bug\n  2. add a test\n\n  low \u{b7} D:\\work\n",
+            // A person answering the bot's own numbered questions.
+            "\u{203a} 1. Yes, use blue\n  2. Keep the logo\n\n  ? for shortcuts\n",
+            "\u{203a} 1. Yes, use blue\n  2. No, keep the logo\n\n  low \u{b7} D:\\work\n",
+            // Multiple-choice answers: only `(y)` and `(esc)` count as a menu's key hints.
+            "\u{203a} 1. (a)\n  2. (b)\n\n  ? for shortcuts\n",
+            "\u{203a} 1. keep it (p)\n  2. drop it (n)\n\n  ? for shortcuts\n",
+        ] {
+            assert!(!asks_question(composer), "{composer}");
+        }
+    }
 }

@@ -12,6 +12,8 @@ import {
   tauriBotSettingsTransport,
   toolRows,
   versionPreview,
+  currentModelLabel,
+  type BotOptions,
 } from './potato-botsettings';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }));
@@ -133,5 +135,12 @@ describe('the level', () => {
     await expect(fake.setLevel('fish', 'nope' as never)).rejects.toThrow('not one of the levels');
     await tauriBotSettingsTransport.setLevel('fish', 'ask_first');
     expect(invoke).toHaveBeenCalledWith('potato_bot_level_set', { botId: 'fish', level: 'ask_first' });
+  });
+});
+
+describe('the model chip of an agent that is not listed', () => {
+  it('keeps the agent name, not the in-computer words', () => {
+    const opts = { brain: 'acp', acpBrain: 'agy', acpAgents: [], acpLabel: 'Agy' } as unknown as BotOptions;
+    expect(currentModelLabel(opts, 'deepseek')).toBe('Agy');
   });
 });

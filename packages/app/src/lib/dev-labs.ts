@@ -24,6 +24,7 @@ export const DEV_LABS_KEYS = [
   'potato_templates_enabled',
   'potato_template_locks_enabled',
   'potato_duet_enabled',
+  'potato_pc_agents_enabled',
 ] as const;
 
 /** The one line the Labs page shows while the override is on. */

@@ -48,6 +48,13 @@ describe('the sandbox page and Windows\' Linux feature', () => {
     expect(setUp(host).disabled).toBe(true);
   });
 
+  it('virtualization off in the BIOS: says that, not to restart', async () => {
+    const reason = 'Virtualization is turned off on this PC. Turn it on in the BIOS/UEFI settings, then come back.';
+    const { host } = await open({ status: { linuxFeature: false, restartPending: true, reason } });
+    expect(hasText(host, reason)).toBe(true);
+    expect(hasText(host, 'Restart your PC')).toBe(false);
+  });
+
   it('after the button: the restart message replaces the old note and never says "is on"', async () => {
     const { fake, host } = await open({ status: { linuxFeature: false } });
     await click(buttonByText(host, "Turn on Windows' Linux feature…"));

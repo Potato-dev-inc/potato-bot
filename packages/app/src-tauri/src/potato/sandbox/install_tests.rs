@@ -915,3 +915,21 @@ fn a_left_over_disk_is_renamed_only_when_wsl_positively_says_the_computer_is_gon
     go(&rig, &options(), &AtomicBool::new(false)).0.unwrap();
     assert_eq!(sandbox.set_disk_aside("pm-sbx-main").unwrap_err().code, "SANDBOX_NOT_LEFTOVER");
 }
+
+#[test]
+fn virtualization_off_says_to_turn_it_on_in_the_bios_not_to_restart() {
+    for case in 0..2 {
+        let rig = rig();
+        {
+            let mut st = rig.guest.st.lock();
+            st.virtualization_off = true;
+            st.list_fails = case == 0;
+            st.install_registers = case == 0;
+        }
+        let (result, _) = go(&rig, &options(), &AtomicBool::new(false));
+        let error = result.unwrap_err();
+        assert_eq!(error, InstallError::VirtualizationOff);
+        assert_eq!(error.message(), "Virtualization is turned off on this PC. Turn it on in the BIOS/UEFI settings, then come back.");
+    }
+}
+

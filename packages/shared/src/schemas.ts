@@ -140,6 +140,8 @@ export const SettingsSchema = z.object({
   potato_templates_enabled: z.boolean().optional(),
   potato_template_locks_enabled: z.boolean().optional(),
   potato_duet_enabled: z.boolean().optional(),
+  /** An agent on this PC as a bot's brain (Labs, needs Potato Bot). Off unless chosen. Rust: potato::labs. */
+  potato_pc_agents_enabled: z.boolean().optional(),
   /** Bot groups (Settings › General › Labs, needs Potato Bot): a group of 2 to 5 bots in one chat. Off unless chosen. Rust: potato::rooms. */
   potato_groups_enabled: z.boolean().optional(),
   /** Chat over the Agent Client Protocol (Settings › General › Labs): agents driven through a protocol instead of their terminal screen. Off unless chosen, and also the kill switch. Rust: acp. */

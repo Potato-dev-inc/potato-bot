@@ -54,6 +54,7 @@ pub mod files_browser;
 pub mod computer_send;
 pub mod auth;
 pub mod acp_brain;
+pub mod acp_host;
 pub mod acp_launch;
 pub mod bot_settings;
 pub mod anthropic_cli;
@@ -153,6 +154,8 @@ mod auth_tests;
 mod bot_settings_tests;
 #[cfg(test)]
 mod acp_brain_tests;
+#[cfg(test)]
+mod acp_host_tests;
 #[cfg(test)]
 mod acp_launch_tests;
 #[cfg(test)]

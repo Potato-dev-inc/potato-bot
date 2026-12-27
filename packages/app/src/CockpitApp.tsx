@@ -24,6 +24,7 @@ import { isSettingsShortcut } from './components/cockpit/potato/potato-keys';
 import { Glyph } from './components/cockpit/potato/ui/Glyph';
 import { PeopleIcon, SpacesRow } from './components/cockpit/SpacesRow';
 import { useSpacesEnabled } from './lib/spaces';
+import { potatoPaneRow } from './lib/pane-helpers';
 import './styles/cockpit.css';
 
 // Settings is opened rarely: its own chunk keeps the first load small.
@@ -205,12 +206,7 @@ export default function CockpitApp() {
                 companions.refresh();
               }}
               onCompanionsChanged={companions.refresh}
-              panes={c.registry.paneList.map((p) => ({
-                id: p.info.id,
-                agentType: p.info.agent_type,
-                title: p.info.title ?? null,
-                lane: p.info.lane ?? null,
-              }))}
+              panes={c.registry.paneList.map(potatoPaneRow)}
               onOpenPane={(id) => {
                 setPaneId(id);
                 setView('pane');

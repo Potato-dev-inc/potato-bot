@@ -329,7 +329,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
         {/* What really happened to the last set up: it stays until the wizard forgets it. */}
         {view.install.state === 'failed' && (
           <>
-            <Note role="alert">{/LEFTOVER_DISK /.test(view.install.error?.message ?? '') ? t('Set up needs your OK before it can go on. Press Show.') : installFailure(view.install.error?.message)}</Note>
+            <Note role="alert">{/LEFTOVER_DISK /.test(view.install.error?.message ?? '') ? t('Set up needs your OK before it can go on. Press Show.') : installFailure(view.install.error?.message, view.state === 'incomplete' && view.canContinue)}</Note>
             <div className="sbx-buttons">
               <Btn onClick={() => setWizard(true)}>Show</Btn>
             </div>
@@ -369,7 +369,7 @@ function SandboxPanel({ transport, env }: { transport: SandboxTransport; env: Se
 
         {view.state === 'not_installed' && (
           <div className="sbx-buttons">
-            {view.restartPending && <Note role="status">Restart your PC to finish, then come back.</Note>}
+            {view.restartPending && <Note role="status">{t(view.reason || 'Restart your PC to finish, then come back.')}</Note>}
             {!view.linuxFeature && !view.restartPending && (
               <>
                 <Note>Needs Windows' Linux feature (admin + restart).</Note>

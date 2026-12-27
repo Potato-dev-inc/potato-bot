@@ -64,7 +64,6 @@ pub mod portable;
 #[path = "portable_tests.rs"]
 mod portable_tests;
 pub use agent_flow::AgentsView;
-use acp_flow::setup_done as acp_setup_done;
 pub use card_flow::AnswerOutcome;
 pub use space_flow::SpacePort;
 pub use login_flow::{ForgetOutcome, LoginOrigin};
@@ -275,6 +274,10 @@ pub struct BotView {
     pub partial: Option<String>,
     pub mood: Option<MoodNow>,
     pub provider: Option<String>,
+    /// The agent on this PC that is this bot's brain, when it is one.
+    pub pc_agent: Option<&'static str>,
+    /// Why that agent cannot answer now (its Labs switch is off, not found, turned off), for the card above the message box.
+    pub pc_blocked: Option<String>,
     pub unread: u32,
     pub last_line: Option<String>,
     pub last_at: Option<i64>,
@@ -501,6 +504,10 @@ struct BotRt {
     helper_relays: HashMap<String, String>,
     /// Ids of the owner's own message sends (a typed message or one sent again): only a reply to one of these may be saved `clean`.
     clean_sends: HashSet<String>,
+    /// Message ids that are the owner's own words in the private chat.
+    owner_ids: std::collections::HashSet<String>,
+    /// The session was opened for an agent on this PC (still so after a brain switch, until the next one opens).
+    pc_session: bool,
     /// A change was made in a turn that needs the brain to start again: it stops when the turn's usage comes in.
     restart_after_turn: bool,
     /// Messages another bot wrote to this one that have not been answered: this bot's saved message id to the bot that wrote it.
@@ -582,6 +589,8 @@ impl BotRt {
             turn_read_history: HashSet::new(),
             helper_relays: HashMap::new(),
             clean_sends: HashSet::new(),
+            owner_ids: Default::default(),
+            pc_session: false,
             restart_after_turn: false,
             peer_asks: HashMap::new(),
             wake: None, // wake-core, and the next three
@@ -635,6 +644,10 @@ pub struct Service {
     agent_turn_seconds: std::sync::atomic::AtomicU64,
     /// How long past that limit the host waits for the sandbox to answer (the sandbox kills the agent itself at the limit).
     agent_grace_ms: std::sync::atomic::AtomicU64,
+    /// Agents on this PC: how they are found and started (`acp_host.rs`).
+    pc_host: Mutex<Arc<dyn super::acp_host::PcHost>>,
+    /// Agents on this PC whose lock was seen to fail: off until the app restarts.
+    pc_off: Mutex<std::collections::HashSet<&'static str>>,
     /// Where a bot's answer to a Space line goes (`space_flow.rs`). None while Spaces is off.
     space_port: Mutex<Option<Arc<dyn SpacePort>>>,
     /// wake-core: when `watches.json` is read next, and whether this run of the app has looked for wakes cut off by a close.
@@ -674,6 +687,8 @@ impl Service {
             agent_runs: Mutex::new(HashMap::new()),
             agent_turn_seconds: std::sync::atomic::AtomicU64::new(super::custom_agents::TURN_SECONDS),
             agent_grace_ms: std::sync::atomic::AtomicU64::new(20_000),
+            pc_host: Mutex::new(super::acp_host::default_host()),
+            pc_off: Default::default(),
             space_port: Mutex::new(None),
             watch_look: AtomicI64::new(0), // wake-core, and the next two
             watch_started: AtomicBool::new(false),
@@ -682,6 +697,11 @@ impl Service {
             wake_life_fake: Mutex::new(None),
             handoff_port: Mutex::new(None), // handoff:
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_pc_host(&self, host: Arc<dyn super::acp_host::PcHost>) {
+        *self.pc_host.lock() = host;
     }
 
     // ---- the bot's computer --------------------------------------------------------------------
@@ -1039,7 +1059,8 @@ impl Service {
         self.require_bot(bot)?;
         let settings = bot_settings::load(&self.root, bot)?;
         let mut options = bot_settings::options_of(&settings, self.sandbox_on.load(Ordering::SeqCst));
-        options.acp_agents = crate::acp::brains::AGENTS.iter().map(|a| bot_settings::AcpAgentView { id: a.id.to_string(), label: a.label.to_string(), setup_done: acp_setup_done(&self.root, a.id) }).collect();
+        options.acp_agents = self.acp_agent_views(settings.acp_brain.as_deref());
+        options.acp_label = settings.acp_brain.as_deref().and_then(crate::acp::brains::find).map(|a| a.label);
         Ok(options)
     }
 
@@ -1249,7 +1270,9 @@ impl Service {
         let settings = self.settings_for(bot, &store::load_settings(&self.root)?);
         let day = self.host.local_day(now);
         let used = cost::day_of(&self.root, &day, bot).map_err(|e| err("POTATO_STORE_INVALID", e))?.cost_nano();
-        let over = cost::budget_with(used, settings.daily_limit()) == Budget::Over;
+        // An agent on this PC runs on the person's own plan: no money limit, no hold.
+        let pc = self.pc_agent(bot);
+        let over = pc.is_none() && cost::budget_with(used, settings.daily_limit()) == Budget::Over;
         let held = hold::is_held(&self.root);
         let text = text.trim();
         // A workflow step runs in a chat of its own with no history (the notification chat, or the workflow chat when it needs the computer), never in the owner's chat.
@@ -1261,7 +1284,7 @@ impl Service {
         // Asked of the PC before the lock is taken: finding Node can take a moment.
         let blocked = if self.brains.enabled() { self.preflight(bot, &settings) } else { None };
         // The Life notebooks' index line, read before the engine lock is taken (`Some` only on a turn that may use them).
-        let life_text = (matches!(origin, Origin::Person | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. }) && self.brains.enabled() && super::labs::life_on()).then(|| self.life_context(bot));
+        let life_text = (matches!(origin, Origin::Person | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. }) && self.brains.enabled() && pc.is_none() && super::labs::life_on()).then(|| self.life_context(bot));
         let wake_job = matches!(origin, Origin::Job { .. }) && jobs::load(&self.root, bot).is_some_and(|j| j.from_wake); // wake-core
 
         let mut g = self.inner.lock();
@@ -1269,7 +1292,7 @@ impl Service {
         // The day's cost plus what the queued sends are held for, plus this send's estimate: past the limit, refuse.
         let estimate = rt.reserve_estimate();
         let committed = used.saturating_add(rt.reserved_nano());
-        let reserve_over = cost::reserve_over(committed.saturating_add(estimate), settings.daily_limit());
+        let reserve_over = pc.is_none() && cost::reserve_over(committed.saturating_add(estimate), settings.daily_limit());
         let caps = Caps {
             disabled: !self.brains.enabled(),
             paused: held,
@@ -1322,6 +1345,15 @@ impl Service {
         }
         // A job's next turn is not a line in the thread: the job's own notes tell what it does.
         let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
+        // Only the owner's own words in the private chat reach an agent on this PC: it can read this PC's files. An allow-list, checked here,
+        // before anything is counted, queued or started.
+        let owner_words = matches!(origin, Origin::Person | Origin::Queued { .. }) && conversation == store::app_conversation(bot) && trust.is_owner();
+        if let Some(agent) = pc.filter(|_| !owner_words) {
+            drop(g);
+            self.note(bot, &format!("{} answers only you in your private chat, so this message was not passed on.", agent.label));
+            self.host.changed(bot);
+            return Ok(SendOutcome { id: saved.id, state: BrainState::Idle, delivered: false });
+        }
         // A routine run is written as "due, not yet taken" before it goes to the queue; the brain's reply clears it.
         if let Origin::Routine { title, .. } = origin {
             super::routines::add_pending(&self.root, super::routines::PendingRun { id: saved.id.clone(), bot: bot.to_string(), title: title.to_string(), at_ms: now });
@@ -1377,7 +1409,9 @@ impl Service {
                 Err(e) => return Err(err("POTATO_STORE_INVALID", e)),
             }
         }
-        rt.reserved.push_back(Reservation { id: saved.id.clone(), nano: estimate });
+        if pc.is_none() {
+            rt.reserved.push_back(Reservation { id: saved.id.clone(), nano: estimate });
+        }
         if matches!(origin, Origin::Person | Origin::Queued { .. }) && trust.is_owner() {
             if rt.clean_sends.len() > 200 {
                 rt.clean_sends.clear(); // a steered message never gets its own reply: keep the set small
@@ -1454,6 +1488,13 @@ impl Service {
         let item = protocol::with_watch(item, trust.is_owner() && super::labs::watch_on() && matches!(origin, Origin::Person | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. }));
         let item = protocol::with_workflow(item, matches!(origin, Origin::Workflow { .. }));
         let item = protocol::with_outside(item, conversation == store::app_conversation(bot) && (rt.wake_taint || rt.read_back));
+        // A message that waited for another brain reaches an agent on this PC only when it is noted here (`attach_session`).
+        if owner_words {
+            if rt.owner_ids.len() > 200 {
+                rt.owner_ids.clear(); // nothing waits this long
+            }
+            rt.owner_ids.insert(saved.id.clone());
+        }
         self.deliver(rt, &saved.id, &conversation, item);
         if matches!(origin, Origin::Job { .. }) {
             rt.job_turn = Some(JobTurn::Turn(saved.id.clone()));
@@ -1715,12 +1756,14 @@ impl Service {
         let mut bots = Vec::new();
         for bot in store::load_bots(&self.root)? {
             let used = cost::day_of(&self.root, &day, &bot.id).map(|d| d.cost_nano()).unwrap_or(0);
-            let over = cost::budget_with(used, settings.daily_limit()) == Budget::Over;
+            let over = self.pc_agent(&bot.id).is_none() && cost::budget_with(used, settings.daily_limit()) == Budget::Over;
             let thread = store::read_messages(&self.root, &store::app_conversation(&bot.id), 200, self.home_of(&bot.id).as_deref()).unwrap_or_default();
             let read_at = reads.get(&bot.id).copied().unwrap_or(0);
             let unread = thread.iter().filter(|m| m.from.kind == FromKind::Bot && m.at > read_at).count() as u32;
             let last = thread.iter().rev().find(|m| m.kind != MsgKind::Note);
             let job_running = jobs::load(&self.root, &bot.id).is_some_and(|j| j.is_running());
+            // Read before the lock is taken: it looks at the bot's settings.
+            let pc_agent = self.pc_agent(&bot.id).map(|a| a.label);
             let g = self.inner.lock();
             let rt = g.bots.get(&bot.id);
             let brain_state = self.state_of(&g, &bot.id, &self.settings_for(&bot.id, &settings), over);
@@ -1740,6 +1783,8 @@ impl Service {
                 partial: rt.and_then(|r| r.partial.get(&store::app_conversation(&bot.id)).filter(|t| !t.is_empty()).cloned()),
                 mood: rt.and_then(|r| r.mood.clone()),
                 provider: rt.and_then(|r| r.provider.clone()),
+                pc_agent,
+                pc_blocked: self.pc_agent(&bot.id).filter(|a| !self.pc_ready(a)).map(|_| self.acp_blocked_words(&bot.id)),
                 unread,
                 last_line: last.map(|m| m.text.chars().take(80).collect()),
                 last_at: last.map(|m| m.at),
@@ -2016,8 +2061,16 @@ impl Service {
     /// Makes the new process the bot's session: what waited for a brain is handed to it, in order.
     fn attach_session(&self, rt: &mut BotRt, bot: &str, child: Box<dyn Child>, secret_values: Vec<String>) {
         let mut inbox = Inbox::default();
+        // An agent on this PC takes only the owner's own messages, holds no money and is never paused for a limit.
+        let pc = self.pc_agent(bot).is_some();
+        rt.pc_session = pc;
+        if pc {
+            let owners = &rt.owner_ids;
+            rt.queued.retain(|i| i.get("id").and_then(Value::as_str).is_some_and(|id| owners.contains(id)));
+            rt.reserved.clear();
+        }
         // Paused for the daily limit: the new brain hears about it before any message it is given.
-        if rt.paused_for_limit.is_some() {
+        if rt.paused_for_limit.is_some() && !pc {
             inbox.push(protocol::pause_item(PauseReason::DailyLimit));
         }
         // The brain keeps the chat only in its memory: a new one is first told the last turns, before any send.
@@ -2048,7 +2101,7 @@ impl Service {
             if let (Some(id), Some(conversation)) = (item.get("id").and_then(Value::as_str), item.get("conversationId").and_then(Value::as_str)) {
                 session.send_index.insert(id.to_string(), inbox.end());
                 session.in_flight.insert(id.to_string(), conversation.to_string());
-                if !rt.reserved.iter().any(|r| r.id == id) {
+                if !pc && !rt.reserved.iter().any(|r| r.id == id) {
                     rt.reserved.push_back(Reservation { id: id.to_string(), nano: estimate });
                 }
             }
@@ -2422,6 +2475,9 @@ impl Service {
                 // A reply is `clean` only when it answers the owner's own message turn that read no outside text. Decided under
                 // the same lock that takes the turn out of `in_flight`, so nothing can change between the two.
                 let mut clean = false;
+                // An agent on this PC may have read a web page or a file, and no tool call of ours marks it: its words are never `clean`.
+                // Settings that cannot be read count the same.
+                let by_pc = bot_settings::load(&self.root, bot).is_err() || self.pc_agent(bot).is_some();
                 let mood = if note {
                     let mut g = self.inner.lock();
                     let Some(rt) = g.bots.get_mut(bot) else { return false };
@@ -2437,7 +2493,7 @@ impl Service {
                     let was_open = rt.session.as_ref().is_some_and(|s| s.in_flight.contains_key(&in_reply_to));
                     rt.helper_relays.remove(&in_reply_to);
                     let owner_send = rt.clean_sends.remove(&in_reply_to);
-                    clean = was_open && owner_send && !rt.turn_tainted.contains(&conversation_id) && !rt.wake_taint && !rt.read_back;
+                    clean = !by_pc && !rt.pc_session && was_open && owner_send && !rt.turn_tainted.contains(&conversation_id) && !rt.wake_taint && !rt.read_back;
                     if let Some(session) = rt.session.as_mut() {
                         session.in_flight.remove(&in_reply_to);
                     }
@@ -2459,7 +2515,8 @@ impl Service {
                 let mut last_id = None;
                 for (i, mut segment) in segments.into_iter().enumerate() {
                     if i == last {
-                        if let Some(face) = kaomoji.as_deref().filter(|k| !k.trim().is_empty()) {
+                        // No face after the "cut" line: the page finds it at the very end to translate it.
+                        if let Some(face) = kaomoji.as_deref().filter(|k| !k.trim().is_empty() && !segment.ends_with(super::acp_brain::CUT_MARK.trim())) {
                             segment.push(' ');
                             segment.push_str(face.trim());
                         }
@@ -2576,7 +2633,10 @@ impl Service {
                 let routine_run = in_reply_to.as_deref().and_then(|id| super::routines::clear_pending(&self.root, id));
                 // Paused for the daily limit: the message is refused with the same note the pause gave.
                 let paused = self.inner.lock().bots.get(bot).is_some_and(|rt| rt.paused_for_limit.is_some());
+                let pc = self.pc_agent(bot);
                 let line = match code {
+                    ErrorCode::ProviderAuth if pc.is_some() => format!("{name} needs you to sign in. Open {} on this computer, sign in, then send again.", pc.map_or("", |a| a.label)),
+                    ErrorCode::ProviderLimit if pc.is_some() => format!("Your {} plan is busy or used up. Try again later.", pc.map_or("", |a| a.label)),
                     ErrorCode::ProviderLimit if paused => {
                         let limit = store::load_settings(&self.root).map(|s| cost::dollars(s.daily_limit_cents)).unwrap_or_default();
                         format!("{name} has used today's limit ({limit}). Raise it in Settings or wait until tomorrow.")
@@ -2715,6 +2775,10 @@ impl Service {
     /// true when it switched; false leaves the error to be shown as before.
     fn fall_back(&self, bot: &str, now: i64, code: ErrorCode, in_reply_to: Option<&str>) -> bool {
         let Some(id) = in_reply_to else { return false };
+        // What the owner told an agent on this PC is not handed on to a paid brain.
+        if self.pc_agent(bot).is_some() {
+            return false;
+        }
         let Ok(settings) = store::load_settings(&self.root) else { return false };
         // The chain starts from the brain this bot runs on: its own choice when it has one, else the Settings brain.
         let settings = self.settings_for(bot, &settings);

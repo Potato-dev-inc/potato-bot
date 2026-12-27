@@ -481,7 +481,9 @@ fn answer_prompt(
             &choice_key,
             crate::pane_prompt::answers::now_ms(),
             || {
-                crate::pty::registry::write_input(registry, app, pane_id, &text, true, false, None, origin)
+                let agent = registry.lock().panes.get(pane_id).map(|pane| pane.info.agent_type.clone()).unwrap_or_default();
+                let enter = crate::tui::profile_for(&agent).answer_takes_enter(&text);
+                crate::pty::registry::write_input(registry, app, pane_id, &text, enter, false, None, origin)
                     .map_err(|error| OperationError::new("PROMPT_REPLY_FAILED", error, true))
             },
         )?;

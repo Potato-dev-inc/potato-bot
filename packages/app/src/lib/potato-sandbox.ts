@@ -444,11 +444,14 @@ export function draftFrom(first: Draft, { look, uses, options, resetPoint }: Wiz
 }
 
 /** Why a set up failed, in the person's language where the sentence is one we know. */
-export function installFailure(message: string | undefined): string {
+/** `resumes`: the button on screen says "Continue setup", not "Try again". */
+export function installFailure(message: string | undefined, resumes = false): string {
   if (!message) return t('Set up did not finish.');
   const refused = /download server does not have this file \(error (\d+)\)/.exec(message);
   if (refused) return t('The download server does not have this file (error {code}). Update the app, or try again later.', { code: refused[1]! });
-  if (/NETWORK: |Failed to fetch|Temporary failure|Could not resolve/.test(message)) return t('The download did not get through. Check your internet connection, then press Try again.');
+  if (/NETWORK: |Failed to fetch|Temporary failure|Could not resolve/.test(message)) return resumes
+    ? t('The download did not get through. Check your internet connection, then press Continue setup.')
+    : t('The download did not get through. Check your internet connection, then press Try again.');
   const step = /^Set up failed at "(.+?)": ([\s\S]*)$/.exec(message);
   return step ? t('Set up failed at "{step}": {reason}', { step: t(step[1]!), reason: step[2]! }) : t(message);
 }

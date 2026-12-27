@@ -166,12 +166,17 @@ pub struct LiveProbe;
 
 impl Probe for LiveProbe {
     fn version(&self, agent: &str) -> Option<String> {
-        super::config::find_builtin(agent)?.pins.last().map(|p| p.version.clone())
+        config_for(agent)?.pins.last().map(|p| p.version.clone())
     }
 
     fn read(&self, agent: &str) -> Result<Vec<Value>, String> {
         use std::sync::Arc;
-        let cfg = super::config::find_builtin(agent).ok_or("This agent has no chat (ACP) way to run.")?;
+        let mut cfg = config_for(agent).ok_or("This agent has no chat (ACP) way to run.")?;
+        // The look-up starts the same program, so it starts it locked too.
+        let locked = super::brains::find(agent).and_then(|a| a.pc.as_ref().map(|pc| (a, pc)));
+        if let Some((a, pc)) = locked {
+            super::pc_lock::apply(&mut cfg, &pc.lock, &crate::potato::live::root(), a.id, "_probe")?;
+        }
         let label = cfg.label.clone();
         if super::install::is_missing(&cfg, &super::config::RealHost) {
             return Err(format!("The chat add-on for {label} is not installed."));
@@ -183,14 +188,28 @@ impl Probe for LiveProbe {
         );
         let started = session.ensure_running();
         let options = session.snapshot().config_options.clone();
+        let version = session.caps().and_then(|c| c.agent_version);
         session.close();
         started.map_err(|e| super::chat::start_failure_sentence(&label, &e))?;
+        // As for the bot's own start: the lock is only proven on tested versions.
+        if locked.is_some_and(|(_, pc)| !tested(pc.lock.versions, version.as_deref())) {
+            return Err(format!("{label} changed. It must be checked again before it can be used."));
+        }
         Ok(options)
     }
 
     fn now(&self) -> i64 {
         crate::event_log::now_ms()
     }
+}
+
+/// The chat table of `agent`, else (while the Labs switch is on) the start settings of a bot agent on this PC.
+pub(super) fn config_for(agent: &str) -> Option<super::config::AgentConfig> {
+    super::config::find_builtin(agent).or_else(|| crate::potato::labs::pc_agents_on().then(|| super::brains::find(agent).and_then(super::brains::BrainAgent::pc_config)).flatten())
+}
+
+fn tested(versions: &[&str], version: Option<&str>) -> bool {
+    version.is_some_and(|v| versions.contains(&v))
 }
 
 /// A folder of our own, so a probe session never lands in the person's project history.
@@ -222,6 +241,12 @@ mod tests {
         fn now(&self) -> i64 {
             1_000
         }
+    }
+
+    #[test]
+    fn only_a_tested_version_of_a_locked_agent_gives_a_list() {
+        assert!(tested(&["1.5.16"], Some("1.5.16")));
+        assert!(!tested(&["1.5.16"], Some("1.6.0")) && !tested(&["1.5.16"], None));
     }
 
     #[test]

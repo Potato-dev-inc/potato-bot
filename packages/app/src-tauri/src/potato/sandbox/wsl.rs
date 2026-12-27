@@ -424,6 +424,10 @@ pub trait Runner: Send + Sync {
     fn spawn_piped(&self, _call: &Prepared, _limits: PipeLimits) -> Result<Box<dyn Pipe>, WslError> {
         Err(WslError::Start("this runner cannot keep a pipe".to_string()))
     }
+    /// Virtualization is off in the PC's firmware settings, so no restart or feature can start the Linux computer.
+    fn virtualization_off(&self) -> bool {
+        false
+    }
     /// Runs the call to its end (or its time limit). `on_line` gets each finished stdout line as it comes.
     fn run(&self, call: &Prepared, on_line: &mut dyn FnMut(&str)) -> Result<Output, WslError>;
     /// Starts the call and leaves it running.
@@ -626,6 +630,19 @@ impl Wsl {
         match self.run_call(Call::new(&["--list", "--verbose"])) {
             Ok(out) if out.success() || says_no_distros(&out) => FeatureState::Ready,
             _ => FeatureState::RestartPending,
+        }
+    }
+
+    pub fn virtualization_off(&self) -> bool {
+        self.runner.virtualization_off()
+    }
+
+    /// The words for "Linux cannot start yet": a restart helps, unless virtualization is off in the BIOS.
+    pub fn restart_text(&self) -> &'static str {
+        if self.runner.virtualization_off() {
+            super::VIRTUALIZATION_OFF_TEXT
+        } else {
+            super::RESTART_PENDING_TEXT
         }
     }
 
@@ -847,6 +864,20 @@ enum Chunk {
 }
 
 impl Runner for LiveRunner {
+    fn virtualization_off(&self) -> bool {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            use windows::Win32::System::Threading::{IsProcessorFeaturePresent, PF_VIRT_FIRMWARE_ENABLED};
+            // A running hypervisor hides the firmware flag, and itself shows that virtualization is on.
+            // SAFETY: both only read facts about the processor.
+            #[allow(unused_unsafe)]
+            let hypervisor = unsafe { std::arch::x86_64::__cpuid(1) }.ecx & (1 << 31) != 0;
+            !hypervisor && !unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool()
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        false
+    }
+
     fn run(&self, call: &Prepared, on_line: &mut dyn FnMut(&str)) -> Result<Output, WslError> {
         let mut command = self.command(call)?;
         command

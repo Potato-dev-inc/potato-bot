@@ -210,6 +210,15 @@ export const ZH_TW_POTATO_ADVANCED: Readonly<Record<string, string>> = {
   'Wait for it to finish': '等它完成再換',
   'Could not change the model.': '無法更換模型。',
   'Set it up in Advanced': '請到「進階」設定',
+  'On this PC': '在這台電腦',
+  '{agent} on this PC': '這台電腦上的 {agent}',
+  'Not found on this PC': '這台電腦找不到',
+  '{agent} runs on this PC with your own sign-in. In this chat its own tools are off, so it can only talk. It answers only you.': '{agent} 用你自己的登入，在這台電腦上執行。在這個聊天裡，它自己的工具是關閉的，所以只能對話。它只回覆你。',
+  "It uses your own {agent} plan, so it is not counted in this bot's cost or daily limit.": '它使用你自己的 {agent} 方案，所以不會計入這個機器人的費用或每日上限。',
+  'Agents on this PC': '這台電腦上的代理程式',
+  'Let a bot talk through an agent installed on this PC, with your own sign-in.': '讓機器人透過這台電腦上安裝的代理程式說話，使用你自己的登入。',
+  "An agent on your PC as a bot's model.": '把你電腦上的代理程式當作機器人的模型。',
+  "On: an agent found on this PC can be picked in a bot's model menu. Its own tools are off, so it can only talk, and it answers only you.": '開啟：這台電腦上找到的代理程式，可以在機器人的模型選單裡挑選。它自己的工具是關閉的，所以只能對話，而且只回覆你。',
   '{agent} models': '{agent} 的模型',
   // Claude brains
   'Claude (API key)': 'Claude（API 金鑰）',
@@ -232,4 +241,5 @@ export const ZH_TW_POTATO_ADVANCED: Readonly<Record<string, string>> = {
   'Claude on your own plan, through the Claude program already signed in on this PC. No key.': '使用你自己的方案的 Claude，透過這台電腦上已登入的 Claude 程式。不需要金鑰。',
   'A bot can pick its own Claude model on its Advanced tab.': '每個機器人可以在自己的「進階」分頁選擇 Claude 模型。',
   '{name} needs Claude Code on this PC, signed in. Open the bot Settings to set it up.': '{name} 需要這台電腦上已登入的 Claude Code。請到機器人的「設定」完成設定。',
+  "Codex asks before it uses the bot's computer. Unattended work waits for your answer.": 'Codex 使用機器人的電腦前會先詢問。無人看管的工作會等你回答。',
 };

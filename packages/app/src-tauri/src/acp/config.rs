@@ -466,18 +466,6 @@ pub fn resolve_spawn(cfg: &AgentConfig, host: &dyn HostEnv, cwd: &Path) -> Resul
         env.retain(|(n, _)| !n.to_string_lossy().eq_ignore_ascii_case(&name.to_string_lossy()));
         env.push((name, value));
     }
-    // A Potato Bot's chat runs in the bot's home folder. Its own computer is WSL, and Codex's Windows
-    // sandbox cannot start WSL, so that one session starts in full-access mode. The adapter's own
-    // `INITIAL_AGENT_MODE` (read-only by default) is replaced; every other chat keeps it.
-    if cfg.id.eq_ignore_ascii_case("codex") && crate::potato::live::wsl_needs_full_access() && crate::potato::live::is_bot_home(cwd) {
-        let name = "INITIAL_AGENT_MODE";
-        let value = OsString::from("agent-full-access");
-        if let Some(slot) = env.iter_mut().find(|(n, _)| n.to_string_lossy().eq_ignore_ascii_case(name)) {
-            slot.1 = value;
-        } else {
-            env.push((OsString::from(name), value));
-        }
-    }
     Ok(SpawnSpec {
         program: program_for(&expand(&cfg.command, host), host),
         args: cfg.args.iter().map(|a| OsString::from(expand(a, host))).collect(),
@@ -878,6 +866,14 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_chat_in_any_folder_starts_asking() {
+        let host = Host::new();
+        let spec = resolve_spawn(&codex(), &host, Path::new("C:\\bot-home")).unwrap();
+        assert_eq!(lookup(&spec.env, "INITIAL_AGENT_MODE").as_deref(), Some("read-only"));
+        let _ = std::fs::remove_dir_all(&host.root);
+    }
+
+    #[test]
     fn codex_uses_the_persons_own_home_not_a_private_one() {
         let cfg = codex();
         assert!(cfg.private_home.is_none());
@@ -896,6 +892,7 @@ mod tests {
         assert_eq!(value["mcp_servers"]["chrome-devtools"]["enabled"], false);
         assert_eq!(value["mcp_servers"]["puppet-master"]["enabled"], false);
         assert_eq!(value["features"]["plugins"], false);
+        assert_eq!(value["approvals_reviewer"], "user", "a person answers, not a reviewer model");
         assert_eq!(value["mcp_servers"].as_object().unwrap().len(), 2, "only the listed ones");
         let asked = host.asked.lock().unwrap().clone();
         assert_eq!(asked, vec![vec!["mcp", "list", "--json", "--disable", "plugins"]]);
@@ -930,7 +927,7 @@ mod tests {
         let host = Host { listing: Some("[]".into()), ..Host::new() };
         let spec = resolve_spawn(&codex(), &host, Path::new("C:\\work")).unwrap();
         let value: Value = serde_json::from_str(&lookup(&spec.env, "CODEX_CONFIG").unwrap()).unwrap();
-        assert_eq!(value, serde_json::json!({"features": {"plugins": false}}));
+        assert_eq!(value, serde_json::json!({"approvals_reviewer": "user", "features": {"plugins": false}}));
     }
 
     #[test]

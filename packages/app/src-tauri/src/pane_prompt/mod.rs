@@ -310,6 +310,13 @@ pub(crate) fn dispatch_blocker(agent_type: &str, screen: &str) -> Option<Operati
         ));
     }
     let Some(prompt) = detect_in_screen(agent_type, screen, false) else {
+        if crate::tui::profile_for(agent_type).startup_gate(screen).is_none() && crate::tui::profile_for(agent_type).asks_question(screen) {
+            return Some(OperationError::new(
+                "PANE_BLOCKED_BY_PROMPT",
+                "the agent is asking a question in the pane; nothing was typed. Answer it in the pane or on its card, then retry",
+                true,
+            ));
+        }
         // Not an approval, but a startup screen (update notice, trust, login): typing a task into
         // it is as lost as typing over a dialog. A notice with its own dismiss keys is not a
         // blocker here: delivery closes it before typing (and refuses if it will not close).
@@ -524,7 +531,8 @@ pub fn answer_with(
     // One key per prompt occurrence: a burst of answers to a dialog that is still drawn (a TUI
     // redraws a moment after the key) presses nothing more (`answers`).
     let slot = answers::answer_once(pane_id, prompt_id, &reply_choice, answers::now_ms(), || {
-        crate::pty::registry::write_input(registry, app, pane_id, &key, true, false, None, origin)
+        let enter = crate::tui::profile_for(&agent_type).answer_takes_enter(&key);
+        crate::pty::registry::write_input(registry, app, pane_id, &key, enter, false, None, origin)
             .map_err(|error| OperationError::new("PROMPT_REPLY_FAILED", error, true))
     })?;
     if let answers::Slot::Duplicate(first) = slot {

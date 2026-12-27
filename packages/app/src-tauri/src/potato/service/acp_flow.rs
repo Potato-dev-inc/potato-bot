@@ -5,11 +5,13 @@
 //!   agent brains share one user there, so there is one place: `agent_runs`).
 //! - What it gets: the same tool list the Node brain offers (`resources/brain-tools.json`, written by `potato-brain/scripts/export-tools.ts`), the bot's
 //!   saved model, and the key relay (`set_acp_relay`; without one the agent has no key and says so).
+//! - An agent on this PC (`BrainAgent::pc`) needs none of that: only the Labs switch and the agent being found here. It answers only the
+//!   owner's own words (`send_as` refuses the rest), and is not counted toward any money limit.
 //! - The words for what blocks it are here (`acp_blocked_words`), in plain language, one place.
 
 use super::*;
 use crate::acp::brains::{self, BrainAgent};
-use crate::potato::{key_relay, providers};
+use crate::potato::{acp_host, key_relay, labs, providers};
 use crate::potato::acp_brain::{self, AcpChild, Config, Limits, Opener, Port, Relay};
 use crate::potato::sandbox::acp_open::{Pipes, Start};
 use crate::potato::sandbox::Sandbox;
@@ -61,8 +63,23 @@ impl Port for ServicePort {
         self.0.host.changed(bot);
     }
 
+    fn from_owner(&self, bot: &str, message_id: &str) -> bool {
+        self.0.inner.lock().bots.get(bot).is_some_and(|rt| rt.owner_ids.contains(message_id))
+    }
+
+    fn lock_failed(&self, bot: &str, agent: &'static str) {
+        self.0.pc_lock_failed(bot, agent);
+    }
+
     fn first_prompt(&self, bot: &str, message_id: &str, text: &str) -> String {
         let Ok(own) = bot_settings::load(&self.0.root, bot) else { return text.to_string() };
+        // The first prompt of a new run leaves an agent on this PC without its older replies: the screen says so.
+        if let Some(agent) = self.0.pc_agent(bot) {
+            let old = store::read_messages(&self.0.root, &store::app_conversation(bot), 50, self.0.home_of(bot).as_deref()).unwrap_or_default();
+            if old.iter().any(|m| m.kind == MsgKind::Text && m.from.kind == FromKind::Bot) {
+                self.note(bot, &format!("{} can't see its earlier replies here.", agent.label));
+            }
+        }
         self.0.agent_prompt(bot, &self.0.name_of(bot), &own, message_id, text)
     }
 }
@@ -144,8 +161,59 @@ impl Service {
         bot_settings::load(&self.root, bot).ok()?.acp_brain.as_deref().and_then(brains::find)
     }
 
+    /// The agent on this PC this bot's messages would go to, if that is its brain.
+    pub(in crate::potato) fn pc_agent(&self, bot: &str) -> Option<&'static BrainAgent> {
+        let agent = self.acp_agent(bot).filter(|a| a.pc.is_some())?;
+        (self.brain_of(bot) == BrainKind::Acp).then_some(agent)
+    }
+
+    /// The Labs switch went off: an agent already running on this PC is stopped, not left to finish.
+    pub(in crate::potato) fn stop_pc_agents(&self) {
+        let running: Vec<String> = self.inner.lock().bots.iter().filter(|(_, rt)| rt.session.is_some()).map(|(id, _)| id.clone()).collect();
+        for bot in running {
+            // Settings that cannot be read count as this PC's.
+            let elsewhere = bot_settings::load(&self.root, &bot).is_ok_and(|_| !self.acp_agent(&bot).is_some_and(|a| a.pc.is_some()));
+            if !elsewhere {
+                self.stop_bot(&bot);
+            }
+        }
+    }
+
+    /// Off until the app restarts, for every bot: the others that run it are stopped too.
+    fn pc_lock_failed(&self, bot: &str, agent: &'static str) {
+        self.pc_off.lock().insert(agent);
+        let running: Vec<String> = self.inner.lock().bots.iter().filter(|(id, rt)| *id != bot && rt.session.is_some()).map(|(id, _)| id.clone()).collect();
+        for other in running {
+            if self.acp_agent(&other).is_some_and(|a| a.id == agent) {
+                self.stop_bot(&other);
+            }
+        }
+    }
+
+    /// Whether the agent on this PC can be used now: the Labs switch is on and the program was found.
+    pub(in crate::potato) fn pc_ready(&self, agent: &BrainAgent) -> bool {
+        labs::pc_agents_on() && !self.pc_off.lock().contains(agent.id) && self.pc_host.lock().clone().found(agent)
+    }
+
+    /// The agent rows of the model menu. One on this PC is listed while the switch is on and it was found (or is the bot's own pick).
+    pub(super) fn acp_agent_views(&self, current: Option<&str>) -> Vec<bot_settings::AcpAgentView> {
+        brains::AGENTS
+            .iter()
+            .filter_map(|a| {
+                let on_pc = a.pc.is_some();
+                let setup_done = if on_pc { self.pc_ready(a) } else { setup_done(&self.root, a.id) };
+                let listed = !on_pc || setup_done || labs::pc_agents_on() && current == Some(a.id);
+                listed.then(|| bot_settings::AcpAgentView { id: a.id.to_string(), label: a.label.to_string(), setup_done, on_pc })
+            })
+            .collect()
+    }
+
     /// What stops an agent brain from starting, found without starting anything: the computer, the set up, the shared place.
     pub(in crate::potato) fn acp_preflight(&self, bot: &str) -> Option<Blocked> {
+        // On this PC: no computer, no set up, and no shared place (the keeper already runs one brain per bot).
+        if let Some(agent) = self.acp_agent(bot).filter(|a| a.pc.is_some()) {
+            return (!self.pc_ready(agent)).then_some(Blocked::NeedsAgent);
+        }
         let ready = self.sandbox_offered() && self.acp_agent(bot).is_some_and(|a| setup_done(&self.root, a.id));
         if !ready || self.agent_runs.lock().keys().any(|other| other != bot) {
             return Some(Blocked::NeedsAgent);
@@ -156,6 +224,16 @@ impl Service {
     /// The plain sentence for `Blocked::NeedsAgent`.
     pub(in crate::potato) fn acp_blocked_words(&self, bot: &str) -> String {
         let Some(agent) = self.acp_agent(bot) else { return "Pick an agent for this bot on the Advanced tab.".to_string() };
+        if agent.pc.is_some() {
+            if self.pc_off.lock().contains(agent.id) {
+                return format!("{} is off until the app restarts, because it used a tool that should have been refused.", agent.label);
+            }
+            return if labs::pc_agents_on() {
+                format!("{} was not found on this computer.", agent.label)
+            } else {
+                format!("{} runs on this computer, and that is switched off. Turn on Agents on this PC in Settings > Labs, or pick another model.", agent.label)
+            };
+        }
         if !self.sandbox_offered() {
             return "Its computer is off. Turn it on in Settings.".to_string();
         }
@@ -170,6 +248,9 @@ impl Service {
         let agent = own.acp_brain.as_deref().and_then(brains::find).ok_or(Some(Blocked::NeedsAgent))?;
         if self.acp_preflight(bot).is_some() {
             return Err(Some(Blocked::NeedsAgent));
+        }
+        if agent.pc.is_some() {
+            return self.start_pc_brain(bot, agent);
         }
         let port = self.port.lock().clone().ok_or(Some(Blocked::NeedsAgent))?;
         let forward = self.host.relay_forward();
@@ -192,6 +273,7 @@ impl Service {
             tools: tool_specs(),
             wanted_model,
             script: crate::potato::acp_launch::launch_script(bot, "node", agent.entry),
+            cwd: crate::potato::custom_agents::AGENT_HOME.to_string(),
             port: Arc::new(ServicePort(me)),
             opener: Arc::new(SandboxOpener { sandbox: port.sandbox.clone(), forward }),
             relay,
@@ -216,6 +298,32 @@ impl Service {
         }
     }
 
+    fn start_pc_brain(&self, bot: &str, agent: &'static BrainAgent) -> std::result::Result<Box<dyn Child>, Option<Blocked>> {
+        let me = self.me.upgrade().ok_or(None)?;
+        // a new empty folder for every start: what was left in an old one is not read again
+        let work = acp_host::work_dir(&self.root, bot).join(uuid::Uuid::new_v4().to_string());
+        let cfg = Config {
+            bot: bot.to_string(),
+            agent,
+            tools: Value::Array(Vec::new()),
+            wanted_model: bot_settings::saved_acp_model(&self.root, bot).filter(|m| m.agent == agent.id).map(|m| m.model),
+            script: String::new(),
+            cwd: work.to_string_lossy().into_owned(),
+            port: Arc::new(ServicePort(me)),
+            opener: self.pc_host.lock().clone().opener(agent, &work),
+            relay: Arc::new(acp_host::NoKey),
+            limits: Limits::default(),
+            on_exit: Box::new(|| {}),
+        };
+        match AcpChild::start(cfg) {
+            Ok(child) => Ok(Box::new(child)),
+            Err(e) => {
+                tracing::warn!(%bot, error = %e, "could not start the agent brain");
+                Err(None)
+            }
+        }
+    }
+
     /// Picks an agent brain for the bot (`None`: back to the default brain). Only listed agents are accepted.
     pub fn set_acp_brain(&self, bot: &str, agent: Option<&str>) -> Result<BotSettings> {
         self.require_bot(bot)?;
@@ -223,6 +331,9 @@ impl Service {
             Some(id) => Some(brains::find(id).ok_or_else(|| err("POTATO_BAD_AGENT", "That agent cannot be a brain yet."))?.id.to_string()),
             None => None,
         };
+        if let Some(a) = agent.as_deref().and_then(brains::find).filter(|a| a.pc.is_some() && !self.pc_ready(a)) {
+            return Err(err("POTATO_BAD_AGENT", format!("{} cannot be picked: it was not found on this computer, or agents on this PC are off.", a.label)));
+        }
         let before = bot_settings::load(&self.root, bot)?;
         let saved = bot_settings::update(&self.root, bot, |s| {
             s.brain = agent.as_ref().map(|_| BrainKind::Acp);
@@ -239,6 +350,9 @@ impl Service {
     /// The "Set up in its computer" button: installs the agent (3 tries), then remembers it. Plain words on failure.
     pub fn setup_acp_brain(&self, agent: &str) -> std::result::Result<(), String> {
         let agent = brains::find(agent).ok_or("That agent cannot be a brain yet.")?;
+        if agent.pc.is_some() {
+            return Err(format!("{} runs on this computer and needs no set up.", agent.label));
+        }
         let port = self.port.lock().clone().filter(|_| self.sandbox_offered()).ok_or("Its computer is off. Turn it on in Settings.")?;
         // The install stops every process of the agent's user when it ends, so no agent may be running: it takes the one place too.
         let mine = Arc::new(AtomicBool::new(false));

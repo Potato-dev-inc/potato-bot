@@ -119,7 +119,11 @@ pub fn apply_settings(public: &Value) {
         service.set_sandbox_enabled(sandbox);
     }
     super::sandbox_host::apply_settings(public);
+    let pc_agents = super::labs::pc_agents_on();
     super::labs::apply_settings(public); // life-base: Life, wake-up and handoff switches
+    if let Some(service) = service().filter(|_| pc_agents && !super::labs::pc_agents_on()) {
+        service.stop_pc_agents();
+    }
     super::handoff::refresh_link(); // handoff:
     let on = labs_on(public);
     match service() {
@@ -150,28 +154,10 @@ pub fn root() -> PathBuf {
     crate::app_paths::app_data_dir().join("potato")
 }
 
-/// True when `pane_id` is the companion pane of a Potato Bot (it talks as that bot). The companion's
-/// agent gets the flags its TUI needs to reach the bot's own computer (see `TuiProfile::wsl_extra_args`).
+/// True when `pane_id` is the companion pane of a Potato Bot (it talks as that bot).
 pub fn is_bot_companion_pane(pane_id: &str) -> bool {
     let Some(bot) = pane_id.strip_prefix("companion-") else { return false };
     super::store::load_bots(&root()).is_ok_and(|bots| bots.iter().any(|b| b.id == bot))
-}
-
-/// True when `folder` is the home folder of a Potato Bot's companion. A chat session (ACP) started in
-/// that folder belongs to the bot, so its agent may need the bot's own computer (see `acp_full_access`).
-pub fn is_bot_home(folder: &std::path::Path) -> bool {
-    let Ok(bots) = super::store::load_bots(&root()) else { return false };
-    let Ok(companions) = crate::companion::store::load(&crate::app_paths::app_data_dir()) else { return false };
-    let real = |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let wanted = real(folder);
-    companions.iter().any(|c| bots.iter().any(|b| b.id == c.id) && real(std::path::Path::new(&c.folder)) == wanted)
-}
-
-/// The bot's own computer is a WSL distro, and Codex's Windows sandbox cannot start WSL
-/// (`Wsl/Service/CreateInstance/E_ACCESSDENIED`). While the Sandbox switch is on, the bot's own agent
-/// (TUI or chat) therefore runs without Codex's sandbox. Other panes are untouched.
-pub fn wsl_needs_full_access() -> bool {
-    super::sandbox_host::enabled()
 }
 
 struct LiveHost {

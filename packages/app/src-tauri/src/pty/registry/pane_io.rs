@@ -43,6 +43,13 @@ pub fn write_input(
         }
     }
 
+    // A question on screen (`TuiProfile::asks_question`): a key would answer it. Every writer comes through
+    // here, so this is the one place that keeps them all out.
+    if !api_path && question_refuses(&origin, text, append_newline, &pane.info.agent_type, pane.screen.lock().screen()) {
+        debug!(pane_id, origin = origin.tag(), "pane write refused: a question is on screen");
+        return Err("PANE_BLOCKED_BY_PROMPT: the agent is asking a question in the pane; nothing was typed. Answer it first".to_string());
+    }
+
     // Auto-title: the first submitted line of an agent pane becomes its title (`ambient::title`).
     // The screen's last line tells whether the line answers a secret prompt; shells are not titled.
     // The same line keeps typed secrets out of the flight recording (shells included: `sudo`,
@@ -85,6 +92,7 @@ pub fn write_input(
     // ponytail: ConPTY write_all/flush can block; holding PaneRegistry across
     // that freezes list_panes, keyboard input, and the HTTP bridge.
     let writer = pane.writer.clone();
+    let screen = pane.screen.clone();
     drop(reg);
     announce_title(app, pane_id, titled);
 
@@ -98,7 +106,7 @@ pub fn write_input(
         // at, so the write is refused as stale (look again) rather than sent into it. Bytes still
         // in the terminal's pipe are not visible here; delivery's quiet window before an Enter
         // covers those (`agent_runs::delivery::press_enter`).
-        if matches!(origin, crate::pty::WriteOrigin::Task(_) | crate::pty::WriteOrigin::Gate(_) | crate::pty::WriteOrigin::Decided(_)) {
+        if origin.looks_again_for_output(text, append_newline) {
             if let (Some(seen), Some(now)) = (admitted_at, crate::pty::stream_pos::emitted(pane_id)) {
                 if now != seen {
                     return Err(format!(
@@ -123,7 +131,7 @@ pub fn write_input(
             }
         }
         if append_newline {
-            write_submit_keys(&mut **writer, &submit)?;
+            press_enter_unless_asked(&mut **writer, &submit, &origin, &agent, &screen)?;
             record(submit.keys.as_bytes());
         }
     }
@@ -133,6 +141,44 @@ pub fn write_input(
         append_newline,
     });
     Ok(())
+}
+
+/// The Enter after the text and its pause: a question drawn in between would be answered by it.
+fn press_enter_unless_asked(
+    writer: &mut dyn std::io::Write,
+    submit: &crate::tui::SubmitSequence,
+    origin: &crate::pty::WriteOrigin,
+    agent: &str,
+    screen: &parking_lot::Mutex<vt100::Parser>,
+) -> Result<(), String> {
+    if question_refuses(origin, "", true, agent, screen.lock().screen()) {
+        return Err("PANE_BLOCKED_BY_PROMPT: the agent asked a question before Enter was pressed; Enter was not sent".to_string());
+    }
+    write_submit_keys(writer, submit)
+}
+
+/// Whether a question on `screen` keeps this write out.
+fn question_refuses(origin: &crate::pty::WriteOrigin, text: &str, append_newline: bool, agent: &str, screen: &vt100::Screen) -> bool {
+    !origin.may_write_over_a_question(text, append_newline)
+        && crate::tui::profile_for(agent).asks_question(&input_screen_text(screen, agent))
+}
+
+#[cfg(test)]
+#[test]
+fn the_apps_enter_is_held_by_a_question_and_a_persons_is_not() {
+    let mut parser = vt100::Parser::new(24, 80, 0);
+    parser.process("\u{203a} 1. Yes, proceed (y)\r\n  2. No (esc)\r\n".as_bytes());
+    let screen = parser.screen();
+    assert!(question_refuses(&crate::pty::WriteOrigin::Nudge, "", true, "codex", screen));
+    assert!(!question_refuses(&crate::pty::WriteOrigin::User, "", true, "codex", screen));
+
+    let submit = crate::tui::profile_for("codex").submit_sequence();
+    let asking = parking_lot::Mutex::new(parser);
+    let mut sent = Vec::new();
+    assert!(press_enter_unless_asked(&mut sent, &submit, &crate::pty::WriteOrigin::Nudge, "codex", &asking).is_err());
+    assert!(sent.is_empty(), "no Enter into the question");
+    press_enter_unless_asked(&mut sent, &submit, &crate::pty::WriteOrigin::User, "codex", &asking).unwrap();
+    assert_eq!(sent, submit.keys.as_bytes());
 }
 
 /// What the flight recorder keeps of input written while the screen shows a secret prompt

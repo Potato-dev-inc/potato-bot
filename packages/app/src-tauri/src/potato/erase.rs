@@ -58,6 +58,7 @@ pub fn bot(root: &Path, bot: &str) -> StoreResult<Vec<String>> {
         gone(&root.join("artifacts").join(bot)),
         gone(&root.join("workflows").join(bot)), // its workflows and their runs
         gone(&root.join("file-undo").join(bot)),
+        gone(&root.join(super::acp_host::WORK_DIR).join(bot)),
         routines::forget_bot(root, bot),
         waits::forget_bot(root, bot),
         watch::forget_bot(root, bot), // wake-core

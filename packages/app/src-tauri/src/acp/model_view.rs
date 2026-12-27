@@ -58,7 +58,7 @@ pub fn list(agent: &str, pane: Option<&str>, saved: Option<&str>, probe: bool) -
     use super::chat::{self, choice};
     use super::model_probe::{global, LiveProbe, Outcome};
     let agent = agent.trim().to_ascii_lowercase();
-    let label = super::config::find_builtin(&agent).map(|c| c.label).ok_or("This agent has no chat (ACP) way to run.")?;
+    let label = super::model_probe::config_for(&agent).map(|c| c.label).ok_or("This agent has no chat (ACP) way to run.")?;
     let has_models = |o: &Vec<Value>| choice::model_group(o).is_some();
     let live = pane
         .and_then(chat::get)

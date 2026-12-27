@@ -84,6 +84,7 @@ describe('notes in Traditional Chinese', () => {
   it('translates the line under a reply that was cut off, and nothing else in the reply', () => {
     setLocalePref('zh-TW');
     expect(replyText('Half an answer\n\n(Stopped before it finished.)')).toBe('Half an answer\n\n（還沒做完就停了。）');
+    expect(replyText('Long\n\n(The answer was cut. Ask me to go on.)')).toBe('Long\n\n（回答太長，後面被截掉了。可以請我接著說。）');
     expect(replyText('Skipped while paused: x')).toBe('Skipped while paused: x');
   });
 
@@ -94,5 +95,13 @@ describe('notes in Traditional Chinese', () => {
     setLocalePref('zh-TW');
     expect(noteText(wake)).toBe('例行工作：等待已完成');
     expect(noteText('Routine: Daily news\n\nSummarise the news.')).toBe('Routine: Daily news\n\nSummarise the news.');
+  });
+});
+
+describe('a line about an agent on this PC sent as a reply', () => {
+  it('is translated; the agent\'s own words are not', () => {
+    setLocalePref('zh-TW');
+    expect(replyText('Agy did not start a chat. Send your message again.')).toBe('Agy 沒有開始對話。請再傳一次訊息。');
+    expect(replyText('Agy did not start.')).toBe('Agy did not start.');
   });
 });

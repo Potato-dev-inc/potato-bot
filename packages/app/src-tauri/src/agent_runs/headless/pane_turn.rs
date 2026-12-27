@@ -58,7 +58,8 @@ pub(super) fn auto_approve_allowed_command(
     let prompt_id = action.get("prompt_id").and_then(serde_json::Value::as_str).unwrap_or_default();
     // One key per prompt occurrence, like every other answer (`pane_prompt::answers`).
     let sent = crate::pane_prompt::answers::answer_once(pane_id, prompt_id, "allow_once", crate::pane_prompt::answers::now_ms(), || {
-        crate::pty::registry::write_input(registry, app, pane_id, &text, true, false, None, crate::pty::WriteOrigin::Answer)
+        let enter = crate::tui::profile_for(&current.agent_type).answer_takes_enter(&text);
+        crate::pty::registry::write_input(registry, app, pane_id, &text, enter, false, None, crate::pty::WriteOrigin::Answer)
     });
     match sent {
         Ok(crate::pane_prompt::answers::Slot::Sent(())) => {}

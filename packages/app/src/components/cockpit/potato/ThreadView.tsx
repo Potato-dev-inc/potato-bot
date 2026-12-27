@@ -30,6 +30,7 @@ import { PANEL_COPY } from '../../../lib/potato-panel';
 import { useDuet } from './HelperAvatar';
 import { FloatingButton } from './ui/FloatingButton';
 import { Glyph } from './ui/Glyph';
+import { StatusPill } from './ui/StatusPill';
 import { Transcript } from './Transcript';
 import { useReadAloud } from './useReadAloud';
 import { useScreenState } from './useScreenState';
@@ -81,7 +82,7 @@ export interface ThreadViewProps {
   companionTransport?: CompanionTransport;
   onCompanionsChanged?: () => void;
   /** Every running agent pane: the bot can use one started with the full New agent flow. */
-  panes?: readonly { id: string; agentType: string; title?: string | null; lane?: string | null }[];
+  panes?: readonly { id: string; agentType: string; title?: string | null; lane?: string | null; status?: string }[];
   /** Opens the New agent page (its folder, separate copy, login and lane choices). */
   onOpenNewAgent?: () => void;
   /** The cockpit: an ACP chat's permission cards and Stop live here, as on its own pane. */
@@ -132,6 +133,8 @@ export function ThreadView(props: ThreadViewProps) {
   const chatPaneId = acpAgentId ? acpPane : companionPaneId;
   const chatLane = panes?.find((p) => p.id === chatPaneId)?.lane ?? null;
   const chatIsAcp = !!acpAgentId || chatLane === 'acp';
+  // A terminal agent's question has no card here: it is answered in the terminal.
+  const asksInTerminal = !chatIsAcp && panes?.find((p) => p.id === chatPaneId)?.status === 'waiting_input';
   const acpState = useAcpChatState(chatPaneId ?? '', chatIsAcp);
   // The engine reports `agents` for a bot whose brain is "through my agents", its own or the default.
   const through = bot.brainState === 'agents';
@@ -261,6 +264,17 @@ export function ThreadView(props: ThreadViewProps) {
                 {told ? t('Instructions sent') : t('Tell this agent about the computer and Vercel')}
               </button>
             </div>
+            {asksInTerminal && (
+              <div className="ck-potato-banner" role="status">
+                <StatusPill tone="strong">{t('Needs you')}</StatusPill>
+                <p className="ck-potato-banner-text">{t("{name}'s agent is waiting for your answer in its terminal.", { name: bot.name })}</p>
+                {onOpenPane && (
+                  <button type="button" className="ck-btn ck-btn--secondary" onClick={() => onOpenPane(chatPaneId)}>
+                    {t('Open terminal')}
+                  </button>
+                )}
+              </div>
+            )}
             <div className="ck-scroll ck-fade-in ck-potato-chat" key={chatPaneId}>
               <SessionChatPanel
                 paneId={chatPaneId}
@@ -330,6 +344,7 @@ export function ThreadView(props: ThreadViewProps) {
         name={bot.name}
         state={bot.brainState}
         lastError={bot.lastError}
+        blocked={bot.pcBlocked}
         limitCents={bot.limitCents}
         onStart={async () => {
           await transport.startBot(bot.id);

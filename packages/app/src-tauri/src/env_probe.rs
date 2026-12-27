@@ -112,7 +112,7 @@ pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     } else {
         vec![String::new()]
     };
-    for dir in std::env::split_paths(&paths) {
+    for dir in std::env::split_paths(&paths).filter(|d| d.is_absolute()) {
         for ext in &extensions {
             let candidate = dir.join(format!("{name}{ext}"));
             if is_file(&candidate) {

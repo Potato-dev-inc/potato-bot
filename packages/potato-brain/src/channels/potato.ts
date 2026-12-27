@@ -119,7 +119,7 @@ export const LIMITS = {
   helperSummary: 1500,
   eventsPerPost: 32,
   postBytes: 64 * 1024,
-  segments: 6,
+  segments: 8,
   segmentChars: 2000,
   queuedEvents: 500,
   handledIds: 200,
@@ -238,15 +238,72 @@ function lastSentenceEnd(window: string): number {
   return at;
 }
 
-/** Reply segments: at most 6, each at most 2000 characters, none empty. A long text is cut on a paragraph or sentence, not mid-word. */
+/** Ends the last piece of an answer too long for all the pieces. The app puts it in Chinese itself. */
+export const CUT_NOTE = "\n\n(The answer was cut. Ask me to go on.)";
+
+/** The code block `text` leaves open: the line that opens it again, and the line that closes it. */
+function openFence(text: string): { open: string; close: string } | null {
+  let fence: { open: string; close: string } | null = null;
+  for (const line of text.split("\n")) {
+    const m = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    const [, indent = "", run = "", info = ""] = m ?? [];
+    // A very long run or indent is no fence anyone writes, and would not leave room for the text.
+    if (!m || indent.length + run.length > 20) continue;
+    if (!fence) {
+      // "```code``` here" is a line of text.
+      if (run[0] === "`" && info.includes("`")) continue;
+      const close = indent + run;
+      fence = { open: close + (info.trim().split(/\s+/)[0] ?? "").slice(0, 30), close };
+    } else if (info.trim() === "" && run.startsWith(fence.close.trimStart())) {
+      fence = null;
+    }
+  }
+  return fence;
+}
+
+/**
+ * Reply segments: at most 8, each at most 2000 characters, none empty. A long text is cut on a paragraph or sentence, not
+ * mid-word, and a code block that is split is closed at the end of a piece and opened again in the next.
+ */
 export function capSegments(segments: string[]): string[] {
+  const max = LIMITS.segmentChars;
   const out: string[] = [];
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     let text = segment.trim();
+    let reopen = "";
     while (text.length > 0 && out.length < LIMITS.segments) {
-      const at = text.length <= LIMITS.segmentChars ? text.length : cutPoint(text, LIMITS.segmentChars);
-      out.push(text.slice(0, at).trim());
-      text = text.slice(at).trim();
+      let spare = reopen.length;
+      let note = "";
+      const last = out.length === LIMITS.segments - 1;
+      const more = segments.slice(index + 1).some((s) => s.trim() !== "");
+      for (;;) {
+        const room = max - spare;
+        const at = text.length <= room ? text.length : cutPoint(text, room);
+        const body = reopen + text.slice(0, at).trimEnd();
+        const fence = openFence(body);
+        // The last piece and there is still text: it says so.
+        if (last && note === "" && (at < text.length || more)) {
+          note = CUT_NOTE;
+          spare += note.length;
+          continue;
+        }
+        const piece = (fence ? `${body}\n${fence.close}` : body) + note;
+        if (piece.length > max) {
+          spare += piece.length - max;
+          continue;
+        }
+        out.push(piece);
+        // Inside code only the line ends go: the indent is part of the code.
+        text = fence ? text.slice(at).replace(/^[\r\n]+/, "") : text.slice(at).trim();
+        reopen = "";
+        if (fence) {
+          const first = text.split("\n", 1)[0] ?? "";
+          // Cut just before the closing line: the block is already closed, so that line is used up.
+          if (first.trim() === fence.close.trim()) text = text.slice(first.length).trim();
+          else reopen = `${fence.open}\n`;
+        }
+        break;
+      }
     }
     if (out.length >= LIMITS.segments) break;
   }
@@ -1281,7 +1338,14 @@ export class PotatoChannel {
       if (segments.length === 0) return null;
       // A handed-over job's result longer than the wire carries says that it was cut.
       const room = LIMITS.segments * LIMITS.segmentChars;
-      if (t.handoff && segments[0] && segments[0].length > room) segments[0] = segments[0].slice(0, room - HANDOFF_CUT_NOTE.length) + HANDOFF_CUT_NOTE;
+      if (t.handoff) {
+        // The app glues these back into one text (space_flow.rs): plain slices, nothing trimmed and no fence lines added.
+        const all = Array.from(segments.join("\n\n"));
+        const chars = all.length > room ? [...all.slice(0, room - HANDOFF_CUT_NOTE.length), ...HANDOFF_CUT_NOTE] : all;
+        const slices: string[] = [];
+        for (let i = 0; i < chars.length; i += LIMITS.segmentChars) slices.push(chars.slice(i, i + LIMITS.segmentChars).join(""));
+        return { segments: slices, kaomoji: result.kaomoji, tone: result.tone };
+      }
       return { segments: capSegments(segments), kaomoji: result.kaomoji, tone: result.tone };
     } catch (err) {
       const code = codeOf(err);

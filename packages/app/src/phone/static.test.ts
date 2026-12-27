@@ -20,6 +20,8 @@ describe('i18n notes', () => {
     expect(noteText('Some line nobody translated.')).toBe('Some line nobody translated.');
     expect(replyText('Half\n\n(Stopped before it finished.)')).toBe('Half\n\n（還沒做完就停了。）');
     expect(replyText('Skipped while paused: x')).toBe('Skipped while paused: x');
+    expect(replyText('Long\n\n(The answer was cut. Ask me to go on.)')).toBe('Long\n\n（回答太長，後面被截掉了。可以請我接著說。）');
+    expect(replyText('Agy was not found on this computer.')).toBe('這台電腦找不到 Agy。');
     setLang('en');
     expect(noteText("Mochi's brain stopped before it answered.")).toBe("Mochi's brain stopped before it answered.");
     expect(replyText('Half\n\n(Stopped before it finished.)')).toBe('Half\n\n(Stopped before it finished.)');

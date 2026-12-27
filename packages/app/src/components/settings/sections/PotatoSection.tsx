@@ -334,6 +334,22 @@ export function makePotatoRows(transport: PotatoTransport = tauriPotatoTransport
         />
       ),
     },
+    {
+      id: 'potato-pc-agents-labs',
+      label: t('Agents on this PC'),
+      hint: t('Let a bot talk through an agent installed on this PC, with your own sign-in.'),
+      keywords: `${KEYWORDS} agent agents this pc computer own plan labs early`,
+      group: 'Labs',
+      labs: { name: t('Agents on this PC'), about: t('An agent on your PC as a bot\'s model.') },
+      render: (env) => (
+        <LabsSwitch
+          label={t('Agents on this PC')}
+          description={t('On: an agent found on this PC can be picked in a bot\'s model menu. Its own tools are off, so it can only talk, and it answers only you.')}
+          checked={env.settings.potato_pc_agents_enabled ?? false}
+          onChange={(value) => void env.patch({ potato_pc_agents_enabled: value })}
+        />
+      ),
+    },
     models,
     {
       id: 'potato-recently-deleted',
@@ -390,7 +406,7 @@ export function makePotatoRows(transport: PotatoTransport = tauriPotatoTransport
     usageRow,
   ];
   // The common choices come first (brain, key, voice, limits), the computer's switches after, Labs last so the group is not split.
-  const order = ['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs'];
+  const order = ['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs', 'potato-pc-agents-labs'];
   return order.map((id) => rows.find((row) => row.id === id)!);
 }
 

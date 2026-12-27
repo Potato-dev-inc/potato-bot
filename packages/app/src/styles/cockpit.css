@@ -504,6 +504,21 @@
 }
 
 /* ---------- main ---------- */
+/* A pane opened from a bot has no sidebar: without this it lands in the 240px sidebar column (29-column terminal). */
+.cockpit > .ck-main:has(> .ck-pane-view) {
+  grid-column: 1 / -1;
+}
+/* And it fills the height: without this the terminal is two rows tall. */
+.cockpit .ck-pane-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cockpit .ck-pane-view > .pm-terminal-stage {
+  flex: 1;
+}
+
 .cockpit .ck-main {
   position: relative;
   min-width: 0;

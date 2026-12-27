@@ -49,15 +49,14 @@ impl TuiProfile for Codex {
         "codex"
     }
 
-    /// Codex's Windows sandbox denies `wsl.exe` (Wsl/Service/CreateInstance/E_ACCESSDENIED), and a
-    /// Potato Bot needs WSL for its own computer. Only a bot's pane asks for these flags; a normal
-    /// Codex pane keeps `workspace-write`.
-    fn wsl_extra_args(&self) -> &'static [&'static str] {
-        if cfg!(windows) {
-            &["--sandbox", "danger-full-access"]
-        } else {
-            &[]
-        }
+    fn asks_question(&self, screen: &str) -> bool {
+        screen::asks_question(screen)
+    }
+
+    /// A bot's Codex asks the person before it leaves its sandbox; a normal pane keeps `never`. The reviewer is
+    /// pinned too: the person's own "Approve for me" setting would let a reviewer model answer instead.
+    fn bot_pane_args(&self) -> &'static [&'static str] {
+        &["--ask-for-approval", "on-request", "-c", "approvals_reviewer=user"]
     }
 
     /// What the screen says when the plan runs out (`limits.toml`, read by `crate::handoff`).
@@ -233,9 +232,18 @@ impl TuiProfile for Codex {
     /// `required_action` had them, `GET /attention` was empty). Gates Puppet Master dismisses itself
     /// (update notice, hooks review) are not waits.
     fn classify_screen(&self, visible_tail: &str) -> Option<crate::pty::status::PaneStatus> {
-        screen::startup_gate(visible_tail)
-            .filter(|gate| gate.dismiss.is_none())
-            .map(|_| crate::pty::status::PaneStatus::WaitingInput)
+        use crate::pty::status::PaneStatus;
+        let gate = screen::startup_gate(visible_tail);
+        let waits = match &gate {
+            Some(gate) => gate.dismiss.is_none(),
+            None => screen::asks_question(visible_tail),
+        };
+        if waits {
+            return Some(PaneStatus::WaitingInput);
+        }
+        // Words in a draft or in a sent message ("1. Yes, ...", "approve") are not a prompt: with the input box
+        // on screen the generic word lists must not read them.
+        (gate.is_none() && screen::shows_input_box(visible_tail)).then_some(PaneStatus::Running)
     }
 
     fn has_prompt_parser(&self) -> bool {
@@ -250,6 +258,10 @@ impl TuiProfile for Codex {
 
     fn prompt_reply(&self, prompt: &serde_json::Value, choice: &str, allow_broad: bool) -> Result<super::Reply, String> {
         prompt::prompt_reply(prompt, choice, allow_broad)
+    }
+
+    fn answer_takes_enter(&self, key: &str) -> bool {
+        !matches!(key, "y" | "a" | "n" | "p" | "\u{1b}")
     }
 
     fn clear_input_sequence(&self) -> Option<&'static str> {

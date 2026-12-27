@@ -13,6 +13,8 @@ pub const HANDOFF_KEY: &str = "potato_handoff_enabled";
 pub const WORKFLOWS_KEY: &str = "potato_workflows_enabled";
 pub const TEMPLATES_KEY: &str = "potato_templates_enabled";
 pub const TEMPLATE_LOCKS_KEY: &str = "potato_template_locks_enabled";
+/// An agent on this PC as a bot's brain (`acp_host.rs`).
+pub const PC_AGENTS_KEY: &str = "potato_pc_agents_enabled";
 
 static LIFE: AtomicBool = AtomicBool::new(false);
 static WATCH: AtomicBool = AtomicBool::new(false);
@@ -20,6 +22,7 @@ static HANDOFF: AtomicBool = AtomicBool::new(false);
 static WORKFLOWS: AtomicBool = AtomicBool::new(false);
 static TEMPLATES: AtomicBool = AtomicBool::new(false);
 static TEMPLATE_LOCKS: AtomicBool = AtomicBool::new(false);
+static PC_AGENTS: AtomicBool = AtomicBool::new(false);
 
 fn flag(public: &Value, key: &str) -> bool {
     super::live::labs_on(public) && public.get(key).and_then(Value::as_bool).unwrap_or(false)
@@ -33,6 +36,7 @@ pub fn apply_settings(public: &Value) {
     WORKFLOWS.store(flag(public, WORKFLOWS_KEY), Ordering::SeqCst);
     TEMPLATES.store(flag(public, TEMPLATES_KEY), Ordering::SeqCst);
     TEMPLATE_LOCKS.store(flag(public, TEMPLATE_LOCKS_KEY), Ordering::SeqCst);
+    PC_AGENTS.store(flag(public, PC_AGENTS_KEY), Ordering::SeqCst);
 }
 
 pub fn life_on() -> bool {
@@ -91,6 +95,21 @@ pub fn set_workflows_for_test(on: bool) {
 #[cfg(test)]
 thread_local! {
     static WORKFLOWS_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+pub fn pc_agents_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = PC_AGENTS_HERE.with(std::cell::Cell::get) {
+        return on;
+    }
+    PC_AGENTS.load(Ordering::SeqCst)
+}
+#[cfg(test)]
+pub fn set_pc_agents_for_test(on: bool) {
+    PC_AGENTS_HERE.with(|here| here.set(Some(on)));
+}
+#[cfg(test)]
+thread_local! {
+    static PC_AGENTS_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 pub fn handoff_on() -> bool {
     HANDOFF.load(Ordering::SeqCst)

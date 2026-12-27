@@ -680,6 +680,7 @@ pub enum InstallError {
     NeedsWindowsFeature,
     /// Windows' Linux feature was turned on, but Windows has not restarted yet, so no distro is registered.
     NeedsRestart,
+    VirtualizationOff,
     /// A distro with this name is already there.
     AlreadyInstalled,
     BadOptions(&'static str),
@@ -695,6 +696,7 @@ impl InstallError {
         match self {
             InstallError::NeedsWindowsFeature => "SANDBOX_NEEDS_LINUX_FEATURE",
             InstallError::NeedsRestart => "SANDBOX_NEEDS_RESTART",
+            InstallError::VirtualizationOff => "SANDBOX_VIRTUALIZATION_OFF",
             InstallError::AlreadyInstalled => "SANDBOX_ALREADY_INSTALLED",
             InstallError::BadOptions(_) => "SANDBOX_BAD_OPTIONS",
             InstallError::GuestFilesMissing => "SANDBOX_GUEST_FILES_MISSING",
@@ -710,6 +712,7 @@ impl InstallError {
             InstallError::NeedsRestart => {
                 "Restart your PC to finish, then come back.".to_string()
             }
+            InstallError::VirtualizationOff => super::VIRTUALIZATION_OFF_TEXT.to_string(),
             InstallError::AlreadyInstalled => "A sandbox with this name is already set up.".to_string(),
             InstallError::BadOptions(why) => format!("These choices cannot be used: {why}."),
             InstallError::GuestFilesMissing => "The sandbox files that ship with the app are missing.".to_string(),
@@ -731,6 +734,15 @@ impl std::error::Error for InstallError {}
 fn step_error(step: Step, error: impl std::fmt::Display) -> InstallError {
     let reason: String = crate::redact::text(&error.to_string()).into_inner().chars().take(200).collect();
     InstallError::Step { step: step.title(), reason }
+}
+
+/// Why the Linux computer cannot start yet.
+fn cannot_start(env: &InstallEnv) -> InstallError {
+    if env.wsl.virtualization_off() {
+        InstallError::VirtualizationOff
+    } else {
+        InstallError::NeedsRestart
+    }
 }
 
 /// What `apply-recipe.py` means by an exit code.
@@ -927,7 +939,7 @@ fn run_steps(
                     match env.wsl.feature_state() {
                         super::wsl::FeatureState::Ready => {}
                         super::wsl::FeatureState::Missing => return Err(InstallError::NeedsWindowsFeature),
-                        super::wsl::FeatureState::RestartPending => return Err(InstallError::NeedsRestart),
+                        super::wsl::FeatureState::RestartPending => return Err(cannot_start(env)),
                     }
                 }
                 Step::CheckFree => match env.wsl.is_installed(name) {
@@ -950,13 +962,13 @@ fn run_steps(
                     // From here on the distro is "set up not finished" until the last step says otherwise.
                     env.records.save(name, &SavedInstall::started(options));
                     *created = true;
-                    create_distro(env, name, &dir, &steps, index, progress).map_err(|e| step_error(step, e))?;
+                    create_distro(env, name, &dir, &steps, index, progress).map_err(|e| if env.wsl.virtualization_off() { InstallError::VirtualizationOff } else { step_error(step, e) })?;
                     // `wsl --install` answers 0 after only turning Windows' Linux feature on: the distro is not
                     // registered until the computer restarts. Check, so the next step does not fail with the
                     // confusing "There is no distribution with the supplied name."
                     match env.wsl.is_installed(name) {
                         Ok(true) => {}
-                        Ok(false) | Err(_) => return Err(InstallError::NeedsRestart),
+                        Ok(false) | Err(_) => return Err(cannot_start(env)),
                     }
                 }
                 Step::CopyGuestFiles => {

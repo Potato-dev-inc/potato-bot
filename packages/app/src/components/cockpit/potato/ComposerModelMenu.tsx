@@ -13,6 +13,7 @@ import {
   currentModelLabel,
   MODEL_CHANGED_EVENT,
   modelMenuItems,
+  pcAgentWarning,
   pickModel,
   tauriBotSettingsTransport,
   type BotOptions,
@@ -261,18 +262,27 @@ ${i.hint ?? ''}`.toLowerCase().includes(needle)) : items;
                     onClick={() => void choose(item)}
                   >
                     <span className="ck-potato-model-rowname">{item.label}</span>
-                    {item.hint && <span className="ck-potato-model-hint">{item.hint}</span>}
                     {on && (
                       <svg className="ck-potato-model-check" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M3.5 8.5l3 3 6-7" />
                       </svg>
                     )}
+                    {/* after the check: the hint takes a whole line, and before it the check would fall to a line of its own */}
+                    {item.hint && <span className="ck-potato-model-hint">{item.hint}</span>}
                   </button>
                 );
               })}
             </div>
           ))}
           </div>
+          {opts.acpAgents
+            ?.filter((a) => a.onPc)
+            .flatMap((a) => pcAgentWarning(a.label))
+            .map((line) => (
+              <p key={line} className="ck-potato-model-empty">
+                {line}
+              </p>
+            ))}
         </div>
       )}
     </div>

@@ -29,6 +29,11 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "tui/declarative/wizard/visible/api.rs",
         "sets CREATE_NO_WINDOW itself on its git probe; same reason as wizard/exec.rs",
     ),
+    (
+        "acp/job.rs",
+        "sets CREATE_NO_WINDOW together with CREATE_SUSPENDED: the helper would replace the flags, and the child must \
+         not run before it is in its job",
+    ),
 ];
 
 /// Needles looked for in shipped code.
@@ -348,7 +353,7 @@ fn exceptions_are_real_and_still_set_the_flag_themselves() {
             // A file that spawns on its own must hide the window on its own.
             let raw = fs::read_to_string(src_dir().join(path)).expect("exception file");
             assert!(
-                raw.contains("creation_flags(0x0800_0000)"),
+                raw.contains("creation_flags(0x0800_0000)") || raw.contains("creation_flags(crate::proc_util::CREATE_NO_WINDOW |"),
                 "{path} starts processes itself but does not set CREATE_NO_WINDOW"
             );
         }

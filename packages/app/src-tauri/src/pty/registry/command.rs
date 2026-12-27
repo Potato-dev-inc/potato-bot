@@ -21,7 +21,14 @@ pub(super) fn build_command(
             return cmd_builder;
         }
     }
-    let (cmd, base_args) = resolve_command(agent);
+    let (cmd, mut base_args) = resolve_command(agent);
+    // An approval policy asked for by the caller (a bot's own pane) takes the place of the agent's default:
+    // Codex refuses the flag twice.
+    if extra_args.iter().any(|arg| arg == "--ask-for-approval") {
+        if let Some(at) = base_args.iter().position(|arg| *arg == "--ask-for-approval") {
+            base_args.drain(at..(at + 2).min(base_args.len()));
+        }
+    }
 
     #[cfg(windows)]
     {

@@ -119,6 +119,14 @@ fn how_word(readiness: Readiness) -> &'static str {
     }
 }
 
+/// The resume arguments, plus the bot flags for a Potato Bot's chat: its terminal asks like its own pane does.
+pub(super) fn terminal_args(agent: &str, mut args: Vec<String>, is_bot: bool) -> Vec<String> {
+    if is_bot {
+        args.extend(crate::tui::profile_for(agent).bot_pane_args().iter().map(|arg| (*arg).to_string()));
+    }
+    args
+}
+
 impl Conversations {
     /// "Open in terminal". `force`: a running turn is stopped first instead of being a reason to ask.
     pub fn open_in_terminal(&self, id: &str, force: bool, panes: &dyn PaneHost) -> Result<HandedOver, HandOverError> {
@@ -128,7 +136,8 @@ impl Conversations {
         }
         let cfg = self.config_for(&record.agent)?;
         let session_id = record.session_id.clone().ok_or(HandOverError::NoSessionYet)?;
-        let extra_args = resume_args_from(&cfg.resume_command, &session_id).ok_or(HandOverError::NoResumeCommand)?;
+        let resume = resume_args_from(&cfg.resume_command, &session_id).ok_or(HandOverError::NoResumeCommand)?;
+        let extra_args = terminal_args(&cfg.id, resume, record.bot_id.is_some());
         let session = self.live_session(id)?;
 
         // 1. No turn running, or stop it on purpose.

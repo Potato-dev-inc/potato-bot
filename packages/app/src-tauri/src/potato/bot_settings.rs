@@ -280,7 +280,11 @@ pub fn always_allows(root: &Path, bot: &str, classes: &[&str]) -> bool {
 pub struct AcpAgentView {
     pub id: String,
     pub label: String,
+    /// For an agent on this PC: it was found here.
     pub setup_done: bool,
+    /// It runs on this PC, not in the bot's computer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on_pc: bool,
 }
 
 /// What the Advanced tab reads in one call. Versions come newest first.
@@ -300,6 +304,8 @@ pub struct BotOptions {
     pub acp_model: Option<AcpModel>,
     /// The agents that can be this bot's brain, and whether each is set up in the computer (filled by the service).
     pub acp_agents: Vec<AcpAgentView>,
+    /// The name of the saved agent, also when it is not in `acp_agents` (its Labs switch is off).
+    pub acp_label: Option<&'static str>,
     pub tools: ToolSwitches,
     pub level: Level,
     /// The sandbox Labs switch is on: the computer switch is shown only then.
@@ -423,6 +429,7 @@ pub fn options_of(settings: &BotSettings, sandbox_on: bool) -> BotOptions {
         anthropic_model: settings.anthropic_model.clone(),
         acp_model: settings.acp_model.clone(),
         acp_agents: Vec::new(),
+        acp_label: None,
         tools: settings.tools,
         level: settings.level,
         sandbox_on,

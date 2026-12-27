@@ -507,3 +507,11 @@ fn after_a_restart_a_conversation_in_a_surviving_terminal_stays_there_and_one_wi
     assert_eq!(app.open_chat(&id).unwrap(), Readiness::Started(StartKind::Loaded));
     app.session(&id).unwrap().close();
 }
+
+#[test]
+fn a_bots_chat_opened_in_a_terminal_still_asks() {
+    let resume = vec!["resume".to_string(), "s1".to_string()];
+    let asks = ["resume", "s1", "--ask-for-approval", "on-request", "-c", "approvals_reviewer=user"];
+    assert_eq!(super::handover::terminal_args("codex", resume.clone(), true), asks);
+    assert_eq!(super::handover::terminal_args("codex", resume.clone(), false), resume);
+}

@@ -132,3 +132,8 @@ export function writeFoldedParents(folded: ReadonlySet<string>): void {
     /* the fold is a convenience; it works without storage */
   }
 }
+
+/** What the Potato Bot page knows about a pane. `status` is what shows "waiting for your answer" in a bot's chat. */
+export function potatoPaneRow(p: { info: { id: string; agent_type: string; title?: string | null; lane?: string | null }; status: string }) {
+  return { id: p.info.id, agentType: p.info.agent_type, title: p.info.title ?? null, lane: p.info.lane ?? null, status: p.status };
+}

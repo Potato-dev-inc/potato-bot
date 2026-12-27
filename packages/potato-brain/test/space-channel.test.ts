@@ -429,12 +429,12 @@ test("what the owner wrote for the bot is in a chat's prompt and never in a job'
 });
 
 test("a result longer than the wire carries says it was cut", async () => {
-  const r = await rig(new Scripted([says("c".repeat(15_000))]));
+  const r = await rig(new Scripted([says("c".repeat(20_000))]));
   try {
     r.bridge.push(jobItem("write a lot"));
     const reply = await r.bridge.waitFor((e) => e["type"] === "reply");
     const text = (reply["segments"] as string[]).join("");
-    assert.equal(text.length, 12_000);
+    assert.equal(text.length, 16_000);
     assert.ok(text.endsWith(HANDOFF_CUT_NOTE.trim()));
   } finally { await r.done(); }
 });
