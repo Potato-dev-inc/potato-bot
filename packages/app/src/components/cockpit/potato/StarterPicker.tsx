@@ -11,6 +11,9 @@ import { useLabsFlag } from './LifeTab';
 import { STARTERS, STARTER_COPY, makeStarterBot, starterMakes, starterNeedsLabs, starterSkippedNote, starterWatchNote, type StarterTemplate, type StarterTransports } from '../../../lib/potato-starters';
 import { TEMPLATE_COPY, type TemplatesTransport } from '../../../lib/potato-templates';
 import { TemplateImportSheet } from './TemplateImportSheet';
+import type { SandboxTransport } from '../../../lib/potato-sandbox';
+import { useSandbox } from '../../settings/sandbox/useSandbox';
+import { phaseOf } from './Welcome';
 import '../../../styles/cockpit-potato-starters.css';
 
 export interface StarterPickerProps {
@@ -21,6 +24,8 @@ export interface StarterPickerProps {
   labs?: { lifeOn: boolean; watchOn: boolean };
   /** Opens the computer's set-up wizard. Absent: the set-up button is not drawn. */
   onSetUpComputer?: () => void;
+  /** The computer's status: a card says nothing about a computer that is ready. Absent: the note and button always show. */
+  sandbox?: SandboxTransport;
   /** Opens the old setup sheet (a custom agent, persona and folder). */
   onSetUpByHand: () => void;
   /** Opens "Move bots" (a bot file, ChatGPT or Claude, a backup). Absent: the button is not drawn. */
@@ -33,7 +38,30 @@ export interface StarterPickerProps {
   thinkerBotId?: string;
 }
 
-export function StarterPicker({ transports, onMade, onSetUpComputer, onSetUpByHand, onMove, onClose, paused, templates, thinkerBotId, labs }: StarterPickerProps) {
+function ComputerNote({ onSetUp }: { onSetUp?: () => void }) {
+  return (
+    <p className="ck-potato-starter-note">
+      {STARTER_COPY.needsComputer}
+      {onSetUp && (
+        <button type="button" className="ck-btn ck-btn--plain ck-btn--sm ck-potato-starter-setup" onClick={onSetUp}>
+          {COMPUTER_COPY.setUpButton}
+        </button>
+      )}
+    </p>
+  );
+}
+
+function ComputerStatusNote({ sandbox, onSetUp }: { sandbox: SandboxTransport; onSetUp?: () => void }) {
+  const { view, failed } = useSandbox(sandbox);
+  if (!view) return failed ? <ComputerNote onSetUp={onSetUp} /> : null;
+  const phase = phaseOf(view);
+  if (phase === 'done') return null;
+  if (phase === 'setting') return <p className="ck-potato-starter-note">{t("The helper's computer is being set up.")}</p>;
+  // Set up but it did not start: nothing to set up again (the Computer tab has Start).
+  return <ComputerNote onSetUp={phase === 'broken' ? undefined : onSetUp} />;
+}
+
+export function StarterPicker({ transports, onMade, onSetUpComputer, onSetUpByHand, onMove, onClose, paused, templates, thinkerBotId, labs, sandbox }: StarterPickerProps) {
   const lifeFlag = useLabsFlag('potato_life_enabled');
   const watchFlag = useLabsFlag('potato_watch_enabled');
   const flags = labs ?? { lifeOn: lifeFlag, watchOn: watchFlag };
@@ -97,16 +125,8 @@ export function StarterPicker({ transports, onMade, onSetUpComputer, onSetUpByHa
               <h3 className="ck-potato-starter-name">{t(starter.name)}</h3>
               <p className="ck-potato-starter-doing">{t(starter.doing)}</p>
               {starterNeedsLabs(starter, flags) && <p className="ck-potato-starter-note">{starterNeedsLabs(starter, flags)}</p>}
-              {starter.needsComputer && (
-                <p className="ck-potato-starter-note">
-                  {STARTER_COPY.needsComputer}
-                  {onSetUpComputer && (
-                    <button type="button" className="ck-btn ck-btn--plain ck-btn--sm ck-potato-starter-setup" onClick={onSetUpComputer}>
-                      {COMPUTER_COPY.setUpButton}
-                    </button>
-                  )}
-                </p>
-              )}
+              {starter.needsComputer &&
+                (sandbox ? <ComputerStatusNote sandbox={sandbox} onSetUp={onSetUpComputer} /> : <ComputerNote onSetUp={onSetUpComputer} />)}
               <button
                 type="button"
                 className="ck-btn ck-btn--secondary ck-potato-starter-make"

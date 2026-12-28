@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::acp::brains::{self, BrainAgent};
-use crate::potato::{acp_host, key_relay, labs, providers};
+use crate::potato::{acp_host, bot_tools_link, cards, key_relay, labs, providers};
 use crate::potato::acp_brain::{self, AcpChild, Config, Limits, Opener, Port, Relay};
 use crate::potato::sandbox::acp_open::{Pipes, Start};
 use crate::potato::sandbox::Sandbox;
@@ -47,7 +47,8 @@ pub fn mark_setup(root: &Path, agent: &str, done: bool) {
     }
 }
 
-struct ServicePort(Arc<Service>);
+/// The service, and (an agent on this PC) the names of the tools this run has.
+struct ServicePort(Arc<Service>, Vec<String>);
 
 impl Port for ServicePort {
     fn inbox_poll(&self, bot: &str, at: u64) -> Value {
@@ -71,6 +72,10 @@ impl Port for ServicePort {
         self.0.pc_lock_failed(bot, agent);
     }
 
+    fn card_open(&self, bot: &str) -> bool {
+        cards::load(&self.0.root, bot).cards.iter().any(|c| c.state == cards::State::Open)
+    }
+
     fn first_prompt(&self, bot: &str, message_id: &str, text: &str) -> String {
         let Ok(own) = bot_settings::load(&self.0.root, bot) else { return text.to_string() };
         // The first prompt of a new run leaves an agent on this PC without its older replies: the screen says so.
@@ -80,7 +85,7 @@ impl Port for ServicePort {
                 self.note(bot, &format!("{} can't see its earlier replies here.", agent.label));
             }
         }
-        self.0.agent_prompt(bot, &self.0.name_of(bot), &own, message_id, text)
+        self.0.agent_prompt(bot, &self.0.name_of(bot), &own, message_id, text, &self.1)
     }
 }
 
@@ -250,7 +255,7 @@ impl Service {
             return Err(Some(Blocked::NeedsAgent));
         }
         if agent.pc.is_some() {
-            return self.start_pc_brain(bot, agent);
+            return self.start_pc_brain(bot, agent, own);
         }
         let port = self.port.lock().clone().ok_or(Some(Blocked::NeedsAgent))?;
         let forward = self.host.relay_forward();
@@ -274,7 +279,7 @@ impl Service {
             wanted_model,
             script: crate::potato::acp_launch::launch_script(bot, "node", agent.entry),
             cwd: crate::potato::custom_agents::AGENT_HOME.to_string(),
-            port: Arc::new(ServicePort(me)),
+            port: Arc::new(ServicePort(me, Vec::new())),
             opener: Arc::new(SandboxOpener { sandbox: port.sandbox.clone(), forward }),
             relay,
             limits: Limits::default(),
@@ -298,19 +303,41 @@ impl Service {
         }
     }
 
-    fn start_pc_brain(&self, bot: &str, agent: &'static BrainAgent) -> std::result::Result<Box<dyn Child>, Option<Blocked>> {
+    /// The bot's tools for an agent on this PC, when it has a computer for them to act in.
+    fn pc_tools(&self, agent: &'static BrainAgent, own: &BotSettings) -> (Option<bot_tools_link::ToolServer>, Vec<Value>) {
+        let host = self.pc_host.lock().clone();
+        let server = host.tool_server(agent).filter(|_| self.sandbox_offered());
+        let tools = server.as_ref().map(|_| bot_tools_link::offered(&tool_specs(), &own.tools, own.pc_outside_tools)).unwrap_or_default();
+        (server, tools)
+    }
+
+    /// What a run of an agent on this PC is fixed to from its start: its tools, its model and how much it asks. A run made with
+    /// something else is replaced before the next message. (Its instructions and name go with every message.)
+    pub(super) fn pc_fixed(&self, bot: &str, agent: &'static BrainAgent) -> String {
+        let own = bot_settings::load(&self.root, bot).unwrap_or_default();
+        let tools: Vec<String> = self.pc_tools(agent, &own).1.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
+        let model = bot_settings::saved_acp_model(&self.root, bot).filter(|m| m.agent == agent.id).map(|m| m.model);
+        format!("{:?}", (agent.id, tools, model, super::super::risk::level_for(&self.root, bot)))
+    }
+
+    fn start_pc_brain(&self, bot: &str, agent: &'static BrainAgent, own: &BotSettings) -> std::result::Result<Box<dyn Child>, Option<Blocked>> {
         let me = self.me.upgrade().ok_or(None)?;
         // a new empty folder for every start: what was left in an old one is not read again
         let work = acp_host::work_dir(&self.root, bot).join(uuid::Uuid::new_v4().to_string());
+        let (server, tools) = self.pc_tools(agent, own);
+        let host = self.pc_host.lock().clone();
+        // as the agent will call them
+        let before = agent.pc.as_ref().and_then(|pc| pc.tools.as_ref()).map_or("", |t| t.prefix);
+        let names = tools.iter().filter_map(|t| t["name"].as_str()).map(|n| format!("{before}{}{n}", bot_tools_link::PREFIX)).collect();
         let cfg = Config {
             bot: bot.to_string(),
             agent,
-            tools: Value::Array(Vec::new()),
+            tools: Value::Array(tools),
             wanted_model: bot_settings::saved_acp_model(&self.root, bot).filter(|m| m.agent == agent.id).map(|m| m.model),
             script: String::new(),
             cwd: work.to_string_lossy().into_owned(),
-            port: Arc::new(ServicePort(me)),
-            opener: self.pc_host.lock().clone().opener(agent, &work),
+            port: Arc::new(ServicePort(me, names)),
+            opener: host.opener(agent, &work, server),
             relay: Arc::new(acp_host::NoKey),
             limits: Limits::default(),
             on_exit: Box::new(|| {}),
@@ -322,6 +349,21 @@ impl Service {
                 Err(None)
             }
         }
+    }
+
+    /// The bot's switch for the tools that bring in outside text, for an agent on this PC. A running agent is stopped.
+    pub fn set_pc_outside_tools(&self, bot: &str, on: bool) -> Result<BotSettings> {
+        self.require_bot(bot)?;
+        let before = bot_settings::load(&self.root, bot)?.pc_outside_tools;
+        let saved = bot_settings::update(&self.root, bot, |s| {
+            s.pc_outside_tools = on;
+            Ok(())
+        })?;
+        if before != on {
+            self.stop_bot(bot);
+        }
+        self.host.changed(bot);
+        Ok(saved)
     }
 
     /// Picks an agent brain for the bot (`None`: back to the default brain). Only listed agents are accepted.

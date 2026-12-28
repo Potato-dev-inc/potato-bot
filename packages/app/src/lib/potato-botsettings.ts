@@ -83,9 +83,12 @@ export interface AcpAgentChoice {
   onPc?: boolean;
 }
 
+/** The one line in the composer's model menu, which has little room; Advanced shows the whole text. */
+export const pcAgentLine = (agent: string): string => t('{agent} runs on this PC, on your own plan.', { agent });
+
 /** What the person reads where an agent on this PC is picked. */
 export const pcAgentWarning = (agent: string): string[] => [
-  t('{agent} runs on this PC with your own sign-in. In this chat its own tools are off, so it can only talk. It answers only you.', { agent }),
+  t("{agent} runs on this PC with your own sign-in. Its own tools are off. If this bot has a computer it may use, it can use the bot's tools there, never on this PC; without one it can only talk. It answers only you.", { agent }),
   t('It uses your own {agent} plan, so it is not counted in this bot\'s cost or daily limit.', { agent }),
 ];
 
@@ -107,6 +110,8 @@ export interface BotOptions {
   /** `ask_when_risky` unless the owner chose otherwise. */
   level: BotLevel;
   sandboxOn: boolean;
+  /** For an agent on this PC: the tools that can bring in outside text are on. Absent or false: files only. */
+  pcOutsideTools?: boolean;
   instructions: string;
   versions: InstructionVersion[];
   /** The saved Always allow rules, oldest first. */
@@ -140,6 +145,8 @@ export interface BotSettingsTransport {
   /** The Claude tier this bot uses on either Claude brain. `null` goes back to the default in Settings. */
   setClaudeModel(botId: string, model: string | null): Promise<BotOptions>;
   setTools(botId: string, tools: ToolSwitches): Promise<BotOptions>;
+  /** For an agent on this PC: terminal, browser, screen and reading files in the bot's computer. */
+  setPcOutsideTools(botId: string, on: boolean): Promise<BotOptions>;
   setLevel(botId: string, level: BotLevel): Promise<BotOptions>;
   /** Saves the limit on the sites the bot's web tools open. An invalid site rejects with a plain sentence and saves nothing. */
   setSites(botId: string, limit: SiteLimit): Promise<BotOptions>;
@@ -164,6 +171,7 @@ export const tauriBotSettingsTransport: BotSettingsTransport = {
   setGoModel: (botId, model) => invoke<BotOptions>('potato_bot_go_model_set', { botId, model }),
   setClaudeModel: (botId, model) => invoke<BotOptions>('potato_bot_claude_model_set', { botId, model }),
   setTools: (botId, tools) => invoke<BotOptions>('potato_bot_tools_set', { botId, tools }),
+  setPcOutsideTools: (botId, on) => invoke<BotOptions>('potato_bot_pc_outside_tools_set', { botId, on }),
   setLevel: (botId, level) => invoke<BotOptions>('potato_bot_level_set', { botId, level }),
   setSites: (botId, limit) => invoke<BotOptions>('potato_bot_sites_set', { botId, enabled: limit.enabled, sites: limit.sites }),
   removeAlways: (botId, cls) => invoke<BotOptions>('potato_bot_always_remove', { botId, class: cls }),
@@ -456,6 +464,11 @@ export function fakeBotSettingsTransport(seed: FakeBotSettingsSeed = {}): FakeBo
     setTools: (botId, tools) =>
       run('setTools', [botId, tools], () => {
         state.tools = { ...tools };
+        return snapshot();
+      }),
+    setPcOutsideTools: (botId, on) =>
+      run('setPcOutsideTools', [botId, on], () => {
+        state.pcOutsideTools = on;
         return snapshot();
       }),
     setLevel: (botId, level) =>

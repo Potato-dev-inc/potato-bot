@@ -310,6 +310,7 @@ pub fn run() {
             commands::potato_bot_start,
             commands::potato_bot_stop,
             commands::potato_bot_tools_set,
+            commands::potato_bot_pc_outside_tools_set,
             commands::potato_bot_level_set,
             commands::potato_bot_sites_set,
             commands::potato_agents_get,
@@ -636,6 +637,8 @@ pub fn run() {
             potato::sandbox_host::set_app(app.handle().clone());
             #[cfg(not(test))]
             potato::sidecar::set_bundled_node(potato::resource_dirs::installed(app.handle(), "node", "node.exe").map(|dir| dir.join("node.exe")));
+            #[cfg(not(test))]
+            potato::bot_tools_link::set_script(potato::resource_dirs::installed(app.handle(), "potato-bot-tools-mcp", "server.mjs").map(|dir| dir.join("server.mjs")));
             potato::sandbox_host::startup_diag();
             potato::no_sleep::recompute(Some(app.handle()));
             commands::startup_probe(app.handle().clone());

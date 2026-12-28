@@ -13,6 +13,16 @@ describe('i18n notes', () => {
   it('the phone knows the same notes as the desktop', () => {
     expect(Object.fromEntries(NOTES)).toEqual(ZH_TW_POTATO_NOTES);
   });
+  it('the reasons on cards are translated on the phone and the PC, also two risks at once', () => {
+    const why = 'This command pushes to a remote and changes something in its computer.';
+    setLang('zh');
+    expect(noteText(why)).toBe('這個指令會推送到遠端，也會更動它電腦裡的東西。');
+    expect(noteText('This command reads from your Gmail account.')).toBe('這個指令會讀取你的 Gmail 帳號。');
+    expect(noteText('This is a free sentence.')).toBe('This is a free sentence.');
+    expect(noteText('Goal: tidy. 2 steps were finished. Keep going gives it 2 hours more.')).toBe('目標：tidy。已完成 2 步。按「繼續」會再給它 2 小時。');
+    setLang('en');
+    expect(noteText(why)).toBe(why);
+  });
   it('a Traditional Chinese phone shows notes in Chinese and leaves English and unknown lines alone', () => {
     setLang('zh');
     expect(noteText("Mochi's brain stopped before it answered.")).toBe('Mochi 的大腦在回答之前就停了。');

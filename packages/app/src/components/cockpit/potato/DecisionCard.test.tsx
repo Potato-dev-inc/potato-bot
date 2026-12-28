@@ -41,6 +41,24 @@ describe('DecisionCard: approval', () => {
     expect(buttons()).toEqual(['Allow once', 'Allow for this job', 'Deny']);
   });
 
+  it('shows every line of the command and the folder', () => {
+    act(() => root.render(approval({ text: 'git push origin main\nrm -rf x', card: { kind: 'approval', why: 'x', choices: [], folder: '/tmp/w' } })));
+    expect(host.querySelector('code')?.textContent).toBe('git push origin main\nrm -rf x');
+    expect(host.textContent).toContain('In the folder /tmp/w');
+  });
+
+  it('says there is more when the command is long, and not for a short one', () => {
+    act(() => root.render(approval({ text: Array(12).fill('echo hi').join('\n') })));
+    expect(host.textContent).toContain('Long command, 12 lines.');
+    act(() => root.render(approval()));
+    expect(host.textContent).not.toContain('Long command');
+  });
+
+  it('hides "Allow for this job" where it cannot work', () => {
+    act(() => root.render(approval({ card: { kind: 'approval', why: 'x', choices: [], noJobAllow: true } })));
+    expect(buttons()).toEqual(['Allow once', 'Deny']);
+  });
+
   it('sends allow_once, allow_job and deny for the matching buttons', async () => {
     const onAnswer = vi.fn(() => Promise.resolve());
     await act(async () => root.render(approval({ onAnswer })));

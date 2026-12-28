@@ -36,7 +36,7 @@ describe('notes in Traditional Chinese', () => {
       // Kept on purpose for cards saved before the wording changed; Rust no longer writes it.
       if (key === 'From a {app} notification. If you press No: {todo}') continue;
       // The longest fixed piece of the sentence must be in the Rust source (the changing parts are {} or {name} there).
-      const fixed = key.split(/\{\w+\}|(?<=\.) /).sort((a, b) => b.length - a.length)[0];
+      const fixed = key.replace('{url} - ', '').split(/\{\w+\}|(?<=\.) /).sort((a, b) => b.length - a.length)[0];
       // Some notes are put together from several pieces in Rust; those are checked by their longest whole piece.
       expect(source.includes(fixed), `${key} -> ${JSON.stringify(fixed)}`).toBe(true);
     }

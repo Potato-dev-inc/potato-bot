@@ -394,6 +394,31 @@ fn a_fill_first_stops_the_pm_users_other_programs_as_root_and_refuses_when_that_
 }
 
 #[test]
+fn a_terminal_command_runs_as_a_session_with_a_limit_and_stop_kills_it_by_its_tag() {
+    use std::time::Duration;
+    let rig = rig(false, 0);
+    rig.sandbox.install(&InstallOptions::new(SandboxName::main(), Desktop::Xfce), &mut |_| {}).unwrap();
+    rig.sandbox.start().unwrap();
+    rig.sandbox.shell("sleep 1", None, Duration::from_secs(30)).unwrap();
+    let ran = rig.guest.calls().into_iter().rev().find(|c| c.args.iter().any(|a| a == "/usr/bin/setsid")).expect("the command");
+    let at = ran.args.iter().position(|a| a == "/usr/bin/setsid").unwrap();
+    let words: Vec<&str> = ran.args[at..].iter().map(String::as_str).collect();
+    assert_eq!(&words[..7], ["/usr/bin/setsid", "--wait", "/usr/bin/timeout", "-s", "KILL", "35", "/bin/sh"]);
+    let killed = |tag: &str| rig.guest.calls().iter().any(|c| c.stdin.as_deref().is_some_and(|s| String::from_utf8_lossy(s).contains(tag)));
+    // a finished command is not looked for
+    rig.sandbox.end_commands("");
+    assert!(!killed(words[words.len() - 1]));
+    let running = rig.sandbox.running.add();
+    rig.sandbox.end_commands("");
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !killed(&running.tag) {
+        assert!(std::time::Instant::now() < until, "no kill");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(running.stopped());
+}
+
+#[test]
 fn the_sign_in_card_can_fill_only_where_chrome_and_the_page_tool_are() {
     let rig = rig(false, 0);
     rig.sandbox.install(&InstallOptions::new(SandboxName::main(), Desktop::Xfce), &mut |_| {}).unwrap();

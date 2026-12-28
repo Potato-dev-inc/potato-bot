@@ -258,6 +258,8 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
             }
             let session_id = format!("fake-{}-{}", std::process::id(), chrono_nanos());
             shared.remember(&session_id);
+            // the tool servers it was given: a test plays them
+            let _ = std::fs::write(shared.store.join("mcp"), params["mcpServers"].to_string());
             if shared.opts.flag("grandchild", false) {
                 spawn_grandchild(&shared.store);
             }

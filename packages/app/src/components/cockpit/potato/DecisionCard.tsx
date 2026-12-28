@@ -46,6 +46,9 @@ export function answeredLine(answer: string, choices: readonly string[]): string
 /** The row of Settings > Potato Bot that opens Connectors. */
 export const CONNECTORS_ROW_ID = 'potato-connectors';
 
+/** Likely taller than the command box, which then scrolls. */
+const isLong = (text: string) => text.length > 400 || text.split('\n').length > 8;
+
 export interface DecisionCardProps {
   /** The bot's name, for the approval's title. */
   botName: string;
@@ -111,9 +114,11 @@ export function DecisionCard({ botName, card, text, answer, answeredAt, onAnswer
           <button type="button" className="ck-btn ck-btn--primary" disabled={busy} onClick={() => void send('allow_once')}>
             {DECISION_COPY.allowOnce}
           </button>
-          <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => void send('allow_job')}>
-            {DECISION_COPY.allowJob}
-          </button>
+          {!card.noJobAllow && (
+            <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => void send('allow_job')}>
+              {DECISION_COPY.allowJob}
+            </button>
+          )}
           {card.canAlwaysAllow && onAlwaysAllow && (
             <button type="button" className="ck-btn ck-btn--secondary" disabled={busy} onClick={() => void run(onAlwaysAllow, 'always_allow')}>
               {DECISION_COPY.alwaysAllow}
@@ -151,8 +156,11 @@ export function DecisionCard({ botName, card, text, answer, answeredAt, onAnswer
         <>
           <p className="ck-potato-card-title">{t('{name} needs your OK to run:', { name: botName })}</p>
           <p className="ck-potato-decision-action">
-            <code>{text}</code>
+            {/* focusable: a long command scrolls, also by keyboard */}
+            <code tabIndex={0}>{text}</code>
           </p>
+          {isLong(text) && <p className="ck-sub ck-potato-card-fact">{text.includes('\n') ? t('Long command, {n} lines. Scroll in the box to read all of it.', { n: text.split('\n').length }) : t('Long command, 1 line. Scroll in the box to read all of it.')}</p>}
+          {card.folder && <p className="ck-sub ck-potato-card-fact">{t('In the folder {folder}', { folder: card.folder })}</p>}
         </>
       ) : (
         <p className="ck-potato-card-title">{noteText(text)}</p>

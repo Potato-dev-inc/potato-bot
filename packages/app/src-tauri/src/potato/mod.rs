@@ -18,6 +18,7 @@
 //!   "notify me" per bot); commands in `commands/potato_panel.rs`
 //! - `bot_settings`: a bot's own talk brain, instructions with their history, tool switches, delete and export
 //!   (one file per bot; the Advanced tab's commands are in `commands/potato_bot_settings.rs`)
+//! - `bot_tools_link`: the bot's tools for an agent on this PC (the local route its tool server calls, and the run's token)
 //! - `routines`: prompts a bot runs on a schedule (`routines.json`), the 30 s tick that sends the due ones
 //! - `artifacts`: the files a bot made or received (versions by name, previews, "Save as file", download, delete)
 //! - `cost`: pricing the tokens the brain reports and judging them against the daily limit
@@ -57,6 +58,7 @@ pub mod acp_brain;
 pub mod acp_host;
 pub mod acp_launch;
 pub mod bot_settings;
+pub mod bot_tools_link;
 pub mod anthropic_cli;
 pub mod custom_agents;
 pub mod key_relay;
@@ -158,6 +160,10 @@ mod acp_brain_tests;
 mod acp_host_tests;
 #[cfg(test)]
 mod acp_launch_tests;
+#[cfg(test)]
+mod acp_tools_tests;
+#[cfg(all(test, windows))]
+mod acp_real_tests;
 #[cfg(test)]
 mod custom_agents_tests;
 #[cfg(test)]

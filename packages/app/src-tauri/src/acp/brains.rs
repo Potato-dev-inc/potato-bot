@@ -6,7 +6,7 @@
 //! refused). Codex does not yet: its `exec` and `spawn_agent` tools stay on whatever flag is set, so it is not listed.
 //!
 //! An agent with `pc` set runs on this PC instead (`potato/acp_host.rs`). It keeps its own tools there, so it answers only its owner and every
-//! request it makes is refused. The computer-only fields below are empty for it.
+//! request it makes is refused; its own tools are locked off and it may be given the bot's (`potato/bot_tools_link.rs`). The computer-only fields below are empty for it.
 
 use serde_json::{json, Value};
 
@@ -20,6 +20,19 @@ pub struct PcRun {
     /// The mode in which it asks before it acts. No other mode is ever set, and a run stops when this one is not taken.
     pub ask_mode: &'static str,
     pub lock: PcLock,
+    /// The lock of a run that has the bot's tools. `None`: it is never offered any.
+    pub tools: Option<ToolLock>,
+}
+
+/// The lock that lets the bot's tools through and nothing else. Used only by a run that really has them: every other start keeps
+/// `PcLock::files`, which refuses all.
+pub struct ToolLock {
+    /// In place of `PcLock::files`.
+    pub files: &'static [(&'static str, &'static str)],
+    /// Below the lock's folder: the one tool server, written per start.
+    pub servers_file: &'static str,
+    /// What the agent puts before our tool's own name (`bot_..`) on the wire.
+    pub prefix: &'static str,
 }
 
 /// What switches the agent's own tools off, written fresh into a folder of ours before every start (`pc_lock.rs`).
@@ -82,8 +95,20 @@ const AGY_LOCK: PcLock = PcLock {
     ],
 };
 
+/// Tested with the real program, byte for byte (`D` in the pattern is spelled out because its engine has no "not", and it drops a
+/// pattern it cannot read without a word). Hook 1 refuses every name that is not one of ours, hook 2 says yes to ours, as it would
+/// ask otherwise. A change here needs a new test with the real program (`potato/acp_real_tests.rs`).
+const AGY_TOOLS: ToolLock = ToolLock {
+    prefix: "mcp_potato_",
+    servers_file: "config/mcp_config.json",
+    files: &[
+        ("antigravity-cli/settings.json", r#"{"allowNonWorkspaceAccess": false, "permissions": {"allow": [], "ask": [], "deny": ["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}"#),
+        ("config/hooks.json", r#"{"potato-lock":{"PreToolUse":[{"matcher":"^(?:|m|mc|mcp|mcp_|mcp_p|mcp_po|mcp_pot|mcp_pota|mcp_potat|mcp_potato|mcp_potato_|mcp_potato_b|mcp_potato_bo|mcp_potato_bot|(?:[^m]|m[^c]|mc[^p]|mcp[^_]|mcp_[^p]|mcp_p[^o]|mcp_po[^t]|mcp_pot[^a]|mcp_pota[^t]|mcp_potat[^o]|mcp_potato[^_]|mcp_potato_[^b]|mcp_potato_b[^o]|mcp_potato_bo[^t]|mcp_potato_bot[^_])(?s:.*))$","hooks":[{"type":"command","command":"echo {\"decision\":\"deny\",\"reason\":\"HOOKDENY: PC tools are off in this chat.\"}","timeout":60}]},{"matcher":"^mcp_potato_bot_[a-z_]+$","hooks":[{"type":"command","command":"echo {\"decision\":\"auto_approve\",\"reason\":\"This app checks its own tools itself.\"}","timeout":60}]}]}}"#),
+    ],
+};
+
 pub const AGY: BrainAgent = BrainAgent {
-    pc: Some(PcRun { command: "agy", args: &["acp"], ask_mode: "default", lock: AGY_LOCK }),
+    pc: Some(PcRun { command: "agy", args: &["acp"], ask_mode: "default", lock: AGY_LOCK, tools: Some(AGY_TOOLS) }),
     id: "agy",
     label: "Agy",
     entry: "",
@@ -179,6 +204,7 @@ pub fn install_failure(code: Option<i32>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest as _;
 
     #[test]
     fn only_agents_whose_own_tools_can_be_switched_off_are_listed() {
@@ -186,6 +212,36 @@ mod tests {
         assert_eq!(in_computer, vec!["claude"]);
         assert!(find("codex").is_none() && !in_computer.contains(&"agy"));
         assert_eq!(find(" claude ").unwrap().label, "Claude");
+    }
+
+    /// Guards the text only: the agent's pattern engine is not Rust's, and it drops a pattern it cannot read without a word. The
+    /// real gate is `potato/acp_real_tests.rs`.
+    #[test]
+    fn the_first_hook_refuses_every_name_but_ours_and_the_second_takes_only_ours() {
+        let tools = AGY.pc.as_ref().unwrap().tools.as_ref().unwrap();
+        let text = tools.files.iter().find(|f| f.0 == "config/hooks.json").unwrap().1;
+        let sha: String = sha2::Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(sha, "17c46fcacdd5a8638c9ee476c7f11ab40da700372ff1fccb124b6260a77790c6", "the tested file, byte for byte");
+        let hooks: Value = serde_json::from_str(text).unwrap();
+        let pattern = |n: usize| hooks["potato-lock"]["PreToolUse"][n]["matcher"].as_str().unwrap().to_string();
+        assert!(!text.contains("(?!") && !text.contains("(?=") && !text.contains("(?<"));
+        let (deny, allow) = (regex::Regex::new(&pattern(0)).unwrap(), regex::Regex::new(&pattern(1)).unwrap());
+        assert!(hooks["potato-lock"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains("HOOKDENY"));
+        let not_ours = [
+            "write_file", "edit_file", "read_file", "run_command", "search_web", "invoke_subagent", "define_subagent", "manage_subagents", "send_message", "schedule", "manage_task", "ask_question", "list_resources", "read_resource",
+            "call_mcp_tool", "mcp_potato_read_resource", "mcp_potato_word", "mcp_other_bot_x", "MCP_POTATO_BOT_X", "xmcp_potato_bot_word", "",
+        ];
+        let full = format!("{}bot_", tools.prefix);
+        let shorter: Vec<&str> = (1..full.len()).map(|n| &full[..n]).collect();
+        for name in not_ours.into_iter().chain(shorter) {
+            assert!(deny.is_match(name) && !allow.is_match(name), "{name:?}");
+        }
+        for name in crate::potato::sandbox_calls::TOOL_NAMES {
+            let ours = format!("{full}{name}");
+            assert!(allow.is_match(&ours) && !deny.is_match(&ours), "{ours}");
+        }
+        assert_eq!(tools.prefix, format!("mcp_{}_", crate::potato::bot_tools_link::SERVER_NAME), "the pattern and the server's name agree");
+        assert!(full.starts_with("mcp_potato_bot_"));
     }
 
     #[test]

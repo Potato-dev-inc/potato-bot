@@ -344,7 +344,7 @@ export function makePotatoRows(transport: PotatoTransport = tauriPotatoTransport
       render: (env) => (
         <LabsSwitch
           label={t('Agents on this PC')}
-          description={t('On: an agent found on this PC can be picked in a bot\'s model menu. Its own tools are off, so it can only talk, and it answers only you.')}
+          description={t("On: an agent found on this PC can be picked in a bot's model menu. Its own tools are off. It can use only the bot's tools, in the bot's own computer, or just talk if the bot has none. It answers only you.")}
           checked={env.settings.potato_pc_agents_enabled ?? false}
           onChange={(value) => void env.patch({ potato_pc_agents_enabled: value })}
         />

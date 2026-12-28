@@ -14,6 +14,7 @@ import type { AgentsTransport } from '../../../lib/potato-agents';
 import { AdvancedBot } from './AdvancedBot';
 import { AdvancedInstructions } from './AdvancedInstructions';
 import { AdvancedModel } from './AdvancedModel';
+import { AdvancedPcTools } from './AdvancedPcTools';
 import { AdvancedName } from './AdvancedName';
 import { AdvancedSites } from './AdvancedSites';
 import { AdvancedTools } from './AdvancedTools';
@@ -152,7 +153,8 @@ export function AdvancedTab({ bot, defaultBrain = 'deepseek', transport = tauriB
         agentsTransport={agentsTransport}
       />
       <h3 className="ck-potato-adv-group">{t('What it may do')}</h3>
-      {/* an agent on this PC has none of these tools */}
+      {bot.pcAgent && options.sandboxOn && <AdvancedPcTools on={options.pcOutsideTools ?? false} onChange={(on) => void apply(() => transport.setPcOutsideTools(bot.id, on))} />}
+      {/* an agent on this PC has its own switch instead */}
       {!bot.pcAgent && (
         <AdvancedTools
           tools={options.tools}

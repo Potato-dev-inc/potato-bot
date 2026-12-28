@@ -134,6 +134,8 @@ impl Service {
         tracing::info!(%bot, card = %card_id, source, "card answered");
         self.log_note(bot, &format!("card answered: {card_id} source={source}"));
         let now = self.host.now_ms();
+        // An agent on this PC has nothing to remember for a job (and its yes must reach it): the same button is Allow once.
+        let answer = if answer.trim() == "allow_job" && self.pc_agent(bot).is_some() { "allow_once" } else { answer };
         if self.raise_is_pointless(bot, card_id, answer, now) {
             return Err(StoreError::new(cards::BAD_ANSWER, "Already at the highest limit. Stop the job, or wait until tomorrow."));
         }
@@ -312,7 +314,23 @@ impl Service {
             JobEffect::None => {
                 // Stop for a Keep going card with no job is not a turn; every other answer tells the bot.
                 if done.card.keep_going.is_none() {
-                    match self.send_as(bot, &done.decision, Origin::Answer) {
+                    // An agent on this PC takes no card's words (they can carry outside text). An approval of its own call is told in
+                    // fixed words of the app, with what the card showed marked as data: two cards can be open, and the agent may
+                    // have been restarted since it asked.
+                    let approval = self.pc_agent(bot).is_some() && done.card.kind == Kind::Approval && done.card.command_hash.is_some() && done.card.conversation == store::app_conversation(bot);
+                    let told = |words: &str| {
+                        let mut shown = json!({ "card": done.card.action });
+                        if let Some(folder) = &done.card.folder {
+                            shown["folder"] = json!(folder);
+                        }
+                        format!("{words}\n{}", crate::potato::acp_brain::data_fence("approval_card", &shown))
+                    };
+                    let (text, origin) = match done.answer {
+                        cards::Answer::AllowOnce if approval => (told("Your owner pressed Allow once on the approval card below. It may not be your last request. Call the tool for that request again, with exactly the same arguments. If you no longer remember the call (you may have been restarted), make it from what the card shows; if that is not enough, ask your owner."), Origin::PcAnswer),
+                        cards::Answer::Deny if approval => (told("Your owner said no to the request on the approval card below. It may not be your last request. Do not try it again, and do not look for another way to do the same thing."), Origin::PcAnswer),
+                        _ => (done.decision.clone(), Origin::Answer),
+                    };
+                    match self.send_as(bot, &text, origin) {
                         Ok(outcome) => out.turn_started = outcome.delivered,
                         Err(e) => {
                             let name = self.name_of(bot);

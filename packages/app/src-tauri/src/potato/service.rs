@@ -317,6 +317,8 @@ pub(super) enum Origin<'a> {
     /// The bot's turn after the owner answered a card, when no job was waiting for it: the decision is the text. Not a line
     /// in the thread (the card shows the answer).
     Answer,
+    /// The owner's yes or no on the card of an agent on this PC: fixed words of the app, and the one card answer it gets.
+    PcAnswer,
     /// wake-core: the owner pressed Yes on a question about a phone notification (`wake_flow.rs`). Like `Answer`, plus the
     /// notification's record as context; the turn counts as one that read outside text.
     WakeAnswer { context: &'a str },
@@ -338,7 +340,7 @@ impl<'a> Origin<'a> {
             Origin::Person => Message::new(at, FromKind::You, None, MsgKind::Text, text),
             Origin::Routine { title, .. } => Message::new(at, FromKind::Note, Some("routine"), MsgKind::Text, &format!("Routine: {title}\n\n{text}")),
             Origin::Job { .. } => Message::new(at, FromKind::Note, Some("job"), MsgKind::Note, text),
-            Origin::Answer | Origin::WakeAnswer { .. } => Message::new(at, FromKind::Note, Some("answer"), MsgKind::Note, text),
+            Origin::Answer | Origin::PcAnswer | Origin::WakeAnswer { .. } => Message::new(at, FromKind::Note, Some("answer"), MsgKind::Note, text),
             Origin::Workflow { .. } => Message::new(at, FromKind::Note, Some("workflow"), MsgKind::Note, text),
             Origin::Queued { id } => {
                 let mut message = Message::new(at, FromKind::You, None, MsgKind::Text, text);
@@ -355,7 +357,7 @@ impl<'a> Origin<'a> {
 
     fn from_id(self) -> &'a str {
         match self {
-            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } => "owner",
+            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::PcAnswer | Origin::WakeAnswer { .. } | Origin::Queued { .. } => "owner",
             Origin::Routine { .. } | Origin::Workflow { .. } => "routine",
             Origin::Peer { from_id, .. } => from_id,
         }
@@ -363,7 +365,7 @@ impl<'a> Origin<'a> {
 
     fn from_name(self) -> &'a str {
         match self {
-            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } => "you",
+            Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::PcAnswer | Origin::WakeAnswer { .. } | Origin::Queued { .. } => "you",
             Origin::Routine { .. } => "routine",
             Origin::Workflow { .. } => "workflow",
             Origin::Peer { from_name, .. } => from_name,
@@ -372,7 +374,7 @@ impl<'a> Origin<'a> {
 
     fn context(self) -> Option<&'a str> {
         match self {
-            Origin::Person | Origin::Answer | Origin::Queued { .. } | Origin::Peer { .. } => None,
+            Origin::Person | Origin::Answer | Origin::PcAnswer | Origin::Queued { .. } | Origin::Peer { .. } => None,
             Origin::Routine { context, .. } => context,
             Origin::Job { context } | Origin::WakeAnswer { context } | Origin::Workflow { context, .. } => Some(context),
         }
@@ -510,6 +512,8 @@ struct BotRt {
     pc_session: bool,
     /// A change was made in a turn that needs the brain to start again: it stops when the turn's usage comes in.
     restart_after_turn: bool,
+    /// What the running agent on this PC was started with (`pc_fixed`).
+    pc_fixed: String,
     /// Messages another bot wrote to this one that have not been answered: this bot's saved message id to the bot that wrote it.
     /// The answer is copied to that bot's chat as a peer card (`peer_flow.rs`).
     peer_asks: HashMap<String, String>,
@@ -592,6 +596,7 @@ impl BotRt {
             owner_ids: Default::default(),
             pc_session: false,
             restart_after_turn: false,
+            pc_fixed: String::new(),
             peer_asks: HashMap::new(),
             wake: None, // wake-core, and the next three
             wake_other: None,
@@ -1286,6 +1291,8 @@ impl Service {
         // The Life notebooks' index line, read before the engine lock is taken (`Some` only on a turn that may use them).
         let life_text = (matches!(origin, Origin::Person | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. }) && self.brains.enabled() && pc.is_none() && super::labs::life_on()).then(|| self.life_context(bot));
         let wake_job = matches!(origin, Origin::Job { .. }) && jobs::load(&self.root, bot).is_some_and(|j| j.from_wake); // wake-core
+        // Also asked before the lock.
+        let fixed = pc.map(|a| self.pc_fixed(bot, a));
 
         let mut g = self.inner.lock();
         let rt = g.bots.entry(bot.to_string()).or_insert_with(BotRt::new);
@@ -1328,10 +1335,10 @@ impl Service {
                 drop(g);
                 // A job's turn or the owner's card answer is the model's own context, not a line of the chat: it is not shown.
                 let mine = origin.message(now, text);
-                let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
+                let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::PcAnswer | Origin::WakeAnswer { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
                 match origin {
                     Origin::Routine { title, .. } => self.note(bot, &format!("Skipped: daily limit reached: {title}")),
-                    Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Peer { .. } | Origin::Workflow { .. } => self.note(bot, &format!("{name} has used today's limit ({}). Raise it in Settings or wait until tomorrow.", cost::dollars(settings.daily_limit_cents))),
+                    Origin::Person | Origin::Job { .. } | Origin::Answer | Origin::PcAnswer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Peer { .. } | Origin::Workflow { .. } => self.note(bot, &format!("{name} has used today's limit ({}). Raise it in Settings or wait until tomorrow.", cost::dollars(settings.daily_limit_cents))),
                 }
                 self.host.changed(bot);
                 return Ok(SendOutcome { id: saved.id, state: BrainState::DailyLimit, delivered: false });
@@ -1344,10 +1351,10 @@ impl Service {
             mine.attachments = chips.to_vec();
         }
         // A job's next turn is not a line in the thread: the job's own notes tell what it does.
-        let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
+        let saved = if matches!(origin, Origin::Job { .. } | Origin::Answer | Origin::PcAnswer | Origin::WakeAnswer { .. } | Origin::Queued { .. } | Origin::Workflow { .. }) { mine } else { self.save(bot, &conversation, mine)? };
         // Only the owner's own words in the private chat reach an agent on this PC: it can read this PC's files. An allow-list, checked here,
         // before anything is counted, queued or started.
-        let owner_words = matches!(origin, Origin::Person | Origin::Queued { .. }) && conversation == store::app_conversation(bot) && trust.is_owner();
+        let owner_words = matches!(origin, Origin::Person | Origin::Queued { .. } | Origin::PcAnswer) && conversation == store::app_conversation(bot) && trust.is_owner();
         if let Some(agent) = pc.filter(|_| !owner_words) {
             drop(g);
             self.note(bot, &format!("{} answers only you in your private chat, so this message was not passed on.", agent.label));
@@ -1391,6 +1398,15 @@ impl Service {
             return Ok(SendOutcome { id: saved.id, state: BrainState::Stopped, delivered: false });
         }
         rt.blocked = None;
+        // An agent on this PC that was started without what it would be given now (a computer set up since, a switch) is replaced
+        // first: the message waits for the new one. A turn that is running is left alone.
+        let idle = rt.typing.is_empty() && rt.session.as_ref().is_some_and(|s| s.in_flight.is_empty() && s.shutdown_at.is_none());
+        if idle && fixed.is_some_and(|f| f != rt.pc_fixed) {
+            rt.keeper.person_stop();
+            let actions = rt.keeper.step(now);
+            self.run_actions(&mut g, bot, actions);
+        }
+        let rt = g.bots.entry(bot.to_string()).or_insert_with(BotRt::new);
         if rt.session.is_none() {
             // A new run starts on the talk brain; a fallback only lasts for the run it was needed in.
             rt.chain_step = 0;
@@ -1946,7 +1962,9 @@ impl Service {
             return Err(None);
         }
         if settings.brain == BrainKind::Acp {
+            let fixed = self.pc_agent(bot).map(|a| self.pc_fixed(bot, a)).unwrap_or_default();
             let child = self.start_acp_brain(bot, &bot_own)?;
+            rt.pc_fixed = fixed;
             self.attach_session(rt, bot, child, Vec::new());
             return Ok(());
         }

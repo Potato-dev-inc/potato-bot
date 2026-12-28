@@ -2,7 +2,7 @@
 //!
 //! It is started hidden, in a new empty folder for every start (`<app data>/potato/agent-work/<bot>/<start>`), with only the basic environment, in a job object so
 //! everything it starts ends with it (`acp/job.rs`). The folder is not a wall: the agent runs as the person and can read this PC. It gets no
-//! key (it uses its own sign-in, which this app never opens) and no tool server.
+//! key (it uses its own sign-in, which this app never opens). Its only tools are the bot's (`bot_tools_link.rs`), when the bot has a computer.
 
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -19,6 +19,7 @@ use crate::acp::job::{self, Containment};
 use crate::acp::pc_lock;
 
 use super::acp_brain::{Grant, Opener, Relay, RelayFailure};
+use super::bot_tools_link::{self, ToolServer};
 use super::sandbox::acp_open::{Pipes, Start};
 use super::sandbox::wsl::{Pipe, WslError};
 
@@ -32,7 +33,12 @@ pub fn work_dir(root: &Path, bot: &str) -> PathBuf {
 /// What the service needs from this PC. A test replaces it, so no test ever starts a real program.
 pub trait PcHost: Send + Sync {
     fn found(&self, agent: &BrainAgent) -> bool;
-    fn opener(&self, agent: &'static BrainAgent, work: &Path) -> Arc<dyn Opener>;
+    /// `tools`: the server of the bot's tools, for a run that is offered some.
+    fn opener(&self, agent: &'static BrainAgent, work: &Path, tools: Option<ToolServer>) -> Arc<dyn Opener>;
+    /// How the agent starts the server of the bot's tools. `None`: it is offered none.
+    fn tool_server(&self, _agent: &BrainAgent) -> Option<ToolServer> {
+        None
+    }
 }
 
 pub fn default_host() -> Arc<dyn PcHost> {
@@ -51,13 +57,17 @@ struct ThisPc;
 
 #[cfg(not(test))]
 impl PcHost for ThisPc {
+    fn tool_server(&self, agent: &BrainAgent) -> Option<ToolServer> {
+        agent.pc.as_ref().filter(|pc| pc.tools.is_some()).and_then(|_| bot_tools_link::tool_server())
+    }
+
     fn found(&self, agent: &BrainAgent) -> bool {
         use crate::acp::config::HostEnv;
         agent.pc.as_ref().is_some_and(|pc| RealHost.which(pc.command).is_some())
     }
 
-    fn opener(&self, agent: &'static BrainAgent, work: &Path) -> Arc<dyn Opener> {
-        Arc::new(PcOpener::new(agent, agent.pc_config().unwrap_or_default(), work))
+    fn opener(&self, agent: &'static BrainAgent, work: &Path, tools: Option<ToolServer>) -> Arc<dyn Opener> {
+        Arc::new(PcOpener::new(agent, agent.pc_config().unwrap_or_default(), work, tools))
     }
 }
 
@@ -70,8 +80,8 @@ impl PcHost for NoPc {
         false
     }
 
-    fn opener(&self, agent: &'static BrainAgent, work: &Path) -> Arc<dyn Opener> {
-        Arc::new(PcOpener::new(agent, AgentConfig::default(), work))
+    fn opener(&self, agent: &'static BrainAgent, work: &Path, tools: Option<ToolServer>) -> Arc<dyn Opener> {
+        Arc::new(PcOpener::new(agent, AgentConfig::default(), work, tools))
     }
 }
 
@@ -202,22 +212,24 @@ pub struct PcOpener {
     cfg: AgentConfig,
     work: PathBuf,
     job: Mutex<Option<Arc<Containment>>>,
-    /// Where this run's lock was written.
-    lock_dir: Mutex<Option<PathBuf>>,
+    /// Where this run's lock was written, and what it holds.
+    lock_dir: Mutex<Option<(PathBuf, pc_lock::Files)>>,
+    tools: Option<ToolServer>,
     held: Mutex<Vec<std::fs::File>>,
     pub(super) autorun: fn() -> bool,
 }
 
 impl PcOpener {
-    pub fn new(agent: &'static BrainAgent, cfg: AgentConfig, work: &Path) -> Self {
-        Self { agent, cfg, work: work.to_path_buf(), job: Mutex::new(None), lock_dir: Mutex::new(None), held: Mutex::new(Vec::new()), autorun: autorun_set }
+    pub fn new(agent: &'static BrainAgent, cfg: AgentConfig, work: &Path, tools: Option<ToolServer>) -> Self {
+        Self { agent, cfg, work: work.to_path_buf(), job: Mutex::new(None), lock_dir: Mutex::new(None), held: Mutex::new(Vec::new()), tools, autorun: autorun_set }
     }
 }
 
 impl Opener for PcOpener {
-    fn open(&self, _start: &Start) -> Result<Pipes, String> {
+    fn open(&self, start: &Start) -> Result<Pipes, String> {
         fresh_folder(&self.work).map_err(|_| "Its folder could not be made.".to_string())?;
         let mut cfg = self.cfg.clone();
+        let mut link_file = None;
         if let Some(pc) = self.agent.pc.as_ref() {
             if (self.autorun)() {
                 return Err("A Command Processor AutoRun setting on this PC can break its lock. Remove it, then press Stop and send your message again.".to_string());
@@ -230,8 +242,21 @@ impl Opener for PcOpener {
                 return Err(format!("A file named {name} in its work folders can unlock it. Remove it, then press Stop and send your message again."));
             }
             // the sentence is here, not only in `pc_lock`: the zh table is checked against this folder's words
-            pc_lock::apply(&mut cfg, &pc.lock, base, self.agent.id, bot).map_err(|_| "Its lock could not be set up.".to_string())?;
-            *self.lock_dir.lock() = Some(pc_lock::dir(base, self.agent.id, bot));
+            // The two-hook lock only for a run that really has tools: else the one that refuses everything, and no server.
+            let offered = start.tools.as_array().filter(|t| !t.is_empty());
+            let with_tools = pc.tools.as_ref().zip(self.tools.as_ref()).zip(offered);
+            let files = match with_tools {
+                Some(((lock, server), tools)) => {
+                    let link = server.write_link(base, &start.bot, &start.token).map_err(|_| "Its tools could not be set up.".to_string())?;
+                    let mut files = pc_lock::files(lock.files);
+                    files.push((lock.servers_file, server.config(&link, tools)));
+                    link_file = Some(link);
+                    files
+                }
+                None => pc_lock::files(pc.lock.files),
+            };
+            pc_lock::apply(&mut cfg, &pc.lock, &files, base, self.agent.id, bot).map_err(|_| "Its lock could not be set up.".to_string())?;
+            *self.lock_dir.lock() = Some((pc_lock::dir(base, self.agent.id, bot), files));
             *self.held.lock() = hold_names(&self.work, pc.lock.project_files).map_err(|_| "Its folder could not be made.".to_string())?;
         }
         #[allow(unused_mut)] // only Windows changes it
@@ -269,12 +294,16 @@ impl Opener for PcOpener {
                 })
                 .map_err(|_| "The program could not be read.".to_string())?;
         }
-        Ok(Pipes { agent: Box::new(PcPipe { child: Some(child), stdin, rx, job }), tools: Box::new(NoTools) })
+        let tools: Box<dyn Pipe> = match start.tools.as_array().zip(link_file) {
+            Some((tools, file)) => Box::new(bot_tools_link::open(&start.bot, &start.token, tools, Some(file))),
+            None => Box::new(NoTools),
+        };
+        Ok(Pipes { agent: Box::new(PcPipe { child: Some(child), stdin, rx, job }), tools })
     }
 
     fn lock_intact(&self) -> bool {
         let lock = self.agent.pc.as_ref().map(|pc| &pc.lock);
-        lock.zip(self.lock_dir.lock().as_ref()).is_none_or(|(lock, dir)| pc_lock::intact(lock, dir) && only_ours(&self.work, lock.project_files))
+        lock.zip(self.lock_dir.lock().as_ref()).is_none_or(|(lock, (dir, files))| pc_lock::intact(files, dir) && only_ours(&self.work, lock.project_files))
     }
 
     fn clear(&self) {
@@ -336,7 +365,7 @@ impl Drop for PcPipe {
     }
 }
 
-/// No tool server: a pipe that is open and always quiet (a closed one ends the run).
+/// No tool: a pipe that is open and always quiet (a closed one ends the run).
 struct NoTools;
 
 impl Pipe for NoTools {

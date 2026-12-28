@@ -28,6 +28,7 @@ pub mod browser;
 pub mod control;
 pub mod detect;
 pub mod files_script;
+pub mod foreground;
 pub mod image;
 pub mod install;
 pub mod lease;
@@ -282,6 +283,8 @@ pub trait Sandbox: Send + Sync {
     fn cdp_open(&self) -> SbxResult<Box<dyn wsl::Pipe>> {
         Err(SandboxError::new("SANDBOX_CDP_UNSUPPORTED", "This sandbox cannot lend a web app."))
     }
+    /// Ends the terminal commands `owner` (`foreground::for_owner`) has running, with everything they started. Returns at once.
+    fn end_commands(&self, _owner: &str) {}
     /// Runs a shell command as the sandbox user (a terminal). `cwd` is an absolute path inside the sandbox.
     fn shell(&self, _command: &str, _cwd: Option<&str>, _timeout: std::time::Duration) -> SbxResult<ShellOutput> {
         Err(SandboxError::new("SANDBOX_SHELL_UNSUPPORTED", "This sandbox cannot run commands."))
@@ -437,6 +440,12 @@ fn now_ms() -> i64 {
 
 /// The guest script that stops the bot's other programs before a fill (and takes the desktop's own programs once, at start). It
 /// goes to the guest on stdin and runs as root, so nothing the bot can write is ever run as root.
+// Read by the guest's sh, which is dash: its `test` takes no `--`, and needs none for a name that begins with `-`.
+const READ_SCRIPT: &str = "test -f \"$1\" || { echo 'not a file' >&2; exit 2; }; head -c \"$2\" -- \"$1\"";
+const READ_RANGE_SCRIPT: &str = "test -f \"$1\" || { echo 'not a file' >&2; exit 2; }; s=$(stat -c %s -- \"$1\") || exit 2; echo \"$s\"; \
+    if [ \"$3\" = tail ]; then tail -c \"$2\" -- \"$1\"; else tail -c +\"$4\" -- \"$1\" | head -c \"$2\"; fi";
+const FETCH_SCRIPT: &str = "test -d \"$1\" && exit 3; test -f \"$1\" || exit 2; s=$(stat -c %s -- \"$1\") || exit 2; [ \"$s\" -le \"$2\" ] || exit 4; head -c \"$2\" -- \"$1\"";
+
 const QUIET_SCRIPT: &str = include_str!("../../../../../potato-sandbox/guest/page-browser/pm-sbx-quiet");
 
 /// What the quiet script printed, as a sentence for the owner: the fill is refused unless it said `ok`.
@@ -464,6 +473,16 @@ pub const SHELL_MAX_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// `xfconf-query`, `gsettings` and GUI programs reach the running desktop. Harmless when the session is not up yet.
 const SHELL_PRELUDE: &str =
     "export PATH=\"$HOME/.local/bin:$PATH\"; [ -r \"$HOME/.pm-sbx/env\" ] && . \"$HOME/.pm-sbx/env\" >/dev/null 2>&1 || true; ";
+
+/// What the terminal's shell is given. `wsl.exe` takes no line break or tab in an argument (`wsl::check_args`), and Windows
+/// quoting can blow a long command up, so the text travels as base64 and the same shell evals it: stdin, `$0` and the exit
+/// status are its own.
+fn guest_line(command: &str, cwd: Option<&str>) -> String {
+    let mut text = cwd.map(|dir| format!("cd -- {} || exit\n", shell_quote(dir))).unwrap_or_default();
+    text.push_str(command);
+    let packed = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, text);
+    format!("{SHELL_PRELUDE}eval \"$(echo {packed} | base64 -d)\"")
+}
 
 /// One argument quoted for `/bin/sh`: single quotes, with an embedded quote closed and reopened.
 pub fn shell_quote(value: &str) -> String {
@@ -536,6 +555,7 @@ pub struct WslSandbox {
     secret: parking_lot::Mutex<SecretState>,
     /// The key relay's pipe, started when an agent turn needs a provider and stopped with the computer (see `relay_pipe`).
     relay: parking_lot::Mutex<Option<relay_pipe::Relay>>,
+    running: foreground::Running,
 }
 
 #[derive(Default)]
@@ -559,6 +579,7 @@ impl WslSandbox {
             legacy_desktop: parking_lot::Mutex::new(None),
             secret: parking_lot::Mutex::new(SecretState::default()),
             relay: parking_lot::Mutex::new(None),
+            running: foreground::Running::default(),
         }
     }
 
@@ -1167,15 +1188,16 @@ impl Sandbox for WslSandbox {
         let timeout = timeout.min(SHELL_MAX_TIMEOUT).max(std::time::Duration::from_secs(1));
         self.ensure_finished()?;
         let _busy = self.lifecycle.begin_use();
+        // Listed before the start, which can take a while: a Stop in that time means the command is never run.
+        let run = self.running.add();
         self.lifecycle.ensure_ready(now_ms())?;
-        let mut line = String::from(SHELL_PRELUDE);
-        if let Some(dir) = cwd {
-            line.push_str("cd -- ");
-            line.push_str(&shell_quote(dir));
-            line.push_str(" && ");
+        if run.stopped() {
+            return Err(SandboxError::new("SANDBOX_STOPPED", "Stopped by your owner."));
         }
-        line.push_str(command);
-        let out = match self.wsl.exec(&self.name, GuestUser::Pm, &["/bin/sh", "-lc", &line], None, timeout) {
+        let line = guest_line(command, cwd);
+        // A few seconds past the host's own limit, so it is the host that says "timed out".
+        let guest_limit = (timeout.as_secs() + 5).to_string();
+        let out = match self.wsl.exec(&self.name, GuestUser::Pm, &foreground::argv(&guest_limit, &line, &run.tag), None, timeout) {
             Ok(out) => out,
             Err(WslError::Timeout) => {
                 self.lifecycle.touch(now_ms());
@@ -1197,16 +1219,35 @@ impl Sandbox for WslSandbox {
         })
     }
 
+    fn end_commands(&self, owner: &str) {
+        let tags = self.running.stop(owner);
+        if tags.is_empty() {
+            return;
+        }
+        let (wsl, name, running) = (self.wsl.clone(), self.name.clone(), self.running.clone());
+        let _ = std::thread::Builder::new().name("potato-sandbox-end".into()).spawn(move || {
+            // Again while the call is still there: Stop can come before the command is up in the computer.
+            for _ in 0..20 {
+                for tag in tags.iter().filter(|t| running.has(t)) {
+                    let _ = wsl.exec(&name, GuestUser::Pm, &["/bin/sh", "-s"], Some(foreground::kill_script(tag).into_bytes()), wsl::SHORT);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                if !tags.iter().any(|t| running.has(t)) {
+                    break;
+                }
+            }
+        });
+    }
+
     fn read_file(&self, path: &str, max: usize) -> SbxResult<Vec<u8>> {
         self.ensure_finished()?;
         let _busy = self.lifecycle.begin_use();
         self.lifecycle.ensure_ready(now_ms())?;
-        let script = "test -f -- \"$1\" || { echo 'not a file' >&2; exit 2; }; head -c \"$2\" -- \"$1\"";
         let max_text = max.to_string();
         let out = self.wsl.exec(
             &self.name,
             GuestUser::Pm,
-            &["/bin/sh", "-c", script, "sh", path, &max_text],
+            &["/bin/sh", "-c", READ_SCRIPT, "sh", path, &max_text],
             None,
             std::time::Duration::from_secs(30),
         )?;
@@ -1222,7 +1263,6 @@ impl Sandbox for WslSandbox {
         let _busy = self.lifecycle.begin_use();
         self.lifecycle.ensure_ready(now_ms())?;
         // Prints the size and a newline, then the window. `tail -c +N` starts at byte N (1-based). Path and numbers are argv words.
-        let script = "test -f -- \"$1\" || { echo 'not a file' >&2; exit 2; }; s=$(stat -c %s -- \"$1\") || exit 2; echo \"$s\";                       if [ \"$3\" = tail ]; then tail -c \"$2\" -- \"$1\"; else tail -c +\"$4\" -- \"$1\" | head -c \"$2\"; fi";
         let max_text = max.to_string();
         let (mode, from) = match range {
             FileRange::Tail => ("tail", "1".to_string()),
@@ -1231,7 +1271,7 @@ impl Sandbox for WslSandbox {
         let out = self.wsl.exec(
             &self.name,
             GuestUser::Pm,
-            &["/bin/sh", "-c", script, "sh", path, &max_text, mode, &from],
+            &["/bin/sh", "-c", READ_RANGE_SCRIPT, "sh", path, &max_text, mode, &from],
             None,
             std::time::Duration::from_secs(30),
         )?;
@@ -1248,12 +1288,11 @@ impl Sandbox for WslSandbox {
         self.lifecycle.ensure_ready(now_ms())?;
         // Exit codes: 2 missing or not a file, 3 a folder, 4 bigger than `max`. The path is an argv word, never
         // spliced into the script; `head -c` caps the read in case the file grows between the two looks.
-        let script = "test -d \"$1\" && exit 3; test -f \"$1\" || exit 2; s=$(stat -c %s -- \"$1\") || exit 2; [ \"$s\" -le \"$2\" ] || exit 4; head -c \"$2\" -- \"$1\"";
         let max_text = max.to_string();
         let out = self.wsl.exec(
             &self.name,
             GuestUser::Pm,
-            &["/bin/sh", "-c", script, "sh", path, &max_text],
+            &["/bin/sh", "-c", FETCH_SCRIPT, "sh", path, &max_text],
             None,
             FILE_FETCH_TIMEOUT,
         )?;
@@ -1646,6 +1685,9 @@ struct FakeState {
     unfinished: bool,
     limits: Option<limits::Limits>,
     cancelled: bool,
+    /// Who each shell command ran for, and whose commands were ended.
+    shell_owners: Vec<String>,
+    ended: Vec<String>,
     desktops: Vec<String>,
     active_desktop: Option<String>,
     /// Files the fake holds, by path (for `fetch_file`).
@@ -1833,6 +1875,12 @@ impl FakeSandbox {
     }
 
     /// True after `cancel_install` was called.
+    /// Who each shell command ran for, and whose commands were ended.
+    pub fn command_owners(&self) -> (Vec<String>, Vec<String>) {
+        let st = self.state.lock();
+        (st.shell_owners.clone(), st.ended.clone())
+    }
+
     pub fn was_cancelled(&self) -> bool {
         self.state.lock().cancelled
     }
@@ -2178,7 +2226,12 @@ impl Sandbox for FakeSandbox {
         Ok(())
     }
 
+    fn end_commands(&self, owner: &str) {
+        self.state.lock().ended.push(owner.to_string());
+    }
+
     fn shell(&self, command: &str, _cwd: Option<&str>, _timeout: std::time::Duration) -> SbxResult<ShellOutput> {
+        self.state.lock().shell_owners.push(foreground::owner());
         self.use_screen(Recorded::Shell(command.to_string()))?;
         // In file-system mode the one command the app itself sends to remove a file takes the file out.
         if let Some(path) = command.strip_prefix("rm -f -- '").and_then(|rest| rest.strip_suffix('\'')) {
@@ -2319,6 +2372,8 @@ impl Sandbox for FakeSandbox {
 mod browser_tests;
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod dash_tests;
 #[cfg(test)]
 mod detect_tests;
 #[cfg(test)]

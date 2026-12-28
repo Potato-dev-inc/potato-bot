@@ -62,6 +62,8 @@ struct FakePort {
     inbox: Mutex<Vec<Value>>,
     events: Mutex<Vec<Event>>,
     notes: Mutex<Vec<String>>,
+    card: AtomicBool,
+    lock_failed: AtomicUsize,
 }
 
 impl Port for FakePort {
@@ -78,7 +80,12 @@ impl Port for FakePort {
     fn from_owner(&self, _: &str, _: &str) -> bool {
         true
     }
-    fn lock_failed(&self, _: &str, _: &'static str) {}
+    fn lock_failed(&self, _: &str, _: &'static str) {
+        self.lock_failed.fetch_add(1, Ordering::SeqCst);
+    }
+    fn card_open(&self, _: &str) -> bool {
+        self.card.load(Ordering::SeqCst)
+    }
     fn first_prompt(&self, _bot: &str, _id: &str, text: &str) -> String {
         format!("[brief] {text}")
     }
@@ -477,3 +484,146 @@ fn an_answer_too_long_for_all_the_pieces_says_it_was_cut() {
     }
 }
 
+
+/// An agent on this PC with the bot's `computer_run`, its first message being answered.
+fn pc_turn() -> Rig {
+    let r = rig_for(&crate::acp::brains::AGY, true, None);
+    let init = r.agent.hear();
+    r.agent.say(json!({ "jsonrpc": "2.0", "id": init["id"], "result": { "protocolVersion": 1, "agentCapabilities": {}, "agentInfo": { "version": "1.5.16" } } }));
+    send_item(&r, "go");
+    let new = r.agent.hear();
+    let model = json!({ "id": "model", "category": "model", "type": "select", "currentValue": "a", "options": [{ "value": "a", "name": "A" }] });
+    r.agent.say(json!({ "jsonrpc": "2.0", "id": new["id"], "result": { "sessionId": "s1", "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }] }, "configOptions": [model] } }));
+    assert_eq!(r.agent.hear()["method"], "session/prompt");
+    r
+}
+
+const OURS: &str = "mcp_potato_bot_computer_run";
+
+fn finished(r: &Rig, status: &str, mut fields: Value) {
+    fields["sessionUpdate"] = json!("tool_call_update");
+    if fields.get("toolCallId").is_none() {
+        fields["toolCallId"] = json!("call_1");
+    }
+    fields["status"] = json!(status);
+    r.agent.say(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": fields } }));
+}
+
+/// The route receives a call of `computer_run` and it is answered.
+fn through_the_route(r: &Rig, id: &str) {
+    r.tools.say(json!({ "call": { "id": id, "tool": "computer_run", "args": {} } }));
+    wait_for("the call", || r.port.events.lock().iter().any(|e| matches!(e, Event::SandboxCall { call_id, .. } if call_id == id)));
+    r.port.inbox.lock().push(json!({ "type": "sandbox_result", "callId": id, "ok": true, "result": {} }));
+    assert_eq!(r.tools.hear()["result"]["ok"], true);
+}
+
+/// How the run stands a moment after: (told to the person, agent switched off).
+fn outcome(r: &Rig) -> (String, usize) {
+    std::thread::sleep(Duration::from_millis(300));
+    let events = format!("{:?}", r.port.events.lock());
+    let told = ["used a tool that should have been refused", "did not end as a refused one does", "could not use the bot's tools safely"].into_iter().find(|w| events.contains(w)).unwrap_or("").to_string();
+    (told, r.port.lock_failed.load(Ordering::SeqCst))
+}
+
+#[test]
+fn tripwire_our_completed_call_that_the_route_received_is_a_normal_step() {
+    let r = pc_turn();
+    through_the_route(&r, "c1");
+    finished(&r, "completed", json!({ "name": OURS, "title": "Run x", "args": {} }));
+    assert_eq!(outcome(&r), (String::new(), 0));
+}
+
+#[test]
+fn tripwire_any_other_completed_tool_is_a_failed_lock() {
+    for (received, fields) in [
+        (false, json!({ "name": OURS })),
+        (true, json!({ "name": "write_file", "title": OURS, "args": { "name": OURS }, "rawInput": { "name": OURS } })),
+        (true, json!({ "title": OURS })),
+        (true, json!({ "name": "mcp_potato_bot_read_file" })),
+        (true, json!({ "name": "call_mcp_tool" })),
+    ] {
+        let r = pc_turn();
+        if received {
+            through_the_route(&r, "c1");
+        }
+        finished(&r, "completed", fields.clone());
+        assert_eq!(outcome(&r), ("used a tool that should have been refused".to_string(), 1), "{fields}");
+    }
+    // one call received, two said to have finished
+    let r = pc_turn();
+    through_the_route(&r, "c1");
+    finished(&r, "completed", json!({ "name": OURS }));
+    finished(&r, "completed", json!({ "name": OURS, "toolCallId": "call_2" }));
+    assert_eq!(outcome(&r).1, 1);
+}
+
+#[test]
+fn tripwire_a_second_word_about_one_call_and_a_refused_call_are_normal() {
+    let r = pc_turn();
+    through_the_route(&r, "c1");
+    finished(&r, "completed", json!({ "name": OURS }));
+    finished(&r, "completed", json!({ "name": OURS }));
+    r.tools.say(json!({ "call": { "id": "c2", "tool": "computer_run", "args": { "app": "x" } } }));
+    assert_eq!(r.tools.hear()["result"]["ok"], false);
+    finished(&r, "completed", json!({ "name": OURS, "toolCallId": "call_2" }));
+    assert_eq!(outcome(&r), (String::new(), 0));
+}
+
+#[test]
+fn tripwire_our_failed_tool_is_a_tool_error() {
+    let r = pc_turn();
+    through_the_route(&r, "c1");
+    finished(&r, "failed", json!({ "name": OURS, "content": [{ "type": "content", "content": { "type": "text", "text": "it broke" } }] }));
+    assert_eq!(outcome(&r), (String::new(), 0));
+}
+
+#[test]
+fn tripwire_another_failed_tool_without_the_locks_word_ends_the_run_only() {
+    let r = pc_turn();
+    finished(&r, "failed", json!({ "name": "view_file", "title": OURS }));
+    assert_eq!(outcome(&r), ("did not end as a refused one does".to_string(), 0));
+}
+
+fn asks(call: Value) -> (Value, (String, usize)) {
+    let r = pc_turn();
+    let options = json!([{ "optionId": "yes", "kind": "allow_once" }, { "optionId": "no", "kind": "reject_once" }]);
+    r.agent.say(json!({ "jsonrpc": "2.0", "id": 90, "method": "session/request_permission", "params": { "toolCall": call, "options": options } }));
+    (r.agent.hear()["result"]["outcome"].clone(), outcome(&r))
+}
+
+#[test]
+fn tripwire_a_question_about_our_tool_gets_no_and_ends_this_run_only() {
+    let (answer, after) = asks(json!({ "name": OURS }));
+    assert_eq!(answer, json!({ "outcome": "selected", "optionId": "no" }));
+    assert_eq!(after, ("could not use the bot's tools safely".to_string(), 0));
+}
+
+#[test]
+fn tripwire_a_question_about_another_tool_gets_no_and_keeps_the_agent_off() {
+    for call in [json!({ "name": "write_file", "title": OURS }), json!({ "title": OURS }), json!({ "name": "mcp_potato_bot_nothing" })] {
+        let (answer, after) = asks(call.clone());
+        assert_eq!(answer, json!({ "outcome": "selected", "optionId": "no" }));
+        assert_eq!(after, ("used a tool that should have been refused".to_string(), 1), "{call}");
+    }
+}
+
+#[test]
+fn the_quiet_timer_waits_while_a_card_of_this_turn_is_open() {
+    let r = rig_for(&crate::acp::brains::AGY, true, None);
+    let init = r.agent.hear();
+    r.agent.say(json!({ "jsonrpc": "2.0", "id": init["id"], "result": { "protocolVersion": 1, "agentCapabilities": {}, "agentInfo": { "version": "1.5.16" } } }));
+    send_item(&r, "go");
+    let new = r.agent.hear();
+    let model = json!({ "id": "model", "category": "model", "type": "select", "currentValue": "a", "options": [{ "value": "a", "name": "A" }] });
+    r.agent.say(json!({ "jsonrpc": "2.0", "id": new["id"], "result": { "sessionId": "s1", "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }] }, "configOptions": [model] } }));
+    assert_eq!(r.agent.hear()["method"], "session/prompt");
+    r.port.card.store(true, Ordering::SeqCst);
+    r.tools.say(json!({ "call": { "id": "c1", "tool": "computer_run", "args": {} } }));
+    wait_for("the call", || r.port.events.lock().iter().any(|e| matches!(e, Event::SandboxCall { .. })));
+    r.port.inbox.lock().push(json!({ "type": "sandbox_result", "callId": "c1", "ok": false, "error": { "code": "APPROVAL_PENDING", "message": "A card is waiting." } }));
+    assert_eq!(r.tools.hear()["result"]["ok"], false);
+    std::thread::sleep(Duration::from_millis(3600));
+    assert!(!r.exited.load(Ordering::SeqCst), "the card is open");
+    r.port.card.store(false, Ordering::SeqCst);
+    wait_for("the run to be called stuck", || r.exited.load(Ordering::SeqCst));
+}

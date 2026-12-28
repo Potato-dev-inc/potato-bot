@@ -57,6 +57,7 @@ export const ZH_TW_SWEEP: Readonly<Record<string, string>> = {
   'Potato Bot is switched off.': 'Potato Bot 已關閉。',
   'Pushing took too long and was stopped. Check your connection and try again.': '推送花太久，已停止。請檢查網路後再試一次。',
   'That card was already answered.': '這張卡片已經回答過了。',
+  'This card is from before an update and may not show the whole command, so it cannot be approved. Ask the bot to ask again.': '這張卡片是更新前建立的，可能沒有顯示完整指令，所以無法批准。請讓機器人再問一次。',
   'That card was cancelled, so it cannot be answered.': '這張卡片已取消，無法回答。',
   'That change is not in the record any more.': '這項變更已不在紀錄裡。',
   'That change was already undone.': '這項變更已經復原了。',

@@ -140,6 +140,10 @@ export interface PotatoDecisionCard {
   wake?: { app: string; todo: string; notebook?: string };
   /** A "Save this workflow?" card: the whole workflow text, shown as it is (line breaks kept). */
   detail?: string;
+  /** "Allow for this job" cannot work here: no button. */
+  noJobAllow?: boolean;
+  /** The folder the command would run in, when it is not the bot's home. */
+  folder?: string;
   /** Result rows only: `allow_once`, `allow_job`, `always_allow`, `deny`, `choice:N` (N from 0) or `cancelled`. */
   answer?: string;
 }

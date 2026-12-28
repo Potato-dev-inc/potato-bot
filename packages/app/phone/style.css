@@ -327,6 +327,7 @@ button.pc-status::after { content: ""; position: absolute; inset: -14px -8px; }
 .needs-pill[data-kind="jump"]:active { transform: scale(.96); }
 .needs-pill[data-kind="jump"]::after { margin: 0; width: 8px; height: 8px; }
 .card-action { font-weight: 650; overflow-wrap: anywhere; }
+.card[data-variant="approval"] .card-action { white-space: pre-wrap; max-height: 45vh; overflow: auto; }
 .card-origin { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; padding: 6px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); overflow-wrap: anywhere; }
 .card-note { font-weight: 560; overflow-wrap: anywhere; }
 .card-sub, .card-why { color: var(--fg2); font-size: 13px; overflow-wrap: anywhere; }

@@ -1350,7 +1350,12 @@ export function mountPhoneApp(root, deps) {
       choices.forEach((c, i) => actions.append(add(String(c), String(i), i === 0 ? 'primary' : '')));
     } else if (card.kind === 'approval') {
       box.setAttribute('data-variant', 'approval');
-      actions.append(add(t('card.allow_once'), 'allow_once', 'primary'), add(t('card.allow_job'), 'allow_job'), add(t('card.deny'), 'deny'));
+      const command = String(card.action || '');
+      if (command.length > 400 || command.split('\n').length > 8) head.push(h('p', { class: 'card-sub', text: command.includes('\n') ? t('card.long', { n: command.split('\n').length }) : t('card.long_one') }));
+      if (card.folder) head.push(h('div', { class: 'card-origin', text: t('card.folder', { folder: card.folder }) }));
+      actions.append(add(t('card.allow_once'), 'allow_once', 'primary'));
+      if (!card.noJobAllow) actions.append(add(t('card.allow_job'), 'allow_job'));
+      actions.append(add(t('card.deny'), 'deny'));
     } else {
       box.setAttribute('data-variant', 'question');
       // A wake-up question (card.wake) always carries the English Yes / No / Other / Dismiss: show them in the phone's language.

@@ -110,6 +110,9 @@ pub struct BotSettings {
     /// The Anthropic tier (`sonnet`, `haiku`, `opus`) this bot uses on either Anthropic brain. `None`: the default in Settings.
     pub anthropic_model: Option<String>,
     pub tools: ToolSwitches,
+    /// An agent on this PC may also use the terminal, browser and screen of the bot's computer (they bring in outside text).
+    /// Set only by the owner, through the app command.
+    pub pc_outside_tools: bool,
     /// How much the bot asks before it acts in its computer. Set only by the owner, through the app command
     /// `potato_bot_level_set`; no tool the model can call reads or writes it. Missing: ask when risky.
     pub level: Level,
@@ -307,6 +310,7 @@ pub struct BotOptions {
     /// The name of the saved agent, also when it is not in `acp_agents` (its Labs switch is off).
     pub acp_label: Option<&'static str>,
     pub tools: ToolSwitches,
+    pub pc_outside_tools: bool,
     pub level: Level,
     /// The sandbox Labs switch is on: the computer switch is shown only then.
     pub sandbox_on: bool,
@@ -431,6 +435,7 @@ pub fn options_of(settings: &BotSettings, sandbox_on: bool) -> BotOptions {
         acp_agents: Vec::new(),
         acp_label: None,
         tools: settings.tools,
+        pc_outside_tools: settings.pc_outside_tools,
         level: settings.level,
         sandbox_on,
         instructions: current_instructions(settings).to_string(),

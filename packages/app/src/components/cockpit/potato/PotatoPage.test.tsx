@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeCompanionTransport, type CompanionView } from '../../../lib/companion';
 import { fakePotatoTransport, type FakePotatoTransport, type PotatoState } from '../../../lib/potato';
 import { usePotatoState } from '../../../hooks/usePotato';
+import { fakeSandboxTransport, type SandboxTransport } from '../../../lib/potato-sandbox';
 import { PotatoPage } from './PotatoPage';
 import { bot, buttonByText, msg, typeInto, you } from './test-helpers';
 
@@ -49,7 +50,7 @@ const companion = (over: Partial<CompanionView> = {}): CompanionView => ({
 });
 
 /** The page the way CockpitApp drives it: the state hook feeds the page. */
-function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hidden }: { transport: FakePotatoTransport; companions: CompanionView[]; onOpenBot?: (id: string) => void; onChanged?: () => void; hidden?: boolean }) {
+function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hidden, sandbox }: { transport: FakePotatoTransport; companions: CompanionView[]; onOpenBot?: (id: string) => void; onChanged?: () => void; hidden?: boolean; sandbox?: SandboxTransport }) {
   const potato = usePotatoState(transport);
   const [openId, setOpenId] = useState<string | null>(null);
   if (!potato.state) return null;
@@ -73,6 +74,7 @@ function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hi
       onNotify={() => {}}
       onOpenSettings={() => {}}
       hidden={hidden}
+      sandboxTransport={sandbox}
     />
   );
 }
@@ -83,6 +85,17 @@ async function mount(transport: FakePotatoTransport, companions: CompanionView[]
 }
 
 describe('PotatoPage', () => {
+  it('first run: the computer step is there and opens the set up wizard', async () => {
+    sessionStorage.clear();
+    await act(async () => root.render(<Harness transport={fakePotatoTransport({ bots: [] })} companions={[]} sandbox={fakeSandboxTransport()} />));
+    await act(async () => {});
+    const step = host.querySelector('[data-step="computer"]')!;
+    expect(step.textContent).toContain('Set up its computer');
+    await act(async () => buttonByText(step as HTMLElement, 'Set up')!.click());
+    await act(async () => {});
+    expect(document.querySelector('.sbx-sheet[role="dialog"]')).not.toBeNull();
+  });
+
   it('opens the first bot, with its thread next to the list', async () => {
     const transport = fakePotatoTransport({ bots: [bot({ lastLine: 'hi' })], messages: { fish: [you('hello'), msg({ text: 'Fish heard: hello' })] } });
     await mount(transport);

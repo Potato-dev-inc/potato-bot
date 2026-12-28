@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // The starter picker: six cards from the data, "Make this helper" runs the create, add, save and routine calls, Blank
-// makes a plain bot, and a computer-needing card shows its note and the computer's set-up button.
+// makes a plain bot, and a computer-needing card shows its note and the computer's set-up button.
+import { fakeSandboxTransport, type SandboxTransport } from '../../../lib/potato-sandbox';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +30,7 @@ afterEach(() => {
   host.remove();
 });
 
-function setup(over: { onSetUpComputer?: () => void } = {}) {
+function setup(over: { onSetUpComputer?: () => void; sandbox?: SandboxTransport } = {}) {
   const companions = fakeCompanionTransport();
   const potato = fakePotatoTransport({ bots: [] });
   const settings = fakeBotSettingsTransport();
@@ -64,6 +65,7 @@ async function render(props: ReturnType<typeof setup>) {
         onSetUpByHand={props.onSetUpByHand}
         onClose={props.onClose}
         onSetUpComputer={props.onSetUpComputer}
+        sandbox={props.sandbox}
       />,
     ),
   );
@@ -112,6 +114,21 @@ describe('StarterPicker', () => {
     expect(onSetUpComputer).toHaveBeenCalledTimes(1);
     const inbox = host.querySelector('article[data-starter="inbox-helper"]') as HTMLElement;
     expect(inbox.textContent).not.toContain("Needs the helper's computer");
+  });
+
+  it.each([
+    ['not set up', { state: 'not_installed' as const }, "Needs the helper's computer", true],
+    ['ready', { state: 'stopped' as const }, '', false],
+    ['being set up', { state: 'installing' as const }, 'is being set up', false],
+    ['set up but did not start', { state: 'failed' as const }, "Needs the helper's computer", false],
+  ])('a computer that is %s: what the card says', async (_name, status, says, offers) => {
+    await render(setup({ onSetUpComputer: vi.fn(), sandbox: fakeSandboxTransport({ status }) }));
+    await act(async () => {});
+    const research = host.querySelector('article[data-starter="research-buddy"]') as HTMLElement;
+    const note = research.querySelector('.ck-potato-starter-note');
+    if (says) expect(note?.textContent).toContain(says);
+    else expect(note).toBeNull();
+    expect(!!buttonByText(research, 'Set up the computer')).toBe(offers);
   });
 
   it('"Set up by hand" opens the old sheet path', async () => {

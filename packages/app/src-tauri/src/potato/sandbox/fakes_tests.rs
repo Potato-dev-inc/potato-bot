@@ -221,6 +221,8 @@ impl FakeGuest {
             ["/usr/bin/test", "-x", "/opt/google/chrome/chrome", "-a", "-r", _] => code(i32::from(st.no_chrome)),
             // an agent's saved space is deleted by name
             ["/bin/rm", "-f", "--", _] => code(0),
+            // a terminal command
+            ["/usr/bin/setsid", ..] => code(0),
             // the clean-up that kills every process of the agent's user (its script comes on stdin)
             ["/bin/sh", "-s"] if call.stdin.as_ref().is_some_and(|b| String::from_utf8_lossy(b).contains("AGENT_LEFTOVER")) => {
                 st.agent_kills += 1;

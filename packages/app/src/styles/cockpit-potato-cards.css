@@ -89,6 +89,8 @@
   color: var(--label);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+  max-height: 40vh;
+  overflow: auto;
 }
 .cockpit .ck-potato-decision-result {
   margin: 8px 0 0;

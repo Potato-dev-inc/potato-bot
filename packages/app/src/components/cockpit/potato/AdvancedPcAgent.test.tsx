@@ -31,7 +31,8 @@ describe('agent on this PC', () => {
     const transport = fakeBotSettingsTransport({ options: { brain: 'acp', acpBrain: 'agy', acpAgents: [agy] } });
     await act(async () => root.render(<AdvancedTab bot={{ id: 'fish', name: 'Fish' }} transport={transport} defaultBrain="deepseek" />));
     await act(async () => {});
-    expect(host.textContent).toContain('its own tools are off');
+    expect(host.textContent).toContain('Its own tools are off');
+    expect(host.textContent).toContain('without one it can only talk');
     expect(host.textContent).toContain('your own Agy plan');
     expect(host.textContent).not.toContain("inside the bot's computer and can use only");
     expect(host.textContent).not.toContain('Set up in its computer');
@@ -52,6 +53,22 @@ describe('an agent on this PC, small things', () => {
     expect(host.querySelector('#ck-adv-tools')).toBeNull();
     await act(async () => root.render(<AdvancedTab bot={{ id: 'fish', name: 'Fish' }} transport={transport} defaultBrain="deepseek" />));
     expect(host.querySelector('#ck-adv-tools')).not.toBeNull();
+  });
+
+  it('has one switch for outside text, off at first, only with a computer', async () => {
+    const transport = fakeBotSettingsTransport({ options: { brain: 'acp', acpBrain: 'agy', acpAgents: [agy] } });
+    const tab = (key: string, t = transport) => <AdvancedTab key={key} bot={{ id: 'fish', name: 'Fish', pcAgent: 'Agy' }} transport={t} defaultBrain="deepseek" />;
+    await act(async () => root.render(tab('a')));
+    await act(async () => {});
+    const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-labelledby="ck-adv-pc-tools"]');
+    expect(toggle()!.getAttribute('aria-checked')).toBe('false');
+    expect(host.textContent).toContain('tries to trick the agent');
+    expect(host.textContent).toContain('send this chat or the bot\'s files out');
+    await act(async () => toggle()!.click());
+    expect(toggle()!.getAttribute('aria-checked')).toBe('true');
+    expect(transport.calls.filter((c) => c.method === 'setPcOutsideTools')).toEqual([{ method: 'setPcOutsideTools', args: ['fish', true] }]);
+    await act(async () => root.render(tab('b', fakeBotSettingsTransport({ sandboxOn: false }))));
+    expect(toggle()).toBeNull();
   });
 
   it('says on the card that the Labs switch is off, in both languages', async () => {

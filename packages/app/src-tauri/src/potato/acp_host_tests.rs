@@ -20,7 +20,7 @@ use super::{cost, labs};
 
 pub(super) struct FakePc {
     opts: String,
-    agents: std::path::PathBuf,
+    pub(super) agents: std::path::PathBuf,
     /// How many times a start was asked for.
     pub(super) starts: AtomicUsize,
 }
@@ -30,14 +30,19 @@ impl PcHost for FakePc {
         agent.pc.is_some()
     }
 
-    fn opener(&self, agent: &'static BrainAgent, work: &Path) -> Arc<dyn Opener> {
+    // nothing is started from these: the test plays the server
+    fn tool_server(&self, _: &BrainAgent) -> Option<super::bot_tools_link::ToolServer> {
+        Some(super::bot_tools_link::ToolServer { node: self.agents.join("node.exe"), script: self.agents.join("server.mjs"), base: "http://127.0.0.1:1".into() })
+    }
+
+    fn opener(&self, agent: &'static BrainAgent, work: &Path, tools: Option<super::bot_tools_link::ToolServer>) -> Arc<dyn Opener> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         // the version the lock was proven on, unless the test says another
         let opts = if self.opts.contains("version=") { self.opts.clone() } else { format!("{};version=1.5.16", self.opts) };
         let mut cfg = fake_agent::agent_config(&opts, &self.agents);
         // what follows is for the agent, not for the test program that plays it
         cfg.args.push("--".into());
-        let mut opener = PcOpener::new(agent, cfg, work);
+        let mut opener = PcOpener::new(agent, cfg, work, tools);
         // never this PC's own registry
         opener.autorun = if self.opts.contains("autorun=1") { || true } else { || false };
         Arc::new(opener)
@@ -45,7 +50,7 @@ impl PcHost for FakePc {
 }
 
 /// nimbus runs on the agent on this PC. No computer is wired in.
-fn rig(name: &str, opts: &str) -> (Rig, Arc<FakePc>) {
+pub(super) fn rig(name: &str, opts: &str) -> (Rig, Arc<FakePc>) {
     let rig = Rig::new(name);
     let pc = on_this_pc(&rig, opts);
     (rig, pc)
@@ -60,11 +65,11 @@ pub(super) fn on_this_pc(rig: &Rig, opts: &str) -> Arc<FakePc> {
     pc
 }
 
-fn replies(rig: &Rig) -> Vec<String> {
+pub(super) fn replies(rig: &Rig) -> Vec<String> {
     rig.thread().into_iter().filter(|m| m.from.kind == FromKind::Bot && m.kind == MsgKind::Text).map(|m| m.text).collect()
 }
 
-fn wait_for(rig: &Rig, what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn wait_for(rig: &Rig, what: &str, mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(30);
     while !done() {
         assert!(Instant::now() < until, "timed out waiting for: {what}; thread: {:?}", rig.thread().iter().map(|m| &m.text).collect::<Vec<_>>());
@@ -74,7 +79,7 @@ fn wait_for(rig: &Rig, what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Sends and waits for the answer. The first message of a run is echoed by the fake agent; later ones are its verbs.
-fn say(rig: &Rig, text: &str) -> String {
+pub(super) fn say(rig: &Rig, text: &str) -> String {
     let before = replies(rig).len();
     assert!(rig.svc.send("nimbus", text).unwrap().delivered);
     wait_for(rig, "a reply", || replies(rig).len() > before);
@@ -586,7 +591,7 @@ fn an_unexplained_tool_failure_ends_the_run_but_not_the_agent() {
 #[test]
 fn a_bot_moved_to_another_brain_is_no_longer_told_it_is_on_this_pc() {
     let (rig, _) = rig("pc-moved", "modes=default");
-    let prompt = |rig: &Rig| rig.svc.agent_prompt("nimbus", "Nimbus", &super::bot_settings::load(rig.svc.root(), "nimbus").unwrap(), "none", "hi");
+    let prompt = |rig: &Rig| rig.svc.agent_prompt("nimbus", "Nimbus", &super::bot_settings::load(rig.svc.root(), "nimbus").unwrap(), "none", "hi", &[]);
     assert!(prompt(&rig).contains("You have no tools"));
     rig.svc.set_talk_brain("nimbus", Some(BrainKind::Agents)).unwrap();
     assert!(!prompt(&rig).contains("You have no tools"));

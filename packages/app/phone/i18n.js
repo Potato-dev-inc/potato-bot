@@ -122,6 +122,9 @@ export const en = {
   'card.allow_job': 'Allow for this job',
   'card.deny': 'Deny',
   'card.why': 'Why: {why}',
+  'card.folder': 'In the folder {folder}',
+  'card.long': 'Long command, {n} lines. Scroll in the box to read all of it.',
+  'card.long_one': 'Long command, 1 line. Scroll in the box to read all of it.',
   'card.connector': 'Connect {service} on your PC',
   'card.connector_hint': 'Open Settings on your PC to finish. Then pick here.',
   'card.wf_save_pc': 'Open Potato Bot on your PC to save',
@@ -615,6 +618,9 @@ export const zh = {
   'card.allow_job': '這項工作都允許',
   'card.deny': '拒絕',
   'card.why': '原因：{why}',
+  'card.folder': '資料夾：{folder}',
+  'card.long': '指令很長，共 {n} 行。請在框內捲動看完。',
+  'card.long_one': '指令很長，共 1 行。請在框內捲動看完。',
   'card.connector': '請在電腦上連接 {service}',
   'card.connector_hint': '請在電腦的設定中完成，再回這裡選擇。',
   'card.wf_save_pc': '請在電腦上開啟 Potato Bot 來儲存',
@@ -1044,6 +1050,8 @@ export const NOTES = [
   ["{agent} was not found on this computer.", "這台電腦找不到 {agent}。"],
   ["{agent} could not be started on this computer. A file named {name} in its work folders can unlock it. Remove it, then press Stop and send your message again.", "{agent} 無法在這台電腦上啟動。工作資料夾裡名為 {name} 的檔案可以解除它的鎖定。請移除它，再按「停止」並重新傳送訊息。"],
   ["{agent} tried a tool that did not end as a refused one does, so it was stopped. Press Stop, then send your message again.", "{agent} 嘗試使用工具，結果和被拒絕時不一樣，所以已停止。請按「停止」，再傳一次訊息。"],
+  ["{agent} could not use the bot's tools safely, so it was stopped. Press Stop, then send your message again.", "{agent} 無法安全地使用機器人的工具，所以已停止。請按「停止」，再傳一次訊息。"],
+  ["{agent} could not be started on this computer. Its tools could not be set up.", "{agent} 無法在這台電腦上啟動。它的工具設定不起來。"],
   ["{agent}'s lock was changed while it ran, so it was stopped. Press Stop, then send your message again.", "{agent} 的鎖定在執行中被更改，所以已停止。請按「停止」，再傳一次訊息。"],
   ["{agent} could not be started on this computer. Its lock could not be set up.", "{agent} 無法在這台電腦上啟動。它的鎖定設定不起來。"],
   ["{agent} could not be started on this computer. A Command Processor AutoRun setting on this PC can break its lock. Remove it, then press Stop and send your message again.", "{agent} 無法在這台電腦上啟動。這台電腦的命令處理器 AutoRun 設定可能破壞它的鎖定。請移除該設定，再按「停止」並重新傳送訊息。"],
@@ -1145,6 +1153,40 @@ export const NOTES = [
   ["Changed its model from {a} to {b}.", "已把模型從 {a} 改成 {b}。"],
   ["(Stopped before it finished.)", "（還沒做完就停了。）"],
   ["(The answer was cut. Ask me to go on.)", "（回答太長，後面被截掉了。可以請我接著說。）"],
+  ["This command", "這個指令"],
+  ["This read", "這次讀取"],
+  ["This tool call", "這次工具呼叫"],
+  ["This task", "這個工作"],
+  ["This", "這個動作"],
+  ["pushes to a remote", "會推送到遠端"],
+  ["force-pushes to a remote", "會強制推送到遠端"],
+  ["throws away uncommitted work", "會丟掉尚未提交的內容"],
+  ["publishes a package", "會發布套件"],
+  ["reaches another computer (ssh, scp, sftp, rsync)", "會連到另一台電腦（ssh、scp、sftp、rsync）"],
+  ["merges a pull request", "會合併 pull request"],
+  ["makes or changes a release", "會建立或更改 release"],
+  ["deletes a repository", "會刪除一個儲存庫"],
+  ["deploys to the outside world", "會部署到對外環境"],
+  ["deletes files outside the work folder", "會刪除工作資料夾以外的檔案"],
+  ["drops or empties a database", "會刪除或清空資料庫"],
+  ["runs text it was piped as a script", "會把傳進來的文字當成指令稿執行"],
+  ["changes something in its computer", "會更動它電腦裡的東西"],
+  ["hides a command inside many layers", "把指令藏在很多層裡面"],
+  ["reads from your {name} account", "會讀取你的 {name} 帳號"],
+  ["may change things or use a real account through a connected tool", "可能透過連接的工具更動內容或使用真實帳號"],
+  ["puts a file from its computer into the chat", "會把它電腦裡的檔案放到對話中"],
+  ["It is a connector in Settings.", "這是「設定」裡的一個連接器。"],
+  ["We have no one-click connector for it; use Add your own in Settings.", "我們沒有它的一鍵連接器；請到「設定」用「自行新增」。"],
+  ["{url} - It has no sign-in or token yet.", "{url} - 它還沒有登入或金鑰。"],
+  ["It stays off until you switch it on in Routines. The full text is below.", "在「例行工作」裡開啟之前，它會保持關閉。完整內容在下面。"],
+  ["Goal: {goal}. No step was finished yet. Keep going gives it {limit} more.", "目標：{goal}。還沒有完成任何步驟。按「繼續」會再給它 {limit}。"],
+  ["Goal: {goal}. 1 step was finished. Keep going gives it {limit} more.", "目標：{goal}。已完成 1 步。按「繼續」會再給它 {limit}。"],
+  ["Goal: {goal}. {n} steps were finished. Keep going gives it {limit} more.", "目標：{goal}。已完成 {n} 步。按「繼續」會再給它 {limit}。"],
+  ["Goal: {goal}. No step was finished yet. Raise limit lifts the limit and it goes on at once. Stop ends the job.", "目標：{goal}。還沒有完成任何步驟。按「提高上限」會放寬限制並立刻繼續。按「停止」會結束工作。"],
+  ["Goal: {goal}. 1 step was finished. Raise limit lifts the limit and it goes on at once. Stop ends the job.", "目標：{goal}。已完成 1 步。按「提高上限」會放寬限制並立刻繼續。按「停止」會結束工作。"],
+  ["Goal: {goal}. {n} steps were finished. Raise limit lifts the limit and it goes on at once. Stop ends the job.", "目標：{goal}。已完成 {n} 步。按「提高上限」會放寬限制並立刻繼續。按「停止」會結束工作。"],
+  ["Goal: {goal}. It has not finished any step yet. Keep going gives it {n} more tries.", "目標：{goal}。它還沒有完成任何步驟。按「繼續」會再給它 {n} 次機會。"],
+  ["Goal: {goal}. What it tried: {tried}. Keep going gives it {n} more tries.", "目標：{goal}。它試過：{tried}。按「繼續」會再給它 {n} 次機會。"],
 ];
 
 let compiled = null;
@@ -1183,11 +1225,21 @@ const STOPPED_TAIL = '(Stopped before it finished.)';
 const CUT_TAIL = '(The answer was cut. Ask me to go on.)';
 const WAIT_NOTE = 'Routine: Wait finished';
 
+/** A card's "This command pushes to a remote and ...": only when every part is one the app writes. */
+function riskWhy(text) {
+  const m = /^(This command|This read|This tool call|This task|This) (.+)\.$/s.exec(text);
+  if (!m) return null;
+  const parts = m[2].split(' and ').map((part) => [part, whole(part)]);
+  return parts.every(([part, zhPart]) => part !== zhPart) ? whole(m[1]) + parts.map(([, zhPart]) => zhPart).join('，也') + '。' : null;
+}
+
 /** A note row in the language of the page: Traditional Chinese for a known note, anything else as it came. */
 export function noteText(text) {
   // The wake-up message of a finished wait is written for the bot; the person sees only its title.
   if (text && text.startsWith(WAIT_NOTE + '\n\n')) return current === 'zh' ? '例行工作：等待已完成' : WAIT_NOTE;
   if (!text || current !== 'zh') return text;
+  const risk = riskWhy(text);
+  if (risk !== null) return risk;
   const steps = /^(.+\.) (?:1 step was finished|(\d+) steps were finished)\.$/s.exec(text);
   if (steps) {
     const head = whole(steps[1]);

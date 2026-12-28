@@ -175,7 +175,8 @@ impl Probe for LiveProbe {
         // The look-up starts the same program, so it starts it locked too.
         let locked = super::brains::find(agent).and_then(|a| a.pc.as_ref().map(|pc| (a, pc)));
         if let Some((a, pc)) = locked {
-            super::pc_lock::apply(&mut cfg, &pc.lock, &crate::potato::live::root(), a.id, "_probe")?;
+            // no tools here: the lock that refuses everything, and no server
+            super::pc_lock::apply(&mut cfg, &pc.lock, &super::pc_lock::files(pc.lock.files), &crate::potato::live::root(), a.id, "_probe")?;
         }
         let label = cfg.label.clone();
         if super::install::is_missing(&cfg, &super::config::RealHost) {

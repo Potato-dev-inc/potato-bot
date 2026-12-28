@@ -119,6 +119,12 @@ static SHAPES: Lazy<Vec<(Regex, String)>> = Lazy::new(|| {
         .collect()
 });
 
+/// A match that holds no secret: a label whose whole value is a variable (`token=$GITHUB_TOKEN`; capitals only, so `$uper5ecret` stays a password) or is masked already. Left as
+/// it is, so masking a masked text changes nothing.
+static NO_SECRET: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)^[ \t]*(?:export[ \t]+)?[A-Za-z0-9_\-]+[ \t]*[=:][ \t]*(?:(?:basic|token|digest)[ \t]+)?["']?(?:\[REDACTED\]|\$(?-i:[A-Z_][A-Z0-9_]*)|\$\{(?-i:[A-Z_][A-Z0-9_]*)\})["']?$"#).expect("no secret")
+});
+
 /// A long opaque run: 40+ base64/hex/url-safe characters (at least 30 of them letters or digits, so
 /// rules drawn with `=` or `-` survive).
 static LONG_RUN: Lazy<Regex> = Lazy::new(|| Regex::new(r"[A-Za-z0-9+/=_\-]{40,}").expect("long run"));
@@ -156,6 +162,9 @@ pub fn find_spans(text: &str, ctx: &RedactContext, mode: Mode) -> Vec<Span> {
     for (re, with) in SHAPES.iter() {
         for caps in re.captures_iter(text) {
             let whole = caps.get(0).expect("group 0");
+            if NO_SECRET.is_match(whole.as_str()) {
+                continue;
+            }
             let mut replacement = String::new();
             caps.expand(with, &mut replacement);
             spans.push(Span { start: whole.start(), end: whole.end(), with: replacement });

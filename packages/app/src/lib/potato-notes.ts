@@ -51,6 +51,16 @@ function whole(text: string): string {
   return text;
 }
 
+const RISK_WHY = /^(This command|This read|This tool call|This task|This) (.+)\.$/s;
+
+/** A card's "This command pushes to a remote and ...": only when every part is one the app writes. */
+function riskWhy(text: string): string | null {
+  const m = RISK_WHY.exec(text);
+  if (!m) return null;
+  const parts = m[2].split(' and ').map((part) => [part, whole(part)]);
+  return parts.every(([part, zh]) => part !== zh) ? `${whole(m[1])}${parts.map(([, zh]) => zh).join('，也')}。` : null;
+}
+
 /** A bot's reply: only the lines the app writes (it asked with a card; it was cut off) are swapped; the bot's own words never are. */
 export function replyText(text: string): string {
   if (text === ASKED) return t(ASKED);
@@ -65,6 +75,8 @@ export function noteText(text: string): string {
   // The wake-up message of a finished wait is written for the bot; the person sees only its title.
   if (text.startsWith(`${WAIT_NOTE}\n\n`)) return t(WAIT_NOTE);
   if (!text || getLocale() === 'en') return text;
+  const risk = riskWhy(text);
+  if (risk !== null) return risk;
   const steps = STEPS_TAIL.exec(text);
   if (steps) {
     const head = whole(steps[1]);

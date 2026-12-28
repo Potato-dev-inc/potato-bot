@@ -13,7 +13,7 @@ import {
   currentModelLabel,
   MODEL_CHANGED_EVENT,
   modelMenuItems,
-  pcAgentWarning,
+  pcAgentLine,
   pickModel,
   tauriBotSettingsTransport,
   type BotOptions,
@@ -277,7 +277,7 @@ ${i.hint ?? ''}`.toLowerCase().includes(needle)) : items;
           </div>
           {opts.acpAgents
             ?.filter((a) => a.onPc)
-            .flatMap((a) => pcAgentWarning(a.label))
+            .map((a) => pcAgentLine(a.label))
             .map((line) => (
               <p key={line} className="ck-potato-model-empty">
                 {line}

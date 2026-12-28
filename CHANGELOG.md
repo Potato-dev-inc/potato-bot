@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.24
+
+This is a beta. It fixes several things that were broken for every bot in 1.0.23, lets Agy work in the bot's own computer, and adds computer setup to the first-run screen.
+
+**Fixed for every bot**
+- A bot can read the files in its computer again: reading a file always failed.
+- A terminal command with line breaks or tabs runs; before, you approved it and it failed.
+- Stop now also ends a command the bot has running in its computer.
+- An approval card shows the whole command and the folder it runs in. If a command is too long to show, or a hidden secret could change what it does, it is refused instead of shown in part.
+- Only a variable written in capitals (like $GITHUB_TOKEN) is shown; a password that starts with $ is hidden.
+- Traditional Chinese: the reasons on approval cards are translated.
+
+**Agy on this PC (Labs, "Agents on this PC", off by default)**
+- Agy can now use the bot's own tools in the bot's own computer. It can write and list files there, if that computer is set up.
+- One switch in the bot's Settings tab, "Terminal, browser and screen", also lets it run commands, browse, use the screen and read files there. It is off by default: a bad page could try to trick the agent, or make it send your chat or the bot's files out.
+- Agy's own tools for your PC stay locked, and approval cards for Agy offer only Allow once.
+- Still only in your private chat, and only with Agy 1.5.16.
+
+**First-run screen**
+- It now includes setting up the bot's own computer (optional), after your AI key and before making your helper. It shows how setup is going, and you can go on while it runs.
+
+**Good to know**
+- A program that starts itself as a separate background session can keep running after Stop.
+- A message over 4,000 characters is still cut without a note.
+- An approval card that was waiting from before the update can't be approved if its command was cut. Ask the bot again.
+
 ## 1.0.23
 
 This is a beta. You can now use Agy on this PC as a bot's model, a bot's Codex asks before it acts, and long answers and code show properly.

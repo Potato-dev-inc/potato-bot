@@ -252,7 +252,7 @@ test("every error code the app sends has a sentence of advice where it matters",
   assert.match(e("SANDBOX_DAILY_CAP"), /no computer actions left/);
   assert.match(e("URL_NOT_ALLOWED"), /public web address/);
   assert.match(e("SANDBOX_OFF"), /switched off/);
-  assert.equal(e("SOMETHING_ELSE"), "computer_act did not run [SOMETHING_ELSE]: m");
+  assert.match(e("SOMETHING_ELSE"), /^computer_act did not run \[SOMETHING_ELSE\]:\n[\s\S]*<sandbox_data tool="computer_act">\nm\n<\/sandbox_data>$/);
 });
 
 test("a slow or missing screen tells the model the next step in plain words", () => {

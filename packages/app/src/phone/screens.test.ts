@@ -544,6 +544,19 @@ describe('cards', () => {
     expect(s.callsTo(answerPath)[0].body).toEqual({ answer: 'allow_job' });
     await waitFor(() => !m.root.querySelector('.card'));
   });
+  it('approval: every line of the command, and the folder', async () => {
+    const { m } = await withCard({ kind: 'approval', action: 'git push\nrm -rf x', folder: '/tmp/w', choices: [] });
+    expect(q(m, '.card-action').textContent).toBe('git push\nrm -rf x');
+    expect(hasText(m.root, 'In the folder /tmp/w')).toBe(true);
+  });
+  it('approval: says there is more when the command is long', async () => {
+    const { m } = await withCard({ kind: 'approval', action: Array(12).fill('echo hi').join('\n'), choices: [] });
+    expect(hasText(m.root, 'Long command, 12 lines.')).toBe(true);
+  });
+  it('approval: no "Allow for this job" where it cannot work', async () => {
+    const { m } = await withCard({ kind: 'approval', action: 'x', choices: [], noJobAllow: true });
+    expect(labels(m)).toEqual(['Allow once', 'Deny']);
+  });
   it.each([['Allow once', 'allow_once'], ['Deny', 'deny']])('approval %s posts %s', async (label, answer) => {
     const { s, m } = await withCard({ kind: 'approval', action: 'x', choices: [] });
     btn(m.root, label).click();

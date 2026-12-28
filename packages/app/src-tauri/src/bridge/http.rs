@@ -70,6 +70,9 @@ pub(super) fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, St
     // handoff: never read past this route's limit (one byte more tells the route it is too big)
     let content_length = if crate::potato::handoff::serve::is_target(&target) { content_length.min(crate::potato::handoff::serve::MAX_BODY + 1) } else { content_length };
 
+    // the bot's tools: the same, with room for one file
+    let content_length = if target.starts_with(crate::potato::bot_tools_link::ROUTE) { content_length.min(crate::potato::bot_tools_link::MAX_BODY + 1) } else { content_length };
+
     let body_start = header_end + 4;
     while buf.len().saturating_sub(body_start) < content_length {
         let n = stream
@@ -231,6 +234,17 @@ pub(super) fn handle_connection(
             let given = mobile_pairing::header_value(&req.headers_raw, crate::potato::computer_agent::HEADER);
             let local = caller == mobile_pairing::Caller::Local;
             let (status, value) = crate::potato::computer_agent::serve(local, given, &req.method, &raw, &req.body);
+            return write_json(stream.stream, status, &value);
+        }
+    }
+    // The bot's tools for an agent on this PC (one run's token; local callers only; a call waits for its answer). No CORS headers.
+    {
+        let (path, _) = split_target(&req.target);
+        let raw: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        if raw.starts_with(&["potato", "bot-tools"]) {
+            let given = mobile_pairing::header_value(&req.headers_raw, crate::potato::bot_tools_link::HEADER);
+            let local = caller == mobile_pairing::Caller::Local;
+            let (status, value) = crate::potato::bot_tools_link::serve(local, given, &req.method, &raw, &req.body);
             return write_json(stream.stream, status, &value);
         }
     }

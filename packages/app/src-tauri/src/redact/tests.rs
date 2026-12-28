@@ -200,3 +200,14 @@ bye",
         assert_eq!(out.as_str(), input, "false positive: {out}");
     }
 }
+
+#[test]
+fn only_a_capital_variable_counts_as_no_secret() {
+    for hidden in ["password=$uperSecret1", "DB_PASSWORD='$ecretPass99'", "password: $Hunter2222", "password=${uperSecret1}"] {
+        let out = text_with(hidden, &ctx());
+        assert!(out.as_str().contains("[REDACTED]"), "{hidden}: {out}");
+    }
+    for kept in ["token=$GITHUB_TOKEN", "token=${GITHUB_TOKEN}", "password=$DB_PASS_2"] {
+        assert_eq!(text_with(kept, &ctx()).as_str(), kept);
+    }
+}

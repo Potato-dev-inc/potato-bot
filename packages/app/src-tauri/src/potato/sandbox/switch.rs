@@ -267,6 +267,12 @@ impl Sandbox for Switch {
         self.cur().start()
     }
 
+    fn end_commands(&self, owner: &str) {
+        // Both: the computer may have been switched since the command began.
+        self.main.end_commands(owner);
+        self.panacea.end_commands(owner);
+    }
+
     fn shell(&self, command: &str, cwd: Option<&str>, timeout: Duration) -> SbxResult<ShellOutput> {
         self.idle()?;
         self.cur().shell(command, cwd, timeout)

@@ -132,6 +132,16 @@ pub async fn potato_bot_tools_set(bot_id: String, tools: ToolSwitches) -> Result
     .await
 }
 
+/// The bot's switch for an agent on this PC: may it also use the terminal, browser and screen of the bot's computer.
+#[tauri::command]
+pub async fn potato_bot_pc_outside_tools_set(bot_id: String, on: bool) -> Result<BotOptions, String> {
+    run(move |s| {
+        s.set_pc_outside_tools(&bot_id, on)?;
+        s.bot_options(&bot_id)
+    })
+    .await
+}
+
 /// Sets how much the bot asks before it acts in its computer: `ask_first`, `ask_when_risky` or `full`. Only this command
 /// writes the level; nothing the bot can call reaches it.
 #[tauri::command]

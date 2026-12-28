@@ -585,6 +585,12 @@ pub struct DecisionCard {
     /// An approval that may be answered "Always allow" (one exact, non-destructive command class). Absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_always_allow: bool,
+    /// "Allow for this job" cannot work on this approval: the button is not shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_job_allow: bool,
+    /// The folder an approval's command would run in, when it is not the bot's home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// A "Save this workflow?" card: the whole workflow text, shown as it is (line breaks kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

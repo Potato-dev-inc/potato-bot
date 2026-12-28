@@ -78,6 +78,8 @@
   gap: 12px;
   padding: 24px;
   text-align: center;
+  justify-content: safe center;
+  overflow-y: auto;
 }
 .cockpit .ck-potato-welcome h2 {
   margin: 0;
@@ -91,7 +93,7 @@
 
 /* One plain line under the steps: what a key is, and where to get one. */
 .cockpit .ck-potato-welcome p.ck-potato-welcome-help {
-  width: 320px;
+  width: 360px;
   max-width: 100%;
   font-size: 12px;
   line-height: 1.5;
@@ -107,7 +109,7 @@
   margin: 8px 0 0;
   padding: 0;
   list-style: none;
-  width: 320px;
+  width: 360px;
   max-width: 100%;
   display: flex;
   flex-direction: column;
@@ -122,6 +124,8 @@
   padding: 4px 8px 4px 10px;
   border-radius: 10px;
   background: var(--bg-raised);
+  flex-wrap: wrap;
+  text-align: left;
 }
 .cockpit .ck-potato-welcome-n {
   flex: none;
@@ -140,9 +144,17 @@
   color: var(--bg);
 }
 .cockpit .ck-potato-welcome-text {
-  flex: 1;
+  flex: 1 1 130px;
   min-width: 0;
   font-size: 13px;
+}
+.cockpit .ck-potato-welcome .ck-potato-welcome-state {
+  /* under the title and its buttons, the row's full width, lined up with the title */
+  flex-basis: 100%;
+  white-space: pre-line;
+  padding: 0 0 4px 32px;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 /* Wraps the page so Settings can open over it without unmounting it (the bot's screen stays connected). */
@@ -151,4 +163,9 @@
 }
 .cockpit .ck-potato-keep[hidden] {
   display: none;
+}
+
+/* "Continue setup" and "Later" stay beside the title. */
+.cockpit [data-step='computer'] > .ck-potato-welcome-text {
+  flex-basis: 100px;
 }

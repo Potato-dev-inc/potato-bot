@@ -394,7 +394,13 @@ function PotatoPageInner(props: PotatoPageProps) {
   ) : pending ? (
     <div className="ck-potato-blank" aria-hidden="true" />
   ) : state.bots.length === 0 ? (
-    <Welcome keySet={state.key.set} onNewBot={() => setPickerOpen(true)} />
+    <Welcome
+      keySet={state.key.set}
+      onNewBot={() => setPickerOpen(true)}
+      sandbox={sandboxTransport}
+      onSetUpComputer={() => setWizardOpen(true)}
+      wizardOpen={wizardOpen}
+    />
   ) : (
     <div className="ck-potato-blank" aria-hidden="true" />
   );
@@ -512,6 +518,7 @@ function PotatoPageInner(props: PotatoPageProps) {
             if (note) onNotify(note);
           }}
           onSetUpComputer={sandboxTransport ? () => setWizardOpen(true) : undefined}
+          sandbox={sandboxTransport}
           onSetUpByHand={() => {
             setPickerOpen(false);
             setSheetOpen(true);
