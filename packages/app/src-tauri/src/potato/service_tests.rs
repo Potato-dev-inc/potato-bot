@@ -17,7 +17,7 @@ use super::env::HostEnv;
 use super::protocol::{parse_event, Event};
 use super::service::*;
 use super::sidecar::{Child, Launcher, LineSink, NodeState, SpawnSpec};
-use super::store::{self, BrainKind, FromKind, MsgKind, Settings};
+use super::store::{self, BrainKind, FromKind, Message, MsgKind, Settings};
 
 pub(super) const KEY: &str = "sk-test-deepseek-key-1234567890";
 const RUNNING: i32 = i32::MIN;
@@ -38,6 +38,9 @@ impl super::sandbox::relay_pipe::Forward for NoForward {
 }
 
 impl Host for FakeHost {
+    fn close_chats(&self) {
+        self.changes.lock().push("(chats closed)".into());
+    }
     fn now_ms(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
@@ -62,8 +65,17 @@ impl Host for FakeHost {
     fn plan_program(&self) -> Option<PathBuf> {
         self.secrets.lock().get("__plan_program").map(PathBuf::from)
     }
+    fn go_key(&self) -> Option<String> {
+        self.secrets.lock().get("__go_signin").cloned()
+    }
+    fn go_app_installed(&self) -> bool {
+        self.secrets.lock().contains_key("__go_app")
+    }
     fn host_env(&self) -> HostEnv {
-        HostEnv { values: vec![("PATH".into(), "C:\\bin".into()), ("SystemRoot".into(), "C:\\Windows".into()), ("ANTHROPIC_API_KEY".into(), "sk-ant-never".into())] }
+        let mut values = vec![("PATH".into(), "C:\\bin".into()), ("SystemRoot".into(), "C:\\Windows".into()), ("ANTHROPIC_API_KEY".into(), "sk-ant-never".into())];
+        // A real brain program in a test is pointed at a local stand-in, as a debug build allows.
+        values.extend(std::env::var("FISHD_DEEPSEEK_BASE_URL").ok().map(|v| ("FISHD_DEEPSEEK_BASE_URL".into(), v)));
+        HostEnv { values }
     }
     fn secret(&self, name: &str) -> Option<String> {
         self.secrets.lock().get(name).cloned()
@@ -542,6 +554,104 @@ fn a_new_message_from_the_owner_clears_the_last_error_at_once() {
 }
 
 #[test]
+fn a_plan_that_is_used_up_or_signed_out_has_its_own_code_and_line() {
+    for (name, sent_code, code, line) in [
+        ("plan-limit", "PROVIDER_LIMIT", "plan_limit", super::anthropic_cli::LIMIT_NOTE),
+        ("plan-out", "PROVIDER_AUTH", "plan_signed_out", super::anthropic_cli::SIGNED_OUT_NOTE),
+    ] {
+        let rig = Rig::new(name);
+        rig.host.secrets.lock().insert("__plan_program".into(), "C:\\bin\\plan.exe".into());
+        rig.svc.set_settings(Settings { brain: BrainKind::AnthropicPlan, ..Settings::default() }).unwrap();
+        let sent = rig.svc.send("nimbus", "hi").unwrap();
+        rig.post(vec![json!({"v":1,"type":"error","code":sent_code,"conversationId":"app:dm:nimbus","inReplyTo":sent.id})]);
+        assert_eq!(rig.svc.state().unwrap().bots[0].last_error.as_deref(), Some(code));
+        assert_eq!(rig.notes().last().unwrap(), line);
+    }
+}
+
+fn thread_of_mine(rig: &Rig) -> Vec<(String, String)> {
+    rig.thread().into_iter().filter(|m| m.from.kind == FromKind::You).map(|m| (m.id, m.text)).collect()
+}
+
+fn sends_to_brain(rig: &Rig) -> Vec<Value> {
+    rig.inbox(0).0.into_iter().filter(|i| i["type"] == "send").collect()
+}
+
+fn fail(rig: &Rig, id: &str) {
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":"app:dm:nimbus","inReplyTo":id})]);
+}
+
+#[test]
+fn try_again_sends_the_owners_unanswered_line_once_without_saving_it_twice() {
+    let rig = Rig::new("retry");
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_NOTHING_TO_RETRY");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_BUSY", "its turn is running");
+    fail(&rig, &sent.id);
+    let out = rig.svc.retry("nimbus").unwrap();
+    assert_eq!((out.id.as_str(), out.delivered), (sent.id.as_str(), true));
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_BUSY", "a double press sends once");
+    assert_eq!(thread_of_mine(&rig), vec![(sent.id.clone(), "hi".to_string())]);
+    let items = sends_to_brain(&rig);
+    assert_eq!(items.len(), 2);
+    assert_eq!((&items[1]["id"], &items[1]["text"], &items[1]["trust"]), (&items[0]["id"], &items[0]["text"], &items[0]["trust"]));
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error, None);
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["hello"])]);
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_NOTHING_TO_RETRY", "the bot answered it");
+}
+
+#[test]
+fn try_again_never_takes_a_line_from_another_chat_or_one_the_owner_did_not_write() {
+    let rig = Rig::new("retry-other");
+    let other = |conversation: &str, kind: FromKind, by: Option<&str>| {
+        store::append_message(&rig.root, conversation, Message::new(2_000, kind, by, MsgKind::Text, "not the owner's app line"), None).unwrap();
+    };
+    other("discord:dm:42", FromKind::You, None);
+    other("app:room:team", FromKind::You, None);
+    other("app:dm:nimbus", FromKind::Note, Some("peer"));
+    other("app:dm:nimbus", FromKind::Note, Some("routine"));
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_NOTHING_TO_RETRY");
+    assert!(sends_to_brain(&rig).is_empty());
+}
+
+#[test]
+fn try_again_takes_the_attached_files_along_as_the_first_time() {
+    use base64::Engine;
+    let rig = Rig::new("retry-files");
+    let data = base64::engine::general_purpose::STANDARD.encode("line one");
+    let files = [super::attachments::Incoming { name: "a.txt".into(), kind: String::new(), data }];
+    let prepared = super::attachments::prepare(&rig.root, "nimbus", "look", &files, 7, None).unwrap();
+    let sent = rig.svc.send_with_files("nimbus", &prepared).unwrap();
+    fail(&rig, &sent.id);
+    rig.svc.retry("nimbus").unwrap();
+    let items = sends_to_brain(&rig);
+    assert_eq!(items[1]["text"], items[0]["text"]);
+    assert_eq!(items[1]["images"], items[0]["images"]);
+    fail(&rig, &sent.id);
+    super::attachments::forget(&rig.root, "nimbus", &prepared.saved);
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_ATTACHMENT");
+}
+
+#[test]
+fn try_again_has_the_checks_of_a_normal_send() {
+    let rig = Rig::new("retry-checks");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    fail(&rig, &sent.id);
+    super::hold::save(&rig.root, &super::hold::Hold { held: true, ..Default::default() }).unwrap();
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_PAUSED");
+    super::hold::resume(&rig.root).unwrap();
+    rig.brains.set_enabled(false);
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_OFF");
+    rig.brains.set_enabled(true);
+    // no key any more: the same stop as a send
+    rig.host.secrets.lock().remove(SECRET_DEEPSEEK);
+    let out = rig.svc.retry("nimbus").unwrap();
+    assert!(!out.delivered);
+    assert_eq!(out.state, BrainState::NeedsKey);
+    assert_eq!(thread_of_mine(&rig).len(), 1);
+}
+
+#[test]
 fn switching_the_brain_clears_the_old_brains_last_error() {
     let rig = Rig::ready("error-brain-switch");
     let first = rig.svc.send("nimbus", "hi").unwrap();
@@ -576,7 +686,7 @@ fn without_a_key_the_message_is_saved_with_a_note_and_nothing_starts() {
     assert!(!out.delivered);
     assert_eq!(out.state, BrainState::NeedsKey);
     assert_eq!(rig.spawned(), 0);
-    assert_eq!(rig.notes(), ["Add this bot's model key in Settings to talk with Nimbus."]);
+    assert_eq!(rig.notes(), ["Nimbus has no model to think with yet."]);
     assert_eq!(rig.thread().len(), 2, "the person's line is still there");
     assert_eq!(rig.state(), BrainState::NeedsKey);
 }
@@ -619,6 +729,7 @@ fn an_agent_brain_that_is_not_set_up_is_needs_agent_not_a_broken_install() {
 fn while_potato_bot_is_off_a_send_is_refused_and_the_routes_do_not_exist() {
     let rig = Rig::new("off");
     rig.svc.set_enabled(false);
+    assert!(rig.host.changes.lock().iter().any(|c| c == "(chats closed)"), "the bots' agent chats stop with it");
     let err = rig.svc.send("nimbus", "hi").unwrap_err();
     assert_eq!(err.code, "POTATO_OFF");
     assert!(rig.thread().is_empty(), "nothing is saved while it is off");
@@ -725,7 +836,7 @@ fn a_message_the_brain_had_fetched_but_not_answered_is_reported_not_repeated() {
     assert!(items.iter().any(|i| i["id"] == lost.id.as_str()), "the brain fetched it");
     rig.child(0).exit_with(1);
     rig.svc.tick();
-    assert!(rig.notes().iter().any(|n| n == "Nimbus's brain stopped before it answered."), "{:?}", rig.notes());
+    assert!(rig.notes().iter().any(|n| n == "Nimbus stopped before it answered."), "{:?}", rig.notes());
     rig.advance(2_000);
     rig.svc.tick();
     let (items, _) = rig.inbox(0);
@@ -746,7 +857,7 @@ fn five_crashes_stop_it_for_good_until_start_again() {
     }
     assert_eq!(rig.state(), BrainState::Stopped);
     assert_eq!(rig.spawned(), 5);
-    assert!(rig.notes().iter().any(|n| n == "Nimbus's brain stopped: the brain exited with code 1. Press Start again."), "{:?}", rig.notes());
+    assert!(rig.notes().iter().any(|n| n == "Nimbus stopped: the brain exited with code 1. Press Start again."), "{:?}", rig.notes());
     // a message does not start it; the person's "Start again" does
     let out = rig.svc.send("nimbus", "still there?").unwrap();
     assert_eq!((out.delivered, out.state), (false, BrainState::Stopped));
@@ -771,7 +882,7 @@ fn the_stopped_note_says_why_from_what_the_brain_printed() {
         rig.svc.tick();
     }
     assert_eq!(rig.state(), BrainState::Stopped);
-    let want = "Nimbus's brain stopped: Error: EISDIR: illegal operation on a directory, lstat 'C:'. Press Start again.";
+    let want = "Nimbus stopped: Error: EISDIR: illegal operation on a directory, lstat 'C:'. Press Start again.";
     assert!(rig.notes().iter().any(|n| n == want), "{:?}", rig.notes());
     // a message to a stopped brain says the same, not the bare sentence
     rig.svc.send("nimbus", "still there?").unwrap();
@@ -788,7 +899,7 @@ fn a_brain_that_cannot_be_started_says_so_in_the_note() {
         rig.svc.tick();
     }
     assert_eq!(rig.state(), BrainState::Stopped);
-    assert!(rig.notes().iter().any(|n| n == "Nimbus's brain stopped: could not start the brain: no. Press Start again."), "{:?}", rig.notes());
+    assert!(rig.notes().iter().any(|n| n == "Nimbus stopped: could not start the brain: no. Press Start again."), "{:?}", rig.notes());
 }
 
 #[test]
@@ -1330,7 +1441,7 @@ fn a_new_brain_is_first_told_the_last_turns_and_not_the_message_it_is_about_to_g
     assert_eq!(items[0]["type"], "history", "{items:?}");
     let turns = items[0]["turns"].as_array().unwrap();
     let flat: Vec<(String, String)> = turns.iter().map(|t| (t["role"].as_str().unwrap().to_string(), t["text"].as_str().unwrap().to_string())).collect();
-    let kept = |turns: &[(String, String)]| turns.iter().filter(|(_, text)| !text.starts_with("(Handled earlier")).cloned().collect::<Vec<_>>();
+    let kept = |turns: &[(String, String)]| turns.iter().filter(|(_, text)| !text.starts_with("(No reply to this") && !text.starts_with("(Answered earlier")).cloned().collect::<Vec<_>>();
     assert_eq!(kept(&flat), vec![("user".to_string(), "hello".to_string()), ("user".to_string(), "first question".to_string()), ("assistant".to_string(), "first answer".to_string())]);
     assert_eq!(items[1]["type"], "send");
     assert_eq!(items[1]["id"], second.id.as_str());
@@ -1498,4 +1609,801 @@ fn a_claude_main_brain_falls_back_to_the_listed_brain_and_is_never_a_fallback_it
     use super::fallback;
     assert_eq!(fallback::chain(BrainKind::Anthropic, &[BrainKind::Deepseek, BrainKind::AnthropicPlan, BrainKind::Anthropic], true), vec![BrainKind::Anthropic, BrainKind::Deepseek]);
     assert_eq!(fallback::chain(BrainKind::Deepseek, &[BrainKind::Anthropic, BrainKind::Go], true), vec![BrainKind::Deepseek, BrainKind::Go]);
+}
+
+fn go_rig(name: &str) -> Rig {
+    let rig = Rig::new(name);
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    rig.svc.set_settings(Settings { brain: BrainKind::Go, ..Settings::default() }).unwrap();
+    rig
+}
+
+/// As `secret_set` does it: the store first, then the engine is told.
+fn replace_go_key(rig: &Rig) {
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-new".into());
+    rig.svc.forget_key_check(super::service::SECRET_GO);
+}
+
+fn leave(rig: &Rig, n: usize) {
+    rig.child(n).exit_with(0);
+    rig.svc.tick();
+}
+
+#[test]
+fn a_replaced_key_restarts_the_idle_brain_that_uses_it() {
+    let rig = go_rig("key-idle");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    fail(&rig, &sent.id);
+    // a key this brain does not use
+    rig.svc.forget_key_check(super::service::SECRET_DEEPSEEK);
+    assert!(!rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"), "a brain on another key stays");
+    replace_go_key(&rig);
+    assert!(rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"));
+    rig.svc.retry("nimbus").unwrap();
+    assert_eq!(rig.svc.retry("nimbus").unwrap_err().code, "POTATO_BUSY");
+    leave(&rig, 0);
+    assert_eq!(rig.spawned(), 2);
+    assert_eq!(rig.launcher.spawned.lock()[1].go_key.as_deref(), Some("oc-new"));
+    assert_eq!(sends_to_brain(&rig).len(), 1, "the line reaches the new brain once");
+}
+
+#[test]
+fn a_replaced_key_waits_for_the_running_turn_and_keeps_new_lines_for_the_new_brain() {
+    let rig = go_rig("key-busy");
+    let first = rig.svc.send("nimbus", "one").unwrap();
+    replace_go_key(&rig);
+    rig.svc.tick();
+    assert!(!rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"), "the turn goes on");
+    rig.svc.send("nimbus", "two").unwrap();
+    assert_eq!(sends_to_brain(&rig).len(), 1, "not handed to the brain with the old key");
+    rig.post(vec![reply("app:dm:nimbus", &first.id, &["done"])]);
+    rig.svc.tick();
+    assert!(rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"));
+    leave(&rig, 0);
+    assert_eq!(rig.spawned(), 2);
+    let texts: Vec<Value> = sends_to_brain(&rig).iter().map(|i| i["text"].clone()).collect();
+    assert_eq!(texts, vec![json!("two")]);
+}
+
+fn fail_after_steps(rig: &Rig, id: &str) {
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_LIMIT","steps":3,"conversationId":"app:dm:nimbus","inReplyTo":id})]);
+}
+
+#[test]
+fn try_again_after_steps_ran_continues_and_does_not_ask_the_whole_thing_again() {
+    let rig = go_rig("retry-steps");
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    fail_after_steps(&rig, &sent.id);
+    rig.svc.retry("nimbus").unwrap();
+    let items = sends_to_brain(&rig);
+    let text = items[1]["text"].as_str().unwrap();
+    assert!(text.starts_with("continue") && text.contains("already ran 3 steps") && text.ends_with("pay the bill"), "a failed turn may not be remembered: {text}");
+    assert_eq!(items[1]["id"], items[0]["id"], "the same line, not a new one");
+    // that fails too, and then the key is replaced: the next brain knows nothing of the steps, and is told so
+    let second = items[1]["id"].as_str().unwrap().to_string();
+    fail(&rig, &second);
+    replace_go_key(&rig);
+    rig.svc.retry("nimbus").unwrap();
+    leave(&rig, 0);
+    let items = sends_to_brain(&rig);
+    let text = items.last().unwrap()["text"].as_str().unwrap();
+    assert!(text.starts_with("continue") && text.contains("already ran 3 steps") && text.ends_with("pay the bill"), "{text}");
+    let mine: Vec<String> = thread_of_mine(&rig).into_iter().map(|m| m.1).collect();
+    assert_eq!(mine, vec!["pay the bill"], "nothing is written as the person's own words");
+    assert!(rig.notes().iter().any(|n| n == "Checking what was already done, then going on."));
+    // a new request of the owner is a new start
+    let blind = items.last().unwrap()["id"].as_str().unwrap().to_string();
+    fail(&rig, &blind);
+    let third = rig.svc.send("nimbus", "something else").unwrap();
+    fail(&rig, &third.id);
+    rig.svc.retry("nimbus").unwrap();
+    assert_eq!(sends_to_brain(&rig).last().unwrap()["text"], "something else");
+}
+
+#[test]
+fn a_retrying_by_itself_note_is_not_an_answer() {
+    let rig = Rig::new("status-note");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    rig.post(vec![json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":sent.id,"segments":["The model stopped answering. Retrying by itself."],"note":true,"status":true})]);
+    assert_eq!(rig.notes(), vec!["The model stopped answering. Retrying by itself."]);
+    fail(&rig, &sent.id);
+    rig.svc.retry("nimbus").unwrap();
+}
+
+#[test]
+fn a_plan_code_belongs_to_the_brain_that_failed() {
+    let rig = Rig::new("plan-code-kept");
+    rig.host.secrets.lock().insert("__plan_program".into(), "C:\\bin\\plan.exe".into());
+    rig.svc.set_settings(Settings { brain: BrainKind::AnthropicPlan, ..Settings::default() }).unwrap();
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    fail(&rig, &sent.id);
+    rig.svc.stop_bot("nimbus");
+    leave(&rig, 0);
+    // another brain by the time the card is read, with the error still on it
+    store::save_settings(&rig.root, &Settings::default()).unwrap();
+    rig.svc.start_bot("nimbus").unwrap();
+    assert_eq!(rig.spawned(), 2);
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error.as_deref(), Some("plan_signed_out"));
+}
+
+/// The same files, a new run of the app: nothing is left in memory.
+fn restarted(rig: &Rig) -> Arc<Service> {
+    rig.host.now.fetch_add(60_000, Ordering::SeqCst);
+    Service::new(rig.root.clone(), rig.host.clone(), rig.launcher.clone(), rig.brains.clone())
+}
+
+#[test]
+fn after_a_restart_the_unanswered_line_keeps_its_reason_and_try_again() {
+    let rig = Rig::new("restart-card");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    fail(&rig, &sent.id);
+    let svc = restarted(&rig);
+    assert_eq!(svc.state().unwrap().bots[0].last_error.as_deref(), Some("PROVIDER_AUTH"));
+    assert_eq!(svc.retry("nimbus").unwrap().id, sent.id, "no step ran: the same line again");
+    assert_eq!(svc.state().unwrap().bots[0].last_error, None);
+}
+
+#[test]
+fn after_a_restart_a_line_with_no_saved_reason_is_not_answered_and_is_not_sent_blindly() {
+    let rig = Rig::new("restart-unknown");
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.post(vec![json!({"v":1,"type":"progress","conversationId":"app:dm:nimbus","id":"t1","tool":"browser_click","phase":"start"})]);
+    let svc = restarted(&rig);
+    assert_eq!(svc.state().unwrap().bots[0].last_error.as_deref(), Some("unanswered"));
+    assert_eq!(svc.retry("nimbus").unwrap().id, sent.id);
+    assert_eq!(thread_of_mine(&rig).len(), 1, "a step ran: it goes on, nothing is written as the person's");
+    assert!(rig.notes().iter().any(|n| n == "Checking what was already done, then going on."));
+    // no mark at all (a line from before this was kept): just as careful
+    let rig = Rig::new("restart-no-mark");
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    std::fs::remove_dir_all(rig.root.join("last-turn")).unwrap();
+    let svc = restarted(&rig);
+    svc.retry("nimbus").unwrap();
+    assert!(rig.notes().iter().any(|n| n == "Checking what was already done, then going on."));
+}
+
+#[test]
+fn switching_the_brain_in_a_turn_does_not_say_it_stopped_before_answering() {
+    let rig = Rig::new("switch-quiet");
+    rig.svc.send("nimbus", "hi").unwrap();
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Go)).unwrap();
+    leave(&rig, 0);
+    assert!(!rig.notes().iter().any(|n| n.contains("stopped before it answered")), "{:?}", rig.notes());
+}
+
+// ---- a message is never silently lost, and steps are never run twice -------------------------------
+
+fn view(svc: &Service) -> Value {
+    serde_json::to_value(&svc.state().unwrap().bots[0]).unwrap()
+}
+
+fn last_text(rig: &Rig) -> String {
+    sends_to_brain(rig).last().unwrap()["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_new_brain_waits_for_the_turn_and_leaves_other_helpers_alone() {
+    let rig = Rig::new("switch-waits");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    rig.inbox(0); // the brain reads it: its turn is in progress
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Go)).unwrap();
+    assert!(!rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"), "the turn ends first");
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["done"])]);
+    rig.svc.tick();
+    assert!(rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"));
+    // a helper with its own brain is not touched by the default
+    let rig = Rig::new("switch-own");
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Deepseek)).unwrap();
+    rig.svc.send("nimbus", "hi").unwrap();
+    rig.svc.set_settings(Settings { brain: BrainKind::Go, ..Settings::default() }).unwrap();
+    rig.svc.tick();
+    assert!(!rig.inbox(0).0.iter().any(|i| i["type"] == "shutdown"));
+    assert!(rig.spawned() == 1 && rig.child(0).running(), "the helper with its own brain was left alone");
+}
+
+#[test]
+fn a_line_cut_off_by_a_restart_of_the_brain_shows_as_unanswered_at_once() {
+    let rig = Rig::new("cut-off");
+    rig.svc.send("nimbus", "hi").unwrap();
+    rig.inbox(0);
+    rig.svc.stop_bot("nimbus");
+    leave(&rig, 0);
+    assert_eq!(view(&rig.svc)["lastError"], "unanswered");
+    // a change of brain before the old one read it: it goes straight to the new one
+    let rig = Rig::new("cut-unread");
+    rig.svc.send("nimbus", "hi").unwrap();
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Go)).unwrap();
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    leave(&rig, 0);
+    rig.svc.tick();
+    assert_eq!(rig.spawned(), 2);
+    assert_eq!(last_text(&rig), "hi");
+}
+
+#[test]
+fn a_line_the_person_stopped_or_an_old_chat_is_not_flagged() {
+    let rig = Rig::new("person-stop");
+    rig.svc.send("nimbus", "hi").unwrap();
+    rig.svc.stop_bot_by_person("nimbus");
+    leave(&rig, 0);
+    assert_eq!(view(&rig.svc)["lastError"], "stopped");
+    assert_eq!(rig.notes(), vec!["You stopped this."]);
+    assert_eq!(view(&restarted(&rig))["lastError"], "stopped");
+    // nothing was going on: Stop changes nothing about the line
+    let rig = Rig::new("stop-idle");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    fail(&rig, &sent.id);
+    rig.svc.stop_bot_by_person("nimbus");
+    assert_ne!(view(&rig.svc)["lastError"], "stopped");
+    // a chat from before the app kept marks
+    let rig = Rig::new("old-chat");
+    rig.svc.send("nimbus", "hi").unwrap();
+    std::fs::remove_dir_all(rig.root.join("last-turn")).unwrap();
+    assert_eq!(view(&restarted(&rig))["lastError"], Value::Null);
+}
+
+#[test]
+fn the_steps_of_one_line_do_not_belong_to_the_next() {
+    let rig = go_rig("steps-by-line");
+    let first = rig.svc.send("nimbus", "one").unwrap();
+    let second = rig.svc.send("nimbus", "two").unwrap();
+    fail_after_steps(&rig, &first.id);
+    fail(&rig, &second.id);
+    assert_eq!(rig.svc.retry("nimbus").unwrap().id, second.id);
+    assert_eq!(last_text(&rig), "two");
+}
+
+#[test]
+fn a_refused_backup_brain_is_named_on_the_error() {
+    let rig = Rig::new("backup-named");
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_DOWN","conversationId":"app:dm:nimbus","inReplyTo":sent.id})]);
+    assert_eq!(rig.spawned(), 2);
+    fail(&rig, &sent.id);
+    assert_eq!(view(&rig.svc)["errorBrain"], "go");
+}
+
+#[test]
+fn a_careful_try_again_keeps_the_attached_files_both_times() {
+    use base64::Engine;
+    let rig = go_rig("careful-files");
+    let data = base64::engine::general_purpose::STANDARD.encode("line one");
+    let files = [super::attachments::Incoming { name: "a.txt".into(), kind: String::new(), data }];
+    let prepared = super::attachments::prepare(&rig.root, "nimbus", "look", &files, 7, None).unwrap();
+    let sent = rig.svc.send_with_files("nimbus", &prepared).unwrap();
+    fail_after_steps(&rig, &sent.id);
+    replace_go_key(&rig);
+    rig.svc.retry("nimbus").unwrap();
+    leave(&rig, 0);
+    let text = last_text(&rig);
+    assert!(text.starts_with("continue") && text.contains("a.txt") && text.matches("look").count() == 1, "{text}");
+    let again = sends_to_brain(&rig).last().unwrap()["id"].as_str().unwrap().to_string();
+    fail(&rig, &again);
+    rig.svc.retry("nimbus").unwrap();
+    assert!(last_text(&rig).contains("a.txt"), "{}", last_text(&rig));
+}
+
+#[test]
+fn a_note_sent_in_the_middle_of_a_turn_is_not_the_answer() {
+    let rig = Rig::new("mid-note");
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.post(vec![json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":sent.id,"segments":["Opening the bank now."],"note":true})]);
+    fail_after_steps(&rig, &sent.id);
+    rig.svc.retry("nimbus").unwrap();
+    assert!(last_text(&rig).starts_with("continue") && last_text(&rig).ends_with("pay the bill"), "{}", last_text(&rig));
+}
+
+#[test]
+fn continue_after_a_jobs_own_turn_stays_careful_when_the_brain_was_restarted() {
+    let rig = Rig::new("job-continue");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["ok"])]);
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_DOWN","steps":4,"conversationId":"app:dm:nimbus","inReplyTo":"job-turn"})]);
+    rig.svc.stop_bot("nimbus");
+    leave(&rig, 0);
+    rig.svc.start_bot("nimbus").unwrap();
+    rig.svc.retry("nimbus").unwrap();
+    assert!(last_text(&rig).contains("already ran 4 steps"), "{}", last_text(&rig));
+    // the line that was answered is not named as the unfinished one
+    assert!(!last_text(&rig).contains("\n\nhi") && last_text(&rig).contains("Ask me"), "{}", last_text(&rig));
+    // The model is down at once: the job is still waiting to be continued.
+    let id = sends_to_brain(&rig).last().unwrap()["id"].as_str().unwrap().to_string();
+    dm_error(&rig, &id, "PROVIDER_DOWN", 0);
+    rig.svc.retry("nimbus").unwrap();
+    assert!(last_text(&rig).contains("already ran 4 steps"), "{}", last_text(&rig));
+}
+
+#[test]
+fn a_status_line_about_retrying_is_gone_once_the_turn_is_over() {
+    let rig = Rig::new("status-gone");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    rig.post(vec![json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":sent.id,"segments":["The model stopped answering. Retrying by itself."],"note":true,"status":true})]);
+    assert_eq!(rig.notes().len(), 1);
+    fail(&rig, &sent.id);
+    assert!(!rig.notes().iter().any(|n| n.contains("Retrying")), "{:?}", rig.notes());
+}
+
+#[test]
+fn a_backup_brain_goes_on_from_steps_that_ran_and_gets_the_whole_line_only_when_none_did() {
+    for (steps, name) in [(0u64, "backup-clean"), (2, "backup-careful")] {
+        let rig = Rig::new(name);
+        rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+        rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+        let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+        rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_LIMIT","steps":steps,"conversationId":"app:dm:nimbus","inReplyTo":sent.id})]);
+        assert_eq!(rig.spawned(), 2);
+        let items = rig.inbox(0).0;
+        let line = items.iter().find(|i| i["type"] == "send").unwrap();
+        assert_eq!(line["id"], json!(sent.id));
+        let text = line["text"].as_str().unwrap();
+        if steps == 0 {
+            assert_eq!(text, "pay the bill");
+        } else {
+            assert!(text.starts_with("continue") && text.contains("already ran 2 steps") && text.ends_with("pay the bill"), "{text}");
+            // what was asked is in the note, not also in the history as something already handled
+            assert!(!items.iter().any(|i| i["type"] == "history" && i.to_string().contains("pay the bill")), "{items:?}");
+        }
+        rig.post(vec![reply("app:dm:nimbus", &sent.id, &["done"])]);
+        assert_eq!(rig.thread().into_iter().filter(|m| m.from.kind == FromKind::Bot && m.text == "done").count(), 1);
+    }
+}
+
+#[test]
+fn a_backup_brain_is_still_told_what_a_routine_was_doing() {
+    let rig = Rig::new("backup-routine");
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+    let sent = rig.svc.send_as("nimbus", "ROUTINEWORDS", Origin::Routine { title: "Morning", context: None }).unwrap();
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_LIMIT","steps":2,"conversationId":"app:dm:nimbus","inReplyTo":sent.id})]);
+    let items = rig.inbox(0).0;
+    let text = items.iter().find(|i| i["type"] == "send").unwrap()["text"].as_str().unwrap().to_string();
+    assert!(text.contains("already ran 2 steps") && text.contains("ROUTINEWORDS"), "{text}");
+}
+
+// ---- the whole "what does the brain get" decision, in one table ------------------------------------------------
+
+fn dm_step(rig: &Rig, n: u64) {
+    for i in 0..n {
+        rig.post(vec![json!({"v":1,"type":"progress","conversationId":"app:dm:nimbus","id":format!("s{i}"),"tool":"probe","phase":"start"})]);
+    }
+}
+
+fn dm_error(rig: &Rig, id: &str, code: &str, steps: u64) {
+    rig.post(vec![json!({"v":1,"type":"error","code":code,"steps":steps,"conversationId":"app:dm:nimbus","inReplyTo":id})]);
+    rig.post(vec![json!({"v":1,"type":"typing","conversationId":"app:dm:nimbus","on":false})]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum How {
+    SameBrain,
+    Restarted,
+    Switched,
+    Fallback,
+    /// The app restarted and nothing is known about the line: steps may have run.
+    Unknown,
+}
+
+#[test]
+fn whatever_happened_the_request_reaches_the_brain_once_and_plainly_only_when_nothing_ran() {
+    use How::*;
+    let mut wrong = Vec::new();
+    for how in [SameBrain, Restarted, Switched, Fallback, Unknown] {
+        for steps in [0u64, 2] {
+            for lines in [1usize, 2] {
+                if how == Unknown && (steps > 0 || lines > 1) {
+                    continue;
+                }
+                let case = format!("{how:?} steps={steps} lines={lines}");
+                let rig = Rig::new(&format!("table-{how:?}-{steps}-{lines}"));
+                rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+                if how == Fallback {
+                    rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+                }
+                let first = rig.svc.send("nimbus", "alpha words").unwrap();
+                rig.inbox(0);
+                dm_step(&rig, steps);
+                if lines == 2 {
+                    let second = rig.svc.send("nimbus", "beta words").unwrap();
+                    rig.inbox(0);
+                    rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[second.id]})]);
+                }
+                let mut before = sends_to_brain(&rig).len();
+                let mut svc = rig.svc.clone();
+                match how {
+                    SameBrain => {
+                        dm_error(&rig, &first.id, "PROVIDER_DOWN", steps);
+                        svc.retry("nimbus").unwrap();
+                    }
+                    Restarted => {
+                        dm_error(&rig, &first.id, "PROVIDER_DOWN", steps);
+                        rig.svc.stop_bot("nimbus");
+                        leave(&rig, rig.spawned() - 1);
+                        svc.retry("nimbus").unwrap();
+                        before = 0;
+                    }
+                    Switched => {
+                        rig.svc.set_talk_brain("nimbus", Some(BrainKind::Go)).unwrap();
+                        dm_error(&rig, &first.id, "PROVIDER_LIMIT", steps);
+                        before = 0;
+                    }
+                    Fallback => {
+                        dm_error(&rig, &first.id, "PROVIDER_LIMIT", steps);
+                        before = 0;
+                    }
+                    Unknown => {
+                        std::fs::remove_file(rig.root.join("last-turn").join("nimbus.json")).unwrap();
+                        svc = restarted(&rig);
+                        svc.retry("nimbus").unwrap();
+                        before = 0;
+                    }
+                }
+                let items = svc.inbox_poll("nimbus", 0, 0);
+                let sends: Vec<String> = items["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|i| i["type"] == "send").skip(before).map(|i| i["text"].as_str().unwrap().to_string()).collect();
+                let want: &[&str] = if lines == 2 { &["alpha words", "beta words"] } else { &["alpha words"] };
+                let once = sends.len() == 1 && want.iter().all(|w| sends[0].matches(w).count() == 1);
+                let plain = sends.first().is_some_and(|t| *t == want.join("\n\n"));
+                let careful = steps > 0 || how == Unknown;
+                if !once || plain == careful || (careful && !sends[0].contains("Note from the app")) {
+                    wrong.push(format!("{case}: {sends:?}"));
+                }
+                if how == Switched && rig.launcher.spawned.lock().last().unwrap().provider != "opencode" {
+                    wrong.push(format!("{case}: the next turn is not on the chosen brain"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn after_a_switch_a_waiting_line_goes_to_the_chosen_brain_not_to_the_backup() {
+    let rig = Rig::new("switch-chain");
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    dm_error(&rig, &sent.id, "PROVIDER_LIMIT", 0); // now on the backup
+    rig.inbox(0);
+    rig.svc.set_settings(Settings { brain: BrainKind::Go, fallbacks: vec![BrainKind::Deepseek], ..Settings::default() }).unwrap();
+    rig.svc.send("nimbus", "next").unwrap();
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["done"])]);
+    rig.svc.tick();
+    leave(&rig, rig.spawned() - 1);
+    rig.svc.tick();
+    assert_eq!(rig.launcher.spawned.lock().last().unwrap().provider, "opencode");
+}
+
+fn history_of(rig: &Rig) -> String {
+    rig.inbox(0).0.into_iter().find(|i| i["type"] == "history").map(|i| i.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn a_finished_line_is_never_described_as_unfinished_later() {
+    let rig = Rig::new("finished-history");
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    dm_step(&rig, 2);
+    dm_error(&rig, &sent.id, "PROVIDER_DOWN", 2);
+    rig.svc.retry("nimbus").unwrap();
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["paid"])]);
+    rig.svc.stop_bot("nimbus");
+    leave(&rig, rig.spawned() - 1);
+    rig.svc.start_bot("nimbus").unwrap();
+    let history = history_of(&rig);
+    assert!(history.contains("pay the bill") && !history.contains("did not finish") && !history.contains("Not answered"), "{history}");
+}
+
+#[test]
+fn a_line_that_was_not_answered_is_not_called_handled() {
+    let rig = Rig::new("unhandled-history");
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.inbox(0);
+    dm_step(&rig, 1);
+    rig.child(0).exit_with(1);
+    rig.svc.tick();
+    rig.svc.stop_bot("nimbus");
+    rig.svc.start_bot("nimbus").unwrap();
+    let history = history_of(&rig);
+    assert!(history.contains("did not finish") && !history.contains("Answered earlier"), "{history}");
+}
+
+#[test]
+fn stopping_a_routine_does_not_call_an_earlier_failed_line_stopped() {
+    let rig = Rig::new("stop-routine");
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    dm_error(&rig, &sent.id, "PROVIDER_AUTH", 0);
+    rig.svc.send_as("nimbus", "routine words", Origin::Routine { title: "Morning", context: None }).unwrap();
+    rig.svc.stop_bot_by_person("nimbus");
+    leave(&rig, rig.spawned() - 1);
+    assert_eq!(view(&rig.svc)["lastError"], "PROVIDER_AUTH");
+}
+
+#[test]
+fn a_joined_line_does_not_follow_into_the_next_turn() {
+    let rig = Rig::new("joined-stale");
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+    let a = rig.svc.send("nimbus", "alpha words").unwrap();
+    rig.inbox(0);
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[b.id]})]);
+    dm_error(&rig, &a.id, "PROVIDER_AUTH", 0);
+    // nothing runs now: Stop says nothing about the failed lines
+    rig.svc.stop_bot_by_person("nimbus");
+    assert_eq!(view(&rig.svc)["lastError"], "PROVIDER_AUTH");
+    leave(&rig, rig.spawned() - 1);
+    let d = rig.svc.send("nimbus", "delta words").unwrap();
+    rig.inbox(0);
+    dm_error(&rig, &d.id, "PROVIDER_LIMIT", 0);
+    assert_eq!(last_text(&rig), "delta words");
+}
+
+#[test]
+fn a_line_you_stopped_is_told_to_a_new_brain_as_stopped() {
+    let rig = Rig::new("stopped-history");
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.inbox(0);
+    rig.svc.stop_bot_by_person("nimbus");
+    leave(&rig, 0);
+    rig.svc.send_as("nimbus", "routine words", Origin::Routine { title: "Morning", context: None }).unwrap();
+    let history = history_of(&rig);
+    assert!(history.contains("stopped") && !history.contains("did not finish") && !history.contains("Not answered"), "{history}");
+}
+
+/// Two quick messages and the first fails: a brain that starts later is not told the first was dealt with and done.
+#[test]
+fn a_line_that_failed_ahead_of_a_waiting_one_is_not_called_handled() {
+    let rig = Rig::new("first-of-two-failed");
+    let a = rig.svc.send("nimbus", "alpha words").unwrap();
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    dm_error(&rig, &a.id, "PROVIDER_LIMIT", 0);
+    rig.post(vec![reply("app:dm:nimbus", &b.id, &["done"])]);
+    rig.svc.stop_bot("nimbus");
+    leave(&rig, 0);
+    rig.svc.send("nimbus", "gamma words").unwrap();
+    let history = history_of(&rig);
+    assert!(history.contains("alpha words") && !history.contains("Do not act"), "{history}");
+}
+
+/// Both of two quick messages fail on the key; after it is replaced, the new brain is not told to leave the first alone.
+#[test]
+fn two_failed_lines_are_both_known_after_the_key_is_replaced() {
+    let rig = go_rig("two-failed");
+    let a = rig.svc.send("nimbus", "alpha words").unwrap();
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    dm_error(&rig, &a.id, "PROVIDER_AUTH", 0);
+    dm_error(&rig, &b.id, "PROVIDER_AUTH", 0);
+    replace_go_key(&rig);
+    rig.svc.retry("nimbus").unwrap();
+    leave(&rig, 0);
+    let sent = rig.inbox(0).0;
+    let all = serde_json::to_string(&sent).unwrap();
+    assert!(all.contains("alpha words") && all.contains("beta words") && !all.contains("Do not act"), "{all}");
+}
+
+/// A "continue" adds a note to the person's words: none of them may be cut for it, with a file either.
+#[test]
+fn try_again_keeps_every_word_of_long_lines() {
+    use base64::Engine;
+    let long = |end: &str| format!("{}{end}", "x".repeat(3900));
+    for steps in [0, 2] {
+        let rig = Rig::new(&format!("long-retry-{steps}"));
+        let a = rig.svc.send("nimbus", &long("END-A")).unwrap();
+        rig.inbox(0);
+        let b = rig.svc.send("nimbus", &long("END-B")).unwrap();
+        rig.inbox(0);
+        rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[b.id]})]);
+        dm_step(&rig, steps);
+        dm_error(&rig, &a.id, "PROVIDER_AUTH", steps);
+        rig.svc.retry("nimbus").unwrap();
+        let text = last_text(&rig);
+        assert!(text.contains("END-A") && text.contains("END-B"), "{steps}: {}", text.len());
+    }
+    let rig = Rig::new("long-retry-file");
+    let data = base64::engine::general_purpose::STANDARD.encode("line one");
+    let files = [super::attachments::Incoming { name: "a.txt".into(), kind: String::new(), data }];
+    let prepared = super::attachments::prepare(&rig.root, "nimbus", &format!("{}END-F", "x".repeat(3700)), &files, 7, None).unwrap();
+    let sent = rig.svc.send_with_files("nimbus", &prepared).unwrap();
+    rig.inbox(0);
+    dm_step(&rig, 2);
+    dm_error(&rig, &sent.id, "PROVIDER_AUTH", 2);
+    rig.svc.retry("nimbus").unwrap();
+    let text = last_text(&rig);
+    assert!(text.contains("END-F") && text.contains("line one"), "{}", text.len());
+}
+
+#[test]
+fn a_line_that_joins_a_failed_try_again_keeps_every_earlier_line() {
+    let rig = Rig::new("chain-of-three");
+    let a = rig.svc.send("nimbus", "alpha words").unwrap();
+    rig.inbox(0);
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[b.id]})]);
+    dm_error(&rig, &a.id, "PROVIDER_AUTH", 0);
+    rig.svc.retry("nimbus").unwrap();
+    rig.inbox(0);
+    let c = rig.svc.send("nimbus", "gamma words").unwrap();
+    rig.inbox(0);
+    rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[c.id]})]);
+    dm_error(&rig, &b.id, "PROVIDER_AUTH", 0);
+    rig.svc.retry("nimbus").unwrap();
+    assert_eq!(last_text(&rig), "alpha words\n\nbeta words\n\ngamma words");
+}
+
+/// Two quick messages, the first fails: its line says so, and if the second fails too, Try again asks both.
+#[test]
+fn a_line_that_failed_while_the_next_waited_is_marked_and_asked_again_with_it() {
+    let rig = Rig::new("missed-line");
+    let a = rig.svc.send("nimbus", "alpha words").unwrap();
+    rig.inbox(0);
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    dm_error(&rig, &a.id, "PROVIDER_AUTH", 0);
+    let note = rig.thread().into_iter().rfind(|m| m.kind == MsgKind::Note).unwrap();
+    assert_eq!(note.request_id.as_deref(), Some(a.id.as_str()), "the line shows under the message it is about");
+    dm_error(&rig, &b.id, "PROVIDER_AUTH", 0);
+    rig.svc.retry("nimbus").unwrap();
+    assert_eq!(last_text(&rig), "alpha words\n\nbeta words");
+}
+
+#[test]
+fn a_stopped_job_still_says_continue_after_a_restart() {
+    let rig = Rig::new("job-restart");
+    let sent = rig.svc.send("nimbus", "do the job").unwrap();
+    dm_step(&rig, 1);
+    dm_error(&rig, &sent.id, "PROVIDER_DOWN", 1);
+    assert!(rig.notes().iter().any(|n| n.contains("after 1 step because")), "{:?}", rig.notes());
+    let svc = restarted(&rig);
+    assert_eq!(svc.state().unwrap().bots[0].last_error.as_deref(), Some("JOB_STOPPED"));
+}
+
+/// The backup fails at no steps, but an earlier attempt of the same line ran one: a later line's Try again takes both, with care.
+#[test]
+fn a_missed_line_that_ran_before_the_backup_failed_is_never_sent_whole_again() {
+    let rig = Rig::new("missed-after-backup");
+    rig.host.secrets.lock().insert(super::service::SECRET_GO.into(), "oc-old".into());
+    rig.svc.set_settings(Settings { fallbacks: vec![BrainKind::Go], ..Settings::default() }).unwrap();
+    let a = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.inbox(0);
+    dm_step(&rig, 1);
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    dm_error(&rig, &a.id, "PROVIDER_LIMIT", 1);
+    rig.inbox(0);
+    dm_error(&rig, &a.id, "PROVIDER_LIMIT", 0);
+    dm_error(&rig, &b.id, "PROVIDER_LIMIT", 0);
+    rig.svc.retry("nimbus").unwrap();
+    assert_careful_both(&rig);
+}
+
+fn assert_careful_both(rig: &Rig) {
+    let text = last_text(rig);
+    assert!(text.starts_with("continue") && text.contains("Note from the app") && text.contains("pay the bill") && text.ends_with("beta words"), "{text}");
+}
+
+/// The line went out as a careful "continue" (left by an agent brain or an earlier run): a line typed meanwhile inherits that,
+/// whether it waited behind it, joined its turn and the turn failed, or joined it and the brain died.
+#[test]
+fn a_line_typed_behind_a_careful_one_is_never_sent_bare_with_it() {
+    for (picked, crash) in [(false, false), (true, false), (true, true)] {
+        let rig = go_rig(&format!("behind-careful-{picked}-{crash}"));
+        let a = rig.svc.send("nimbus", "pay the bill").unwrap();
+        rig.inbox(0);
+        let path = rig.root.join("last-turn").join("nimbus.json");
+        let mut turn: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        turn["unknown"] = json!(true);
+        std::fs::write(&path, turn.to_string()).unwrap();
+        dm_error(&rig, &a.id, "PROVIDER_DOWN", 0);
+        rig.svc.retry("nimbus").unwrap();
+        rig.inbox(0);
+        let b = rig.svc.send("nimbus", "beta words").unwrap();
+        rig.inbox(0);
+        if picked {
+            rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[b.id]})]);
+        }
+        if crash {
+            rig.child(rig.spawned() - 1).exit_with(1);
+            rig.svc.tick();
+        } else {
+            dm_error(&rig, &a.id, "PROVIDER_DOWN", 0);
+            if !picked {
+                dm_error(&rig, &b.id, "PROVIDER_DOWN", 0);
+            }
+        }
+        rig.svc.retry("nimbus").unwrap();
+        if crash {
+            // past the restart wait: the next brain takes the queued line
+            rig.advance(60_000);
+            rig.svc.tick();
+        }
+        assert_careful_both(&rig);
+    }
+}
+
+/// The chain of a retried turn survives when its retry fails behind a newer line.
+#[test]
+fn a_failed_try_again_behind_a_newer_line_keeps_its_whole_chain() {
+    let rig = Rig::new("chain-missed");
+    let a = rig.svc.send("nimbus", "alpha words").unwrap();
+    rig.inbox(0);
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    rig.post(vec![json!({"v":1,"type":"picked","conversationId":"app:dm:nimbus","ids":[b.id]})]);
+    dm_error(&rig, &a.id, "PROVIDER_AUTH", 0);
+    rig.svc.retry("nimbus").unwrap();
+    rig.inbox(0);
+    let c = rig.svc.send("nimbus", "gamma words").unwrap();
+    rig.inbox(0);
+    dm_error(&rig, &b.id, "PROVIDER_AUTH", 0);
+    dm_error(&rig, &c.id, "PROVIDER_AUTH", 0);
+    rig.svc.retry("nimbus").unwrap();
+    assert_eq!(last_text(&rig), "alpha words\n\nbeta words\n\ngamma words");
+}
+
+#[test]
+fn a_try_again_that_is_not_delivered_keeps_its_card_and_says_nothing() {
+    for cut in [true, false] {
+        let rig = Rig::new(&format!("undelivered-{cut}"));
+        let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+        rig.inbox(0);
+        dm_step(&rig, 1);
+        if cut {
+            rig.child(0).exit_with(1);
+            rig.svc.tick();
+        } else {
+            dm_error(&rig, &sent.id, "PROVIDER_DOWN", 1);
+        }
+        rig.host.secrets.lock().remove(super::service::SECRET_DEEPSEEK);
+        rig.svc.forget_key_check(super::service::SECRET_DEEPSEEK);
+        assert!(!view(&rig.svc)["lastError"].is_null(), "{cut}: there is a card to begin with");
+        assert!(!rig.svc.retry("nimbus").unwrap().delivered, "{cut}");
+        assert!(!view(&rig.svc)["lastError"].is_null(), "{cut}: the card stays");
+        assert!(!rig.notes().iter().any(|n| n.starts_with("Checking what")), "{cut}: {:?}", rig.notes());
+    }
+}
+
+/// The failed attempt's words are no longer held: nothing says it was not a careful one, so it counts as may have run.
+#[test]
+fn a_failure_whose_sent_words_are_gone_counts_as_may_have_run() {
+    let rig = go_rig("words-gone");
+    let a = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.inbox(0);
+    rig.svc.stop_bot("nimbus");
+    leave(&rig, 0);
+    let b = rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    // a late word about the first line: the session that held its words is gone
+    dm_error(&rig, &a.id, "PROVIDER_DOWN", 0);
+    dm_error(&rig, &b.id, "PROVIDER_DOWN", 0);
+    rig.svc.retry("nimbus").unwrap();
+    assert_careful_both(&rig);
+}
+
+#[test]
+fn a_line_that_dies_with_the_brain_ahead_of_a_newer_one_is_asked_again_with_care() {
+    let rig = Rig::new("died-behind");
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.inbox(0);
+    rig.svc.send("nimbus", "beta words").unwrap();
+    rig.inbox(0);
+    rig.child(0).exit_with(1);
+    rig.svc.tick();
+    rig.svc.retry("nimbus").unwrap();
+    rig.advance(60_000);
+    rig.svc.tick();
+    assert_careful_both(&rig);
+}
+
+/// A message sent between the final answer and "typing off" finds the brain idle.
+#[test]
+fn the_final_answer_ends_the_turn_before_typing_off_arrives() {
+    let rig = Rig::new("answer-ends-turn");
+    let sent = rig.svc.send("nimbus", "hi").unwrap();
+    rig.inbox(0);
+    rig.post(vec![json!({"v":1,"type":"typing","conversationId":"app:dm:nimbus","on":true})]);
+    rig.post(vec![reply("app:dm:nimbus", &sent.id, &["done"])]);
+    assert_eq!(view(&rig.svc)["typing"], false);
 }

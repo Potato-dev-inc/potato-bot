@@ -48,7 +48,11 @@ static BRIDGE_PORT: AtomicU16 = AtomicU16::new(0);
 /// The Sandbox Labs switch and the sandbox, kept here until the service exists (settings are applied once at
 /// startup, possibly before it).
 static SANDBOX_LABS: AtomicBool = AtomicBool::new(false);
+#[cfg(not(test))]
 static LEND_LABS: AtomicBool = AtomicBool::new(false);
+// Per thread in tests: they run side by side, and one test's switch must not reach another's.
+#[cfg(test)]
+thread_local!(static LEND_LABS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 static SANDBOX_PORT: Mutex<Option<Port>> = Mutex::new(None);
 
 pub fn service() -> Option<Arc<Service>> {
@@ -75,7 +79,10 @@ pub fn labs_on(public: &Value) -> bool {
 /// The Sandbox Labs switch in a settings value: on only when it is exactly `true`.
 /// Whether Lend an App is on right now (the last applied settings).
 pub fn lend_labs_on() -> bool {
-    LEND_LABS.load(Ordering::SeqCst)
+    #[cfg(not(test))]
+    return LEND_LABS.load(Ordering::SeqCst);
+    #[cfg(test)]
+    return LEND_LABS.get();
 }
 
 /// The Lend an App switch in a settings value: on only when it is exactly `true`.
@@ -114,16 +121,15 @@ pub fn apply_settings(public: &Value) {
     super::sandbox::screen_live::apply_settings(public);
     let sandbox = sandbox_labs_on(public);
     SANDBOX_LABS.store(sandbox, Ordering::SeqCst);
+    #[cfg(not(test))]
     LEND_LABS.store(lend_labs_in(public), Ordering::SeqCst);
+    #[cfg(test)]
+    LEND_LABS.set(lend_labs_in(public));
     if let Some(service) = service() {
         service.set_sandbox_enabled(sandbox);
     }
     super::sandbox_host::apply_settings(public);
-    let pc_agents = super::labs::pc_agents_on();
     super::labs::apply_settings(public); // life-base: Life, wake-up and handoff switches
-    if let Some(service) = service().filter(|_| pc_agents && !super::labs::pc_agents_on()) {
-        service.stop_pc_agents();
-    }
     super::handoff::refresh_link(); // handoff:
     let on = labs_on(public);
     match service() {
@@ -165,6 +171,10 @@ struct LiveHost {
 }
 
 impl Host for LiveHost {
+    fn close_chats(&self) {
+        crate::acp::chat::close_running_bot_chats();
+    }
+
     fn now_ms(&self) -> i64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
     }
@@ -237,6 +247,10 @@ impl Host for LiveHost {
             return None;
         }
         crate::opencode::go_key::read_active()
+    }
+
+    fn go_app_installed(&self) -> bool {
+        crate::shell_env::resolve_opencode_executable().is_ok()
     }
 
     fn plan_program(&self) -> Option<PathBuf> {
@@ -421,7 +435,11 @@ fn ask_model(key: &str) -> Result<(), String> {
         .redirects(0)
         .build();
     let body = serde_json::json!({ "model": "deepseek-chat", "messages": [{ "role": "user", "content": "hi" }], "max_tokens": 1 });
-    match agent.post("https://api.deepseek.com/chat/completions").set("Authorization", &format!("Bearer {key}")).send_json(body) {
+    let url = "https://api.deepseek.com/chat/completions".to_string();
+    // Debug builds only: a test can point the check at a local stand-in.
+    #[cfg(debug_assertions)]
+    let url = std::env::var("FISHD_DEEPSEEK_BASE_URL").map_or(url, |base| format!("{}/chat/completions", base.trim().trim_end_matches('/')));
+    match agent.post(&url).set("Authorization", &format!("Bearer {key}")).send_json(body) {
         Ok(resp) if resp.status() == 200 => Ok(()),
         Ok(_) => Err("DeepSeek gave an answer that was not expected. Try again.".to_string()),
         Err(ureq::Error::Status(401, _)) => Err("DeepSeek did not accept that key.".to_string()),

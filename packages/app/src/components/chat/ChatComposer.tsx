@@ -4,6 +4,7 @@
 // `voice` adds the mic (phone only): speech turned into text on the device, see hooks/useVoiceInput.ts.
 // `draftKey` (the pane) keeps the unsent text across pane switches and reloads, see lib/composerDraft.ts.
 // `draft` is a message from the Point and Fix box ("Edit in Chat"): it goes into the box once, see useComposerDraft.
+import { t } from '../../lib/i18n';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { MAX_MESSAGE_CHARS } from '../../lib/paneOutbox';
 import { clearDraft, DRAFT_SAVE_MS, readDraft, writeDraft, type ComposerDraft } from '../../lib/composerDraft';
@@ -241,7 +242,7 @@ function ChatComposerBox({ onSend, blockedReason, voice = false, draftKey, draft
     if (!micOff) mic.tap();
   };
 
-  const note = blockedReason ?? (tooLong ? TOO_LONG_TEXT : error);
+  const note = blockedReason ?? (tooLong ? t('The message is too long. The most is {n} characters.', { n: MAX_MESSAGE_CHARS }) : error);
   const showMirror = voice && interim !== '';
   const at = Math.min(interimAt, text.length);
 
@@ -251,8 +252,8 @@ function ChatComposerBox({ onSend, blockedReason, voice = false, draftKey, draft
       rows={1}
       value={text}
       disabled={blocked}
-      aria-label="Message to the agent"
-      placeholder={blocked ? '' : (hint ?? 'Write a message for the agent')}
+      aria-label={t('Message to the agent')}
+      placeholder={blocked ? '' : (hint ?? t('Write a message for the agent'))}
       {...(slashCommands && slashCommands.length > 0
         ? {
             role: 'combobox' as const,
@@ -287,7 +288,7 @@ function ChatComposerBox({ onSend, blockedReason, voice = false, draftKey, draft
     >
       {menuOpen && (
         <div className="ck-slash-anchor">
-          <ul className="ck-slash-menu" id="ck-slash-menu" role="listbox" aria-label="Commands" data-testid="slash-menu">
+          <ul className="ck-slash-menu" id="ck-slash-menu" role="listbox" aria-label={t('Commands')} data-testid="slash-menu">
             {menuItems.map((command, i) => (
               <li
                 key={command.name}
@@ -327,7 +328,7 @@ function ChatComposerBox({ onSend, blockedReason, voice = false, draftKey, draft
             type="button"
             className="ck-chat-mic"
             data-testid="chat-composer-mic"
-            aria-label={mic.support === 'hint' ? "Voice typing: use your keyboard's mic" : 'Voice typing'}
+            aria-label={mic.support === 'hint' ? t("Voice typing: use your keyboard's mic") : 'Voice typing'}
             aria-pressed={mic.recording}
             aria-disabled={micOff || undefined}
             onPointerDown={onMicDown}
@@ -342,9 +343,9 @@ function ChatComposerBox({ onSend, blockedReason, voice = false, draftKey, draft
         )}
         {toolbar && <div className="ck-chat-composer-toolbar">{toolbar}</div>}
         {stoppable ? (
-          <button type="button" className="ck-btn ck-btn--secondary ck-chat-send ck-chat-stop" data-testid="chat-composer-stop" aria-label="Stop the agent" title="Stop the agent (Esc)" onClick={() => onStop?.()}>
+          <button type="button" className="ck-btn ck-btn--secondary ck-chat-send ck-chat-stop" data-testid="chat-composer-stop" aria-label={t('Stop the agent')} title={t('Stop the agent (Esc)')} onClick={() => onStop?.()}>
             <StopIcon />
-            <span className="ck-chat-send-label">Stop</span>
+            <span className="ck-chat-send-label">{t('Stop')}</span>
           </button>
         ) : (
           <button type="submit" className="ck-btn ck-btn--primary ck-chat-send" disabled={blocked || busy || empty || tooLong}>
@@ -352,7 +353,7 @@ function ChatComposerBox({ onSend, blockedReason, voice = false, draftKey, draft
               <path d="M12 19V5" />
               <path d="m5 12 7-7 7 7" />
             </svg>
-            <span className="ck-chat-send-label">Send</span>
+            <span className="ck-chat-send-label">{t('Send')}</span>
           </button>
         )}
       </div>

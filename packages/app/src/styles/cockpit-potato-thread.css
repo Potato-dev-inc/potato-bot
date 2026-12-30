@@ -33,7 +33,7 @@
   content: '';
   position: absolute;
   inset: 0 0 -14px;
-  background: linear-gradient(var(--bg) 45%, transparent);
+  background: linear-gradient(var(--bg) 70%, transparent);
   pointer-events: none;
   z-index: -1;
 }

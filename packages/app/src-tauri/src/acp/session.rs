@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -151,6 +152,8 @@ struct Core {
     loading: bool,
     /// The next start restores with `session/load` (replays the history) before `session/resume`.
     replay_next: bool,
+    /// The chat is missing lines (a terminal had the conversation): every start prefers `session/load` until one succeeds.
+    replay_owed: bool,
     /// Why this conversation may not start an adapter (another writer has it). Set by `hold`.
     held: Option<String>,
     parked: BTreeMap<u64, Parked>,
@@ -182,6 +185,7 @@ struct StartError {
 pub struct AcpSession {
     me: Weak<AcpSession>,
     cfg: Arc<AgentConfig>,
+    asking_only: AtomicBool,
     host: Arc<dyn HostEnv>,
     key: String,
     cwd: PathBuf,
@@ -218,6 +222,7 @@ impl AcpSession {
         }
         Arc::new_cyclic(|me| AcpSession {
             me: me.clone(),
+            asking_only: AtomicBool::new(false),
             cfg,
             host,
             key: params.key,
@@ -230,6 +235,7 @@ impl AcpSession {
                 closed: false,
                 loading: false,
                 replay_next: false,
+                replay_owed: false,
                 held: None,
                 parked: BTreeMap::new(),
                 turn: None,
@@ -256,6 +262,11 @@ impl AcpSession {
     }
 
     // ---- reading ---------------------------------------------------------------------------------------
+
+    /// Whether the adapter was ever started in this run of the app (a restored chat has not been).
+    pub fn has_started(&self) -> bool {
+        self.core.lock().state.epoch() > 0
+    }
 
     pub fn snapshot(&self) -> Snapshot {
         self.core.lock().state.snapshot().clone()
@@ -476,6 +487,8 @@ impl AcpSession {
                 return None;
             }
             core.state.on_ready(&session_id, &info);
+            // A resume replays nothing: still owed.
+            core.replay_owed &= kind == StartKind::Resumed;
             core.idle_since = Some(Instant::now());
             ev.push(SessionEvent::Started { how: kind, caps: Box::new(caps.clone()) });
             Some(core.desired_config.clone())
@@ -495,7 +508,7 @@ impl AcpSession {
 
     fn open_session(&self, conn: &AcpConnection, caps: &AgentCaps, resume_id: Option<&str>) -> Result<(String, StartKind, SessionInfo), AcpError> {
         let cwd = self.cwd.to_string_lossy().into_owned();
-        let replay = self.with_core(|core, _| std::mem::take(&mut core.replay_next));
+        let replay = self.with_core(|core, _| std::mem::take(&mut core.replay_next) || core.replay_owed);
         let new_params = self.session_params(json!({ "cwd": cwd, "mcpServers": self.cfg.mcp_servers }));
         let Some(old_id) = resume_id else {
             let (id, info) = self.session_new(conn, caps, new_params)?;
@@ -653,6 +666,7 @@ impl AcpSession {
         if readiness == Readiness::Started(StartKind::HistoryLost) && self.cfg.history_lost == HistoryLostPolicy::Refuse {
             return Err(AcpError::HistoryLost);
         }
+        self.leave_refused_mode()?;
         let (conn, params, turn_id, epoch) = self.with_core(|core, ev| {
             if core.turn.is_some() {
                 return Err(AcpError::Busy);
@@ -680,6 +694,29 @@ impl AcpSession {
             return Err(error);
         }
         Ok(turn_id)
+    }
+
+    /// A bot's chat: from now on no prompt goes out in one of the config's `refused_bot_modes`.
+    pub fn keep_to_asking_modes(&self) {
+        self.asking_only.store(true, Ordering::SeqCst);
+    }
+
+    /// Found in a refused mode (restored, or the agent's own setting): back to the asking one, or no prompt.
+    pub fn leave_refused_mode(&self) -> Result<(), AcpError> {
+        if !self.asking_only.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let refused = || {
+            let mode = self.snapshot().config_options.iter().find(|o| o.get("id").and_then(Value::as_str) == Some("mode")).and_then(|o| o.get("currentValue")?.as_str().map(str::to_string));
+            mode.is_some_and(|m| self.cfg.refused_bot_modes.contains(&m))
+        };
+        if refused() {
+            self.set_config_option("mode", Value::String(self.cfg.asking_mode.clone()))?;
+            if refused() {
+                return Err(AcpError::BadOption("the chat stayed in a mode a bot cannot use".into()));
+            }
+        }
+        Ok(())
     }
 
     pub fn prompt_text(&self, text: &str) -> Result<u64, AcpError> {
@@ -789,7 +826,9 @@ impl AcpSession {
     pub fn answer_permission(&self, ask_id: u64, option_id: &str) -> Result<(), AcpError> {
         let (conn, rpc_id) = self.with_core(|core, ev| {
             let parked = core.parked.get(&ask_id).ok_or(AcpError::NoSuchAsk)?;
-            if !parked.options.iter().any(|o| o == option_id) {
+            // a bot's chat cannot answer with an option that was kept off its card either
+            let refused = self.asking_only.load(Ordering::SeqCst) && self.config().refused_bot_options.iter().any(|o| o == option_id);
+            if refused || !parked.options.iter().any(|o| o == option_id) {
                 return Err(AcpError::BadOption(option_id.to_string()));
             }
             let conn = core.conn.clone().filter(AcpConnection::is_alive).ok_or(AcpError::Closed)?;
@@ -846,6 +885,11 @@ impl AcpSession {
     /// `session/resume`. Used after a hand-over and after an app restart, when the viewer has no history.
     pub fn replay_on_next_start(&self) {
         self.with_core(|core, _| core.replay_next = true);
+    }
+
+    /// Like [`AcpSession::replay_on_next_start`], for a chat that is missing lines: kept until a start succeeds.
+    pub fn owe_replay(&self) {
+        self.with_core(|core, _| core.replay_owed = true);
     }
 
     /// The person has seen the "history lost" notice.

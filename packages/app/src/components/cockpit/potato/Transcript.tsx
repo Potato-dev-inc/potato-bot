@@ -119,7 +119,7 @@ export function Transcript({ bot, messages, agentLabel, transport, onChanged, on
   // Try again on the latest reply: only when it is the last line of the thread, and it answers something you wrote.
   const retry = useMemo(() => {
     const last = messages[messages.length - 1];
-    if (!onSendText || !last || last.from.kind !== 'bot' || last.kind !== 'text' || last.file || last.chart || bot.typing) return null;
+    if (!onSendText || !last || last.from.kind !== 'bot' || last.mid || last.kind !== 'text' || last.file || last.chart || bot.typing) return null;
     const asked = [...messages].reverse().find((m) => m.from.kind === 'you' && m.text.trim() !== '');
     return asked ? { id: last.id, text: asked.text } : null;
   }, [messages, onSendText, bot.typing]);
@@ -290,7 +290,7 @@ export function Transcript({ bot, messages, agentLabel, transport, onChanged, on
             }
           })}
         </ol>
-        {bot.work && bot.work.steps.length > 0 ? <WorkSteps run={bot.work} /> : bot.typing && !streaming && <TypingRow name={bot.name} />}
+        {bot.work && bot.work.steps.length > 0 ? <WorkSteps run={bot.work} /> : bot.typing && !streaming && <TypingRow name={bot.name} onStop={() => void transport.stopBot(bot.id).then(onChanged, () => {})} />}
         {streaming && (
           <ol className="ck-potato-rows" aria-hidden="true">
             <li className="ck-potato-line ck-potato-line--bot is-first">

@@ -9,6 +9,7 @@ import { Composer } from './Composer';
 import { ThreadView } from './ThreadView';
 import { ComposerModelMenu } from './ComposerModelMenu';
 import { bot } from './test-helpers';
+import { takeAgentStart } from '../../../lib/potato-agent-choice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
@@ -71,6 +72,16 @@ describe('the composer model menu', () => {
     act(() => root.render(<ThreadView {...props} />));
     return props;
   };
+
+  it('picking "Open in a terminal" asks the page to start the helper\'s agent', async () => {
+    mount(fakeBotSettingsTransport());
+    await flush();
+    expect(takeAgentStart(bot().id)).toBe(false);
+    click(host.querySelector('.ck-potato-model-btn')!);
+    click(row('Open in a terminal'));
+    await flush();
+    expect(takeAgentStart(bot().id)).toBe(true);
+  });
 
   it('opens the bot Advanced tab (the panel), not the app Settings, from a row that needs set up', async () => {
     const panelOpen = vi.fn();
@@ -214,13 +225,13 @@ describe('the composer model menu', () => {
     expect(label()).toBe('DeepSeek');
   });
 
-  it('keeps the model menu on the "My TUI agent" placeholder, so the person can switch back', async () => {
+  it('keeps the model menu on the terminal agent placeholder, so the person can switch back', async () => {
     const settings = fakeBotSettingsTransport({ options: { brain: 'agents' } });
     mount(settings, { bot: bot({ brainState: 'agents' }) });
     await flush();
     expect(host.querySelector('textarea')).toBeNull();
     const button = host.querySelector<HTMLButtonElement>('.ck-potato-model-btn')!;
-    expect(button.textContent).toContain('My TUI agent');
+    expect(button.textContent).toContain('Agent on this PC');
     click(button);
     expect(host.querySelector('.ck-potato-model-menu--down')).not.toBeNull();
     click(row('DeepSeek'));

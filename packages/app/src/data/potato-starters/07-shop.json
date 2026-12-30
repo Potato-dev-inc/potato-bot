@@ -7,5 +7,6 @@
   "tools": { "helpers": false, "computer": false, "web": false },
   "notes": { "title": "Shop" },
   "watch": { "appName": "Shopee Seller" },
+  "needs": "labs",
   "needsComputer": false
 }

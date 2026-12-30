@@ -11,6 +11,8 @@ import type { EndingActions } from './TurnEndingButtons';
 import { PendingMessages } from './PendingMessages';
 import { ScreenQuestionCard } from './ScreenQuestionCard';
 import { SessionChatView } from './SessionChatView';
+import { useAcpChatState } from '../../hooks/useAcpChatState';
+import { restoredStrip } from '../../lib/acpChat';
 import { useChatJump } from '../../lib/chatJump';
 import type { ChatHelper } from '../../lib/chat-helpers';
 import type { AcpCommand } from '../../lib/acpChat';
@@ -47,7 +49,10 @@ export function SessionChatPanel({
   helpers,
   slashCommands,
   composerTop,
+  waitingNote,
 }: {
+  /** Said instead of what is being waited for (file names, folders) while the chat is empty. */
+  waitingNote?: string;
   paneId: string;
   dock?: ReactNode;
   reply?: ChatReply;
@@ -59,6 +64,8 @@ export function SessionChatPanel({
   composerTop?: ReactNode;
 }) {
   const chat = useSessionChat(paneId, true);
+  // A stopped chat says so in its strip; "waiting for the agent" beside it is not true.
+  const stopped = restoredStrip(useAcpChatState(paneId, chat.source === 'acp'));
   const outbox = usePaneOutbox(tauriOutboxTransport, paneId, !!reply);
   const userTexts = useMemo(() => chat.turns.flatMap((turn) => (turn.user ? [turn.user.text] : [])), [chat.turns]);
   const { bubbles, hide } = usePendingBubbles(outbox.messages, userTexts);
@@ -72,8 +79,9 @@ export function SessionChatPanel({
   return (
     <SessionChatView
       state={chat.state}
-      reason={chat.reason}
-      waitingFor={chat.waitingFor}
+      reason={waitingNote && chat.state !== 'unavailable' && chat.turns.length === 0 ? waitingNote : chat.reason}
+      waitingFor={waitingNote ? null : chat.waitingFor}
+      stopped={stopped}
       source={chat.source}
       turns={chat.turns}
       model={chat.model}

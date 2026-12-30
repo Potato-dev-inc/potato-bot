@@ -7,7 +7,7 @@ export const ZH_TW_POTATO_WORKFLOWS: Readonly<Record<string, string>> = {
   "Add a step": "新增步驟",
   "Add arrow": "新增箭頭",
   "Add provider": "新增供應商",
-  "An agent that runs inside the bot's computer and uses only the bot's tools. Pick it on the bot.": "在機器人的電腦裡執行、只使用機器人工具的代理程式。請在機器人上選取。",
+  "An agent that runs inside the helper's computer and uses only the helper's tools. Pick it on the helper.": "在小幫手的電腦裡執行、只使用小幫手工具的代理程式。請在小幫手上選取。",
   "Anthropic style": "Anthropic 格式",
   "Arrow goes to": "箭頭指向",
   "Arrow label": "箭頭標籤",

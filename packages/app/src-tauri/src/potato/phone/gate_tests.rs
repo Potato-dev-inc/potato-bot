@@ -172,7 +172,7 @@ fn a_change_needs_the_phone_header_so_a_form_on_another_site_cannot_make_one() {
     let k = kit("csrf", None);
     let (_, token) = k.pair();
     let bearer = format!("Bearer {token}");
-    for (method, path) in [("POST", "/api/pause-all"), ("POST", "/api/bots/nimbus/stop"), ("DELETE", "/api/me")] {
+    for (method, path) in [("POST", "/api/pause-all"), ("POST", "/api/bots/nimbus/stop"), ("POST", "/api/bots/nimbus/retry"), ("DELETE", "/api/me")] {
         let mut r = req(method, path, &[("authorization", &bearer)], "{}");
         r.headers.retain(|(k, _)| k != "x-potato-phone");
         let out = super::gate::dispatch(&k.ctx, &r);
@@ -374,7 +374,7 @@ fn abilities_decide_what_a_phone_may_do() {
     let (_, watch_only) = k.pair_with(Caps::none().with(Cap::Watch, true));
     // The service is missing here, so an allowed route answers 503; a refused one answers 403.
     assert_eq!(k.authed(&watch_only, "GET", "/api/bots", "").status, 503);
-    for (method, path) in [("POST", "/api/bots/nimbus/send"), ("POST", "/api/bots/nimbus/cards/c/answer"), ("POST", "/api/bots/nimbus/stop"), ("POST", "/api/pause-all"), ("POST", "/api/resume-all")] {
+    for (method, path) in [("POST", "/api/bots/nimbus/send"), ("POST", "/api/bots/nimbus/retry"), ("POST", "/api/bots/nimbus/cards/c/answer"), ("POST", "/api/bots/nimbus/stop"), ("POST", "/api/pause-all"), ("POST", "/api/resume-all")] {
         let r = k.authed(&watch_only, method, path, r#"{"text":"x","answer":"deny"}"#);
         assert_eq!(r.status, 403, "{method} {path}");
         assert_eq!(body_of(&r)["error"], "not_allowed");

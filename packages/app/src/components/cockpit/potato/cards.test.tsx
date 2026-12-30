@@ -181,7 +181,7 @@ describe('BrainStateCard', () => {
   it('says the brain stopped and Start again starts it', async () => {
     const onStart = vi.fn(() => Promise.resolve());
     show({ state: 'stopped', onStart });
-    expect(host.textContent).toContain("Fish's brain stopped.");
+    expect(host.textContent).toContain("Fish stopped.");
     await act(async () => buttonByText(host, 'Start again')!.click());
     expect(onStart).toHaveBeenCalled();
   });

@@ -117,7 +117,7 @@ describe('Settings > Potato Bot > Usage', () => {
     const quiet = days(TODAY).map((d) => ({ ...d, messages: 0, tokens: 0, costNano: 0, sandboxActions: 0 }));
     const empty = report({ bots: [], total: totals(), todayTotal: totals(), days: quiet });
     const root = await mountUsage(fakeUsageTransport(empty));
-    expect(hasText(root, 'No bots yet.')).toBe(true);
+    expect(hasText(root, 'No helpers yet.')).toBe(true);
     expect(hasText(root, 'Nothing used in the last 30 days.')).toBe(true);
   });
 

@@ -152,6 +152,12 @@ export interface MemoryView {
 }
 
 /** One agent the setup sheet can pick (`companion_agents`). `reason` is the plain sentence when `ok` is false. */
+/**
+ * The agent a new helper is filed under: the first ready one. A helper starts none (autoStart false), so without a ready
+ * one it is only a name, and a person with a plan or a key is not blocked.
+ */
+export const helperAgentType = (agents: readonly { id: string; ok: boolean }[]): string => agents.find((a) => a.ok)?.id ?? agents[0]?.id ?? 'claude';
+
 export interface CompanionAgentOption {
   id: string;
   label: string;

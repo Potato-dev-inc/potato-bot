@@ -111,7 +111,8 @@ const PARTIAL_MAX = 4000;
 
 /** Size limits of the wire format. */
 export const LIMITS = {
-  sendText: 4000,
+  // The app cuts a message at 4000; a "Try again" carries several of them whole, with a note on top.
+  sendText: 40_000,
   /** pictures on one send, and the base64 characters of each (the app sends a picture at 1.5 MB or so) */
   images: 4,
   imageChars: 3_000_000,
@@ -800,6 +801,7 @@ export class PotatoChannel {
       tool,
       phase: step.phase,
       ...(step.phase === "end" ? { ok: step.ok !== false } : {}),
+      ...(step.phase === "retry" && step.attempt ? { attempt: step.attempt, attempts: step.attempts } : {}),
       ...(log === "" ? {} : { log }),
       ...(detail === "" ? {} : { detail }),
       ...(full === "" ? {} : { full }),
@@ -829,10 +831,10 @@ export class PotatoChannel {
   }
 
   /** A message_user note: a reply event for the turn in progress. False when no turn is running. */
-  private sendMidTurn(text: string): boolean {
+  private sendMidTurn(text: string, status = false): boolean {
     const turn = this.current;
     if (!turn || this.stopped) return false;
-    this.emit({ type: "reply", conversationId: turn.conversationId, inReplyTo: turn.replyTo, segments: [text], note: true });
+    this.emit({ type: "reply", conversationId: turn.conversationId, inReplyTo: turn.replyTo, segments: [text], note: true, ...(status ? { status: true } : {}) });
     return true;
   }
 
@@ -1147,7 +1149,13 @@ export class PotatoChannel {
   // ---- turns -----------------------------------------------------------
 
   private async runTurn(t: SteerWaiting): Promise<void> {
-    const fail = (code: ErrorCode, steps = 0): void =>
+    // A turn that failed may be asked again with the same id ("Try again"), and so may the lines it had picked up.
+    const picked: string[] = [];
+    const forget = (): void => {
+      this.handled = this.handled.filter((id) => id !== t.replyTo && !picked.includes(id));
+    };
+    const fail = (code: ErrorCode, steps = 0): void => {
+      forget();
       this.emit({
         type: "error",
         code,
@@ -1155,6 +1163,7 @@ export class PotatoChannel {
         conversationId: t.conversationId,
         inReplyTo: t.replyTo,
       });
+    };
 
     if (this.paused === "daily_limit") return fail("PROVIDER_LIMIT");
     if (this.paused === "key_missing") return fail("PROVIDER_AUTH");
@@ -1190,13 +1199,18 @@ export class PotatoChannel {
         signal: stop.signal,
         halted: () => this.paused !== null,
         // wake-core: a wake turn says nothing mid-turn and sends no text so far
-        ...(t.wake ? {} : { onNote: (text: string) => this.sendMidTurn(text), onText: (soFar: string) => {
+        ...(t.wake ? {} : { onNote: (text: string, status?: boolean) => this.sendMidTurn(text, status), onText: (soFar: string) => {
           if (soFar !== "") firstAt ??= Date.now();
           this.sendPartial(t.conversationId, soFar);
         } }),
         onStep: (step) => this.sendStep(t.conversationId, step),
+        waiting: () => (this.steerBox.get(t.conversationId)?.length ?? 0) > 0,
         // Only the owner's own turn in a private chat reads the person's later messages (a routine's run does not).
-        ...(t.trust !== "others" && !t.routine && !t.conversationId.startsWith("app:room:") && !t.conversationId.startsWith("app:space:") ? { steer: () => this.takeSteer(t.conversationId) } : {}),
+        ...(t.trust !== "others" && !t.routine && !t.conversationId.startsWith("app:room:") && !t.conversationId.startsWith("app:space:") ? { steer: () => {
+          const items = this.takeSteer(t.conversationId);
+          picked.push(...items.map((i) => i.id));
+          return items;
+        } } : {}),
       });
       const doneAt = Date.now();
       this.report(t.conversationId, t.replyTo, result, t.wake !== undefined, {
@@ -1226,6 +1240,7 @@ export class PotatoChannel {
         });
       }
       if (ended) {
+        forget();
         if (this.paused === "daily_limit") fail("PROVIDER_LIMIT", turn?.steps ?? 0);
       } else {
         fail(code, turn?.steps ?? 0);
@@ -1263,7 +1278,7 @@ export class PotatoChannel {
         ...(t.context ? { context: t.context } : {}),
         signal: stop.signal,
         halted: () => this.paused !== null,
-        onNote: (text) => this.sendMidTurn(text),
+        onNote: (text, status) => this.sendMidTurn(text, status),
         onStep: (step) => this.sendStep(t.conversationId, step),
       });
       this.reportMood(result);

@@ -232,6 +232,13 @@ impl Host for FakeHost {
         self.places.lock().clone()
     }
 
+    fn agent_known(&self, agent_type: &str) -> Result<(), String> {
+        if agent_type.starts_with("unknown") {
+            return Err("Chat can't send messages to this agent yet.".to_string());
+        }
+        Ok(())
+    }
+
     fn agent_ok(&self, agent_type: &str, _folder: &str) -> Result<(), String> {
         if self.refused.lock().iter().any(|id| id == agent_type) {
             return Err("This agent is not installed on this computer.".to_string());

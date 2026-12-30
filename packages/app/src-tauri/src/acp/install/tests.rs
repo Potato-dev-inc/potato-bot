@@ -52,7 +52,7 @@ fn cfg() -> AgentConfig {
         label: "Demo".into(),
         command: "node".into(),
         pins: vec![AdapterPin { package: "@scope/demo-acp".into(), version: "1.2.3".into(), entry: ENTRY.into(), sha256: Some(sha(GOOD)) }],
-        addon: AddonInfo { size_mb: Some(12), signin_hint: "Sign in in the terminal.".into() },
+        addon: AddonInfo { size_mb: Some(12), signin_hint: "Sign in in the terminal.".into(), edits_without_asking: false, start_note: String::new(), get_url: String::new(), menu_name: String::new() },
         ..AgentConfig::default()
     }
 }

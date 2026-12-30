@@ -10,6 +10,8 @@ env_allow = ["CODEX_HOME"]
 
 # Added to the normal terminal launch: `codex resume <session id>`.
 resume_command = ["resume", "{session}"]
+refused_bot_modes = ["agent-full-access"]
+asking_mode = "read-only"
 
 # The adapter answers a session it has never seen with an error; any agent error counts as that.
 unknown_session_patterns = []
@@ -60,5 +62,8 @@ sha256 = "7534a0ad3cc4c9affd0b2da5007fa53ea0f1d6fcd71b2c5ef202e2056a976a97"
 # program (the person's own installed program is used, see env_which). Sign-in is the agent's normal one, in a
 # terminal pane: this app never reads or copies a credential file.
 [addon]
+# Said before a chat with this agent starts: what it can do without asking. Has a zh-TW entry.
+start_note = "A new chat starts in Read-only mode and asks before changing files. If you switch it to Agent mode, it changes files and runs commands in this helper's folder and temporary folders without asking, and asks for anything outside them."
+get_url = "https://github.com/openai/codex"
 size_mb = 17
 signin_hint = "In the terminal that opens, choose Sign in with ChatGPT and follow the steps. Chat uses the same sign-in as the terminal."

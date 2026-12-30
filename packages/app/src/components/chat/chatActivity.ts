@@ -1,8 +1,8 @@
 // The activity line of a turn: consecutive tool rows fold into one line ("Read 6 files · Ran 2 commands"). This file
 // groups a turn's steps and writes that line. Pure code.
+import { t } from '../../lib/i18n';
 import type { ToolCallItem, ToolStep, TurnStep } from '../../lib/sessionChatModel';
 import { classifyTool, type ToolKind } from '../../lib/chatToolKinds';
-import { plural } from './chatFormat';
 
 /** A run of tool rows (one activity line), or one other step (text, a notice, a helper row). */
 export type Segment = { kind: 'activity'; id: string; steps: ToolStep[] } | { kind: 'step'; step: TurnStep };
@@ -53,15 +53,16 @@ export function countActivity(steps: readonly ToolStep[]): ActivityCount[] {
   return [...slots].map(([kind, slot]) => ({ kind, count: slot.paths.size + slot.loose }));
 }
 
-const WORDS: Record<ToolKind, (count: number) => string> = {
-  read: (n) => `Read ${plural(n, 'file')}`,
-  search: (n) => `Searched ${plural(n, 'time')}`,
-  edit: (n) => `Edited ${plural(n, 'file')}`,
-  write: (n) => `Wrote ${plural(n, 'file')}`,
-  run: (n) => `Ran ${plural(n, 'command')}`,
-  web: (n) => `Used the web ${plural(n, 'time')}`,
-  helper: (n) => `Started ${plural(n, 'helper')}`,
-  other: (n) => `Used ${plural(n, 'tool')}`,
+// [one, many]: whole sentences, so each can be translated
+const WORDS: Record<ToolKind, readonly [string, string]> = {
+  read: ['Read 1 file', 'Read {n} files'],
+  search: ['Searched 1 time', 'Searched {n} times'],
+  edit: ['Edited 1 file', 'Edited {n} files'],
+  write: ['Wrote 1 file', 'Wrote {n} files'],
+  run: ['Ran 1 command', 'Ran {n} commands'],
+  web: ['Used the web 1 time', 'Used the web {n} times'],
+  helper: ['Started 1 helper', 'Started {n} helpers'],
+  other: ['Used 1 tool', 'Used {n} tools'],
 };
 
 /** How many rows of each kind ended in an error. A row with no status (read off the screen) never counts. */
@@ -85,7 +86,7 @@ export function activitySummaryParts(steps: readonly ToolStep[]): SummaryPart[] 
   const failed = failedByKind(steps);
   return countActivity(steps).map((part) => {
     const n = failed.get(part.kind) ?? 0;
-    return { text: WORDS[part.kind](part.count), failed: n > 0 ? `(${n} failed)` : null };
+    return { text: t(WORDS[part.kind][part.count === 1 ? 0 : 1], { n: part.count }), failed: n > 0 ? t('({n} failed)', { n }) : null };
   });
 }
 

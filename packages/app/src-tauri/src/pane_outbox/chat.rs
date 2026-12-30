@@ -4,6 +4,8 @@
 //! the running turn instead (`steer`). Nothing here types into anything.
 
 use super::host::{Attempt, Look};
+use super::model::FAIL_NOT_RUNNING;
+use super::Outbox;
 use crate::acp::chat::{AcpChat, Readiness as ChatReadiness, SendError};
 use crate::agent_runs::readiness::Readiness;
 use crate::tui::ComposerState;
@@ -16,6 +18,13 @@ pub fn look(chat: &AcpChat) -> Option<Look> {
         ChatReadiness::Gone => return None,
     };
     Some(Look { readiness, composer: ComposerState::Empty, idle, waiting: false })
+}
+
+/// The bot switched away from this chat. What still waits is not sent: sending it would start the agent again
+/// without a press. Failed first, so the worker cannot deliver while the turn is being stopped.
+pub fn put_away(outbox: &Outbox, chat: &AcpChat) {
+    outbox.fail_waiting(chat.pane_id(), FAIL_NOT_RUNNING);
+    chat.put_away();
 }
 
 /// Sends the message as a prompt.

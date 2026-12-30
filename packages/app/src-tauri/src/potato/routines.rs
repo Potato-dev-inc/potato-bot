@@ -763,6 +763,11 @@ pub fn recover_pending(service: &Service, _now_ms: i64) {
 
 /// "Run now": sends the routine's prompt at once. The schedule does not move.
 pub fn run_now(service: &Service, id: &str, now_ms: i64) -> Result<SendOutcome, StoreError> {
+    // A bot that takes no routines: the reason only, not a "sent" beside a failed run.
+    let bot = list(service.root(), None)?.into_iter().find(|r| r.id == id).map(|r| r.bot);
+    if bot.is_some_and(|bot| service.unattended_refusal(&[bot]).is_some()) {
+        return Err(StoreError::new("POTATO_CHAT_ONLY", super::service::CHAT_ONLY));
+    }
     let routine = {
         let _files = store::files_lock();
         let mut file = load_file(service.root())?;
@@ -973,7 +978,7 @@ pub fn unsent_run(state: super::service::BrainState) -> (RunResult, String) {
         B::MissingProgram => (RunResult::Failed, "The bot's program is missing, so it cannot start.".into()),
         B::NeedsAgent => (RunResult::Failed, "The bot's agent brain is not set up, so it cannot start.".into()),
         B::Stopped => (RunResult::Failed, "The bot stopped after crashing. Start it again.".into()),
-        B::Agents => (RunResult::Failed, "Talking through your agents is not ready yet.".into()),
+        B::Agents => (RunResult::Failed, super::service::CHAT_ONLY.into()),
         B::Off => (RunResult::Failed, "Potato Bot is switched off.".into()),
         B::Idle | B::Starting | B::Ready | B::Restarting => (RunResult::Failed, "The bot did not take this run.".into()),
     }

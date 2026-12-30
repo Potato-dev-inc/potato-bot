@@ -33,7 +33,9 @@ import { useLabsFlag } from './LifeTab';
 export const ROUTINE_DELETED_COPY = 'Routine deleted.';
 
 export interface RoutinesTabProps {
-  bot: { id: string; name: string };
+  /** `agents`: it chats with an agent on this PC, so no routine can be saved for it. */
+  bot: { id: string; name: string; brainState?: string; pcAgent?: string | null };
+  onChangeModel?: () => void;
   transport?: RoutinesTransport;
   trash?: TrashTransport;
   /** The clock for "next run" words (tests pass a fixed one). */
@@ -44,8 +46,9 @@ export interface RoutinesTabProps {
   workflows?: WorkflowsTransport;
 }
 
-export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = tauriTrashTransport, now, onOpenMessage, workflows }: RoutinesTabProps) {
+export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = tauriTrashTransport, now, onOpenMessage, workflows, onChangeModel }: RoutinesTabProps) {
   const workflowsFlag = useLabsFlag('potato_workflows_enabled');
+  const chatOnly = bot.brainState === 'agents' || !!bot.pcAgent;
   const [routines, setRoutines] = useState<RoutineView[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RoutineRunView[]>([]);
@@ -120,7 +123,7 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
           {ROUTINE_COPY.title}
           {routines && routines.length > 0 ? <span className="ck-potato-routines-count"> · {routines.length}</span> : null}
         </span>
-        {!making ? (
+        {!making && !chatOnly ? (
           <button type="button" className="ck-potato-routine-btn" onClick={() => {
               setSeed(undefined);
               setEditingId(null);
@@ -130,7 +133,15 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
           </button>
         ) : null}
       </div>
-      {making ? (
+      {chatOnly ? (
+        <p className="ck-sub" role="status">
+          {t('This helper chats through an agent on this PC, so it cannot run routines or join teams. Change its model first.')}{' '}
+          <button type="button" className="ck-potato-routine-btn" onClick={onChangeModel}>
+            {t('Change model')}
+          </button>
+        </p>
+      ) : null}
+      {making && !chatOnly ? (
         <RoutineForm
           key={seed?.title ?? 'new'}
           botId={bot.id}
@@ -166,7 +177,7 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
       ) : null}
       {workflows || workflowsFlag ? <WorkflowsTab bot={bot} transport={workflows} /> : null}
       {routines === null && !loadError ? <p className="ck-loading ck-sub ck-potato-routines-empty">{t('Loading…')}</p> : null}
-      {routines && routines.length === 0 && !making ? (
+      {routines && routines.length === 0 && !making && !chatOnly ? (
         <div className="ck-potato-routines-empty">
           <p className="ck-sub">{ROUTINE_COPY.empty}</p>
           <p className="ck-sub ck-potato-routines-examples-title">{ROUTINE_COPY.examplesTitle}</p>
@@ -210,6 +221,7 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
               key={routine.id}
               routine={routine}
               botName={bot.name}
+              noRuns={chatOnly}
               transport={transport}
               line={routineStatusLine(routine, clock)}
               runs={runs.filter((r) => r.routineId === routine.id)}
@@ -236,6 +248,8 @@ export function RoutinesTab({ bot, transport = tauriRoutinesTransport, trash = t
 interface RoutineRowProps {
   routine: RoutineView;
   botName: string;
+  /** This helper takes no routines: the notice above says why. */
+  noRuns: boolean;
   transport: RoutinesTransport;
   line: string;
   runs: RoutineRunView[];
@@ -248,7 +262,7 @@ interface RoutineRowProps {
   onNotice: (text: string | null) => void;
 }
 
-function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMessage, onEdit, onChanged, onDeleted, onNotice }: RoutineRowProps) {
+function RoutineRow({ routine, botName, noRuns, transport, line, runs, onRan, onOpenMessage, onEdit, onChanged, onDeleted, onNotice }: RoutineRowProps) {
   const [busy, setBusy] = useState(false);
   const [showRuns, setShowRuns] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -327,9 +341,11 @@ function RoutineRow({ routine, botName, transport, line, runs, onRan, onOpenMess
         >
           <span className="ck-potato-routine-knob" aria-hidden="true" />
         </button>
+        {noRuns ? null : (
         <button type="button" className="ck-potato-routine-btn" disabled={busy} onClick={runNow}>
           {busy ? ROUTINE_COPY.sending : ROUTINE_COPY.runNow}
         </button>
+        )}
         <button type="button" className="ck-potato-routine-btn" disabled={busy} onClick={onEdit}>
           {ROUTINE_COPY.edit}
         </button>

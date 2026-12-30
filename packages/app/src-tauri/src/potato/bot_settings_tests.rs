@@ -221,6 +221,25 @@ fn a_bot_on_through_my_agents_starts_no_process_while_the_default_is_a_brain_and
     assert_eq!(rig.spawned(), 1);
 }
 
+/// Picking a chat agent ("Agents on this PC") saves the same brain as picking a terminal (`setBrain agents`); which of the
+/// two it is lives only on the screen. So the engine refuses both alike.
+#[test]
+fn a_bot_with_an_agent_chat_is_refused_routines_and_spaces_like_a_terminal_one() {
+    let rig = Rig::new("agents-chat");
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Agents)).unwrap();
+    assert!(BrainKind::Agents.is_own_agent());
+    assert!(rig.svc.space_candidates().is_empty(), "not offered to Spaces or groups");
+    // a routine or team cannot be saved with it, and both say why
+    let why = rig.svc.unattended_refusal(&["nimbus".into()]).expect("refused");
+    assert!(why.contains(super::service::CHAT_ONLY), "{why}");
+    let made = crate::commands::create_room(&rig.svc, &rig.root, "Team", &["nimbus".into()]);
+    assert_eq!(made.unwrap_err(), why);
+    assert_eq!(super::routines::unsent_run(BrainState::Agents).1, super::service::CHAT_ONLY);
+    let routine = rig.svc.send_as("nimbus", "ROUTINEWORDS", super::service::Origin::Routine { title: "Morning", context: None }).unwrap();
+    assert!(!routine.delivered);
+    assert_eq!(rig.spawned(), 0);
+}
+
 #[test]
 fn the_default_through_my_agents_applies_only_to_bots_without_a_brain_of_their_own() {
     let rig = Rig::new("agents-default");

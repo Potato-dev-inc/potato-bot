@@ -467,3 +467,86 @@ fn other_secrets_still_reach_the_agent_but_a_provider_key_name_in_secret_never_d
     assert!(script.contains(&format!("GITHUB_TOKEN={github}")), "non-provider secrets behave as before");
     assert!(!script.contains(&openai) && !script.contains("OPENAI_API_KEY"), "a provider key name is never passed on: {script}");
 }
+
+#[test]
+fn an_agent_turn_the_app_closed_on_is_never_sent_whole_again() {
+    let (rig, _fake) = rig("agent-restart");
+    rig.svc.set_spawner(Arc::new(|job| std::mem::forget(job))); // the app closes while the agent works
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.advance(60_000);
+    let svc = crate::potato::service::Service::new(rig.root.clone(), rig.host.clone(), rig.launcher.clone(), rig.brains.clone());
+    svc.set_spawner(Arc::new(|job| std::mem::forget(job)));
+    let fake = Arc::new(FakeSandbox::new());
+    svc.set_sandbox_port(Some(Port { sandbox: fake, lease: Arc::new(Mutex::new(ScreenLease::new())) }));
+    svc.set_sandbox_enabled(true);
+    assert_eq!(svc.retry("nimbus").unwrap().id, sent.id);
+    let mine: Vec<String> = rig.thread().into_iter().filter(|m| m.from.kind == FromKind::You).map(|m| m.text).collect();
+    assert_eq!(mine, vec!["pay the bill"]);
+    assert!(rig.notes().iter().any(|n| n == "Checking what was already done, then going on."), "{:?}", rig.notes());
+}
+
+/// An agent starts from nothing each time, so every Try again (also the second one) has to tell it what was asked. An
+/// agent on this PC gets the same prompt builder, with the sent text under the same line id.
+#[test]
+fn every_try_again_tells_an_agent_what_was_asked() {
+    let (rig, fake) = rig("agent-retry-twice");
+    fake.queue_agent_results(vec![out(1, "", "boom"), out(1, "", "boom"), out(0, "done", "")]);
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.svc.retry("nimbus").unwrap();
+    rig.svc.retry("nimbus").unwrap();
+    let scripts = fake.agent_scripts();
+    assert_eq!(scripts.len(), 3);
+    for script in &scripts {
+        assert_eq!(script.matches("pay the bill").count(), 1, "{script}");
+    }
+    // the line about checking first is above the answer, however fast the answer is
+    let thread = rig.thread();
+    let checking = thread.iter().rposition(|m| m.text.starts_with("Checking what was already done")).unwrap();
+    assert!(checking < thread.iter().position(|m| m.text == "done").unwrap(), "{:?}", thread.iter().map(|m| &m.text).collect::<Vec<_>>());
+    let own = bot_settings::load(&rig.root, "nimbus").unwrap();
+    let words = "continue\n\nThe request: pay the bill";
+    assert_eq!(rig.svc.agent_prompt("nimbus", "Nimbus", &own, &sent.id, words, &[]).matches("pay the bill").count(), 1);
+}
+
+#[test]
+fn switching_the_brain_after_an_answer_offers_no_try_again() {
+    let (rig, fake) = rig("agent-answered-switch");
+    fake.queue_agent_results(vec![out(0, "done", "")]);
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Deepseek)).unwrap();
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error, None);
+    assert!(rig.svc.retry("nimbus").is_err(), "an answered request is never asked again");
+}
+
+#[test]
+fn a_reply_that_lands_after_a_brain_switch_offers_no_try_again() {
+    let (rig, fake) = rig("agent-late-reply");
+    fake.queue_agent_results(vec![out(0, "done", "")]);
+    let held: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
+    let keep = held.clone();
+    rig.svc.set_spawner(Arc::new(move |job| keep.lock().push(job)));
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.svc.set_talk_brain("nimbus", Some(BrainKind::Deepseek)).unwrap();
+    let job = held.lock().pop().unwrap();
+    job();
+    assert_eq!(replies(&rig), vec!["done"]);
+    assert_eq!(rig.svc.state().unwrap().bots[0].last_error, None);
+    assert!(rig.svc.retry("nimbus").is_err(), "an answered request is never asked again");
+}
+
+#[test]
+fn a_late_agent_reply_leaves_the_card_of_a_line_typed_after_it() {
+    let (rig, fake) = rig("agent-late-newer");
+    fake.queue_agent_results(vec![out(0, "done", "")]);
+    let held: Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = Arc::default();
+    let keep = held.clone();
+    rig.svc.set_spawner(Arc::new(move |job| keep.lock().push(job)));
+    rig.svc.send("nimbus", "pay the bill").unwrap();
+    // refused: the agent is still on the first one
+    let second = rig.svc.send("nimbus", "beta words").unwrap();
+    assert!(!second.delivered);
+    let job = held.lock().pop().unwrap();
+    job();
+    assert_eq!(replies(&rig), vec!["done"]);
+    assert_eq!(rig.svc.retry("nimbus").expect("the newer line is still unanswered").id, second.id);
+}

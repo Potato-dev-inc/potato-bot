@@ -346,6 +346,7 @@ impl Service {
                         None if pre.get(bot).is_some_and(|p| p.agents) && (self.agent_brain_id(bot).is_some() || self.pc_agent(bot).is_some()) => {
                             format!("{name} talks through your own agent, which cannot be limited, so it answers only you in your private chat, not in groups.")
                         }
+                        None if pre.get(bot).is_some_and(|p| p.agents) => format!("{name} chats through an agent on this PC, so it did not get this line. Change its model first."),
                         None => format!("{name} is not running, so it did not get this line."),
                     },
                     Skip::Sender | Skip::HopLimit | Skip::Held | Skip::Muted => continue,

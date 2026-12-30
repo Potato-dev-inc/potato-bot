@@ -96,7 +96,7 @@ pub async fn potato_claude_plan_sign_in() -> Result<(), String> {
 #[tauri::command]
 pub async fn potato_bot_acp_brain_set(bot_id: String, agent: Option<String>) -> Result<BotOptions, String> {
     run(move |s| {
-        s.set_acp_brain(&bot_id, agent.as_deref())?;
+        s.pick_acp_brain(&bot_id, agent.as_deref())?;
         s.bot_options(&bot_id)
     })
     .await

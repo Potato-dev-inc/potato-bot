@@ -11,5 +11,6 @@
     "prompt": "Look at my notes. List the bills due this week, with the day each is due, in plain words.",
     "schedule": { "kind": "cron", "expr": "0 9 * * mon" }
   },
+  "needs": "labs",
   "needsComputer": false
 }

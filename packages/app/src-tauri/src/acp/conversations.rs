@@ -205,7 +205,7 @@ impl Conversations {
             last_known_state: LastState::Live,
             terminal_pane: None,
             notices: Vec::new(),
-            bot_id: None,
+            bot_id: None, replay_rebuilds: false, history_lost: false,
             created_ms: now,
             updated_ms: now,
         };
@@ -231,7 +231,7 @@ impl Conversations {
             last_known_state: LastState::Live,
             terminal_pane: None,
             notices: Vec::new(),
-            bot_id: None,
+            bot_id: None, replay_rebuilds: false, history_lost: false,
             created_ms: now,
             updated_ms: now,
         };
@@ -351,8 +351,12 @@ impl Conversations {
                         self.update(&record.id, |r| {
                             r.last_known_state = LastState::Live;
                             r.terminal_pane = None;
+                            r.replay_rebuilds = true;
                             r.push_notice(NoticeKind::TerminalEnded, "The terminal was closed. The chat has the conversation again.", now_ms());
                         });
+                        if let Some(session) = self.session(&record.id) {
+                            session.owe_replay();
+                        }
                         report.restored.push(record.id.clone());
                         continue;
                     }
@@ -383,7 +387,10 @@ impl Conversations {
                 return Err(e);
             }
         };
-        self.build_session(&record.id, cfg, Path::new(&record.cwd), record.session_id.clone(), replay);
+        let session = self.build_session(&record.id, cfg, Path::new(&record.cwd), record.session_id.clone(), replay);
+        if record.replay_rebuilds {
+            session.owe_replay();
+        }
         let _ = self.0.writers.claim(&record.id, Writer::Chat);
         Ok(())
     }
@@ -430,6 +437,8 @@ impl Conversations {
                 let new_id = lost.new_session_id.clone();
                 self.update(id, |r| {
                     r.session_id = Some(new_id);
+                    // A new session has none of the earlier lines: no replay of it may replace them, now or later.
+                    r.history_lost = true;
                     r.push_notice(NoticeKind::HistoryLost, "The earlier conversation could not be brought back, so a new one was started. What was said before is not in it.", now_ms());
                 });
             }

@@ -91,3 +91,12 @@ fn the_progress_event_parses_and_a_bad_phase_is_dropped() {
     assert!(parse_event(&json!({"v":1,"type":"progress","conversationId":"c","id":"s1","phase":"sideways"})).is_none());
     assert!(parse_event(&json!({"v":1,"type":"progress","conversationId":"c","phase":"start"})).is_none());
 }
+
+#[test]
+fn a_try_that_failed_has_no_tick() {
+    let mut run = WorkRun::new(0);
+    run.apply("retry-1", "model", ProgressPhase::Retry, true, None, 10);
+    run.apply("retry-2", "model", ProgressPhase::Retry, true, None, 20);
+    run.fail(30);
+    assert_eq!(run.steps.iter().map(|s| s.status).collect::<Vec<_>>(), ["error", "error"]);
+}

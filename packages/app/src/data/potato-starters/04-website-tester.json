@@ -10,5 +10,6 @@
     "prompt": "Open the website I named in the sandbox browser. Check the main pages. Tell me each broken link or error with its page address.",
     "schedule": { "kind": "daily", "time": "08:00" }
   },
+  "needs": "computer",
   "needsComputer": true
 }

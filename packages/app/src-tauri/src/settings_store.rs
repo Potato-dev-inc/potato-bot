@@ -16,7 +16,6 @@ pub const DEV_LABS_KEYS: &[&str] = &[
     "potato_bot_enabled",
     "potato_sandbox_enabled",
     "potato_groups_enabled",
-    "acp_chat_enabled",
     "desk_enabled",
     "model_bridge_enabled",
     "spaces_enabled",
@@ -29,7 +28,6 @@ pub const DEV_LABS_KEYS: &[&str] = &[
     "potato_templates_enabled",
     "potato_template_locks_enabled",
     "potato_duet_enabled",
-    "potato_pc_agents_enabled",
 ];
 
 /// Tests turn the override on through this; it is off in every test unless a test sets it.
@@ -96,7 +94,6 @@ const PATCHABLE_KEYS: &[&str] = &[
     "potato_bot_enabled",
     "potato_sandbox_enabled",
     "potato_groups_enabled",
-    "acp_chat_enabled",
     "desk_enabled",
     "model_bridge_enabled",
     "spaces_enabled",
@@ -109,7 +106,6 @@ const PATCHABLE_KEYS: &[&str] = &[
     "potato_templates_enabled",
     "potato_template_locks_enabled",
     "potato_duet_enabled",
-    "potato_pc_agents_enabled",
 ];
 
 pub fn default_public_settings() -> Value {
@@ -161,13 +157,8 @@ pub fn default_public_settings() -> Value {
         "potato_template_locks_enabled": false,
         // The "New look" (Duet) for Potato Bot (Labs): paper colours, soft cards, face avatars. Off until chosen.
         "potato_duet_enabled": false,
-        // An agent on this PC as a bot's brain (Labs, needs Potato Bot). Off until chosen.
-        "potato_pc_agents_enabled": false,
         // Bot groups (Labs, needs Potato Bot): one chat with several of your bots. Off until chosen.
         "potato_groups_enabled": false,
-        // Chat over the Agent Client Protocol (Labs): agents driven through a protocol instead of a terminal
-        // screen. Off until chosen; it is also the kill switch (off closes every ACP session). Rust: acp.
-        "acp_chat_enabled": false,
         // My computers (Labs): share one mouse and keyboard between computers. Off until chosen.
         "desk_enabled": false,
         // Model Bridge (Labs): plug a model service into an app such as Codex. Off until chosen. Rust: model_bridge.
@@ -216,7 +207,6 @@ pub fn read_public_settings(app: &AppHandle) -> Value {
 fn apply_public_settings(effective: &Value) {
     crate::bridge::push_settings_sse(effective);
     crate::potato::live::apply_settings(effective);
-    crate::acp::apply_settings(effective);
     crate::spaces::runtime::apply_settings(effective);
 }
 
@@ -292,6 +282,15 @@ mod tests {
         assert_eq!(out["mobile_keyboard_resizes_agent"], false);
         assert!(out.get("api_key").is_none() && out.get("pane_window_position").is_none());
         assert_eq!(public_settings_from_store_file(&json!({})), default_public_settings());
+    }
+
+    #[test]
+    fn the_two_removed_agent_switches_saved_as_off_neither_load_nor_block_a_save() {
+        let old = json!({"settings": {"acp_chat_enabled": false, "potato_pc_agents_enabled": false, "default_model": "m1"}});
+        let loaded = public_settings_from_store_file(&old);
+        assert_eq!(loaded["default_model"], "m1");
+        let saved = merge_public_settings(&loaded, &json!({"acp_chat_enabled": false, "default_model": "m2"}));
+        assert_eq!(saved["default_model"], "m2");
     }
 
     #[test]

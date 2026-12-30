@@ -25,7 +25,7 @@ describe('i18n notes', () => {
   });
   it('a Traditional Chinese phone shows notes in Chinese and leaves English and unknown lines alone', () => {
     setLang('zh');
-    expect(noteText("Mochi's brain stopped before it answered.")).toBe('Mochi 的大腦在回答之前就停了。');
+    expect(noteText("Mochi's brain stopped before it answered.")).toBe('Mochi 在回答之前就停了。');
     expect(noteText("Mochi's job stopped: it reached the time limit of 2 hours. 3 steps were finished.")).toBe('Mochi 的工作停了：已達到時間上限（2 小時）。已完成 3 步。');
     expect(noteText('Some line nobody translated.')).toBe('Some line nobody translated.');
     expect(replyText('Half\n\n(Stopped before it finished.)')).toBe('Half\n\n（還沒做完就停了。）');

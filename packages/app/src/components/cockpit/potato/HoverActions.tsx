@@ -36,6 +36,10 @@ export interface HoverActionsProps {
   onEdit?: () => void;
 }
 
+/** The engine marks a plan's model in English (`anthropic_cli.rs` PLAN_NOTE). */
+const PLAN_NOTE = ' on your Claude plan';
+const planModel = (model: string) => (model.endsWith(PLAN_NOTE) ? t('{model} on your Claude plan', { model: model.slice(0, -PLAN_NOTE.length) }) : model);
+
 export function HoverActions({ text, onReply, children, costNano, answeredBy, model, selectedText, onQuoteSelected, onEdit }: HoverActionsProps) {
   const [copied, setCopied] = useState<'yes' | 'no' | false>(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -87,7 +91,7 @@ export function HoverActions({ text, onReply, children, costNano, answeredBy, mo
       {answeredBy ? (
         <span className="ck-sub ck-potato-cost">{t('Answered by backup model {model}', { model: answeredBy })}</span>
       ) : (
-        model && <span className="ck-sub ck-potato-cost">{model}</span>
+        model && <span className="ck-sub ck-potato-cost">{planModel(model)}</span>
       )}
       {costNano !== undefined && <span className="ck-sub ck-potato-cost">{replyCostText(costNano)}</span>}
     </div>

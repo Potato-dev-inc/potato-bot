@@ -115,7 +115,7 @@ pub fn last_reason(lines: &[String]) -> Option<String> {
 /// The note for a brain that stopped for good: with the reason when the ring has one.
 pub fn stopped_note(name: &str, lines: &[String]) -> String {
     match last_reason(lines) {
-        Some(reason) => format!("{name}'s brain stopped: {reason}. Press Start again."),
-        None => format!("{name}'s brain stopped. Press Start again."),
+        Some(reason) => format!("{name} stopped: {reason}. Press Start again."),
+        None => format!("{name} stopped. Press Start again."),
     }
 }

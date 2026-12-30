@@ -119,8 +119,21 @@ pub struct AgentConfig {
     /// Arguments added to the agent's normal terminal launch to continue this session there ("Open in
     /// terminal"). `{session}` is the agent's own session id. Empty = the agent cannot be handed over.
     pub resume_command: Vec<String>,
+    /// Modes (values of the `mode` setting) a bot's chat does not have: they run tools without asking.
+    pub refused_bot_modes: Vec<String>,
+    /// Answers to the agent's questions (option ids) that would switch to one of those.
+    pub refused_bot_options: Vec<String>,
+    /// The mode that asks, for a bot's chat found in one of those.
+    pub asking_mode: String,
     /// What the install and sign-in screens say about this agent's chat add-on (A5).
     pub addon: AddonInfo,
+}
+
+impl AgentConfig {
+    /// A program the add-on drives (not the add-on itself) is not on this PC, so installing the add-on would not help.
+    pub fn program_missing(&self, found: impl Fn(&str) -> bool) -> bool {
+        self.env_which.values().any(|program| !found(program))
+    }
 }
 
 /// `[acp.addon]`: plain words for the install prompt and the sign-in card. Data, so the screens never ask
@@ -132,6 +145,14 @@ pub struct AddonInfo {
     pub size_mb: Option<u32>,
     /// One sentence for the sign-in card: what to do in the terminal that opens. Empty: a general sentence.
     pub signin_hint: String,
+    /// Where its maker says how to get the program (opened in the browser when it is not on this PC).
+    pub get_url: String,
+    /// Its row in the model menus, where the label alone would read as something else. Empty: the label.
+    pub menu_name: String,
+    /// The agent makes most edits without asking: the screen that asks before a start says so.
+    pub edits_without_asking: bool,
+    /// What a chat of this agent may do without asking, for the start question.
+    pub start_note: String,
 }
 
 /// How an adapter differs from the protocol's happy path. Data, so the session code never asks which
@@ -748,13 +769,15 @@ pub fn builtin_agents() -> Vec<AgentConfig> {
 /// chat overlay (`acp::overlay`, "Add chat (ACP)").
 pub fn find_builtin(id: &str) -> Option<AgentConfig> {
     let profile = crate::tui::registry::registry().find(id.trim())?;
-    match profile.acp_table() {
+    let found = match profile.acp_table() {
         Some(table) => Some(table),
         None => {
             let label = crate::tui::descriptor_for(profile.id()).map(|d| d.label);
             super::overlay::resolve_with(&super::overlay::OverlayStore::in_app_data(), profile.id(), None, label)
         }
-    }
+    };
+    // A locked brain of this PC is never a chat (start, create, restore, restart all read this): a chat would give it its own tools.
+    found.filter(|c| !super::brains::is_pc_brain(&c.id, &c.command))
 }
 
 /// The Codex table (for tests and tools).
@@ -764,6 +787,14 @@ pub fn codex() -> AgentConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_driven_program_is_seen_before_the_add_on_is_offered() {
+        let cfg = codex();
+        assert!(cfg.program_missing(|p| p != "codex"));
+        assert!(!cfg.program_missing(|_| true));
+        assert!(cfg.addon.get_url.starts_with("https://"));
+    }
+
     use super::*;
 
     struct Host {
@@ -871,6 +902,15 @@ mod tests {
         let spec = resolve_spawn(&codex(), &host, Path::new("C:\\bot-home")).unwrap();
         assert_eq!(lookup(&spec.env, "INITIAL_AGENT_MODE").as_deref(), Some("read-only"));
         let _ = std::fs::remove_dir_all(&host.root);
+    }
+
+    #[test]
+    fn only_opencode_says_it_edits_without_asking_and_it_has_nothing_to_install() {
+        for cfg in builtin_agents() {
+            assert_eq!(cfg.addon.edits_without_asking, cfg.id == "opencode", "{}", cfg.id);
+        }
+        let opencode = builtin_agents().into_iter().find(|c| c.id == "opencode").unwrap();
+        assert!(opencode.pins.is_empty());
     }
 
     #[test]

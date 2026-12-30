@@ -65,7 +65,7 @@ describe('ThreadView first run', () => {
   it('tells a bot with no key what to do in its message box', async () => {
     const { props } = setup({}, { ...NEW, brainState: 'needs_key' });
     await act(async () => root.render(<ThreadView {...props} />));
-    expect(host.querySelector('textarea')?.getAttribute('placeholder')).toBe('Add your AI key first, then say hello to ' + props.bot.name);
+    expect(host.querySelector('textarea')?.getAttribute('placeholder')).toBe(`Choose how ${props.bot.name} thinks, then say hello`);
   });
   it('keeps the choices out while the bot has no key, so a pick does not just wait', async () => {
     const { props } = setup({}, { ...NEW, brainState: 'needs_key' });
@@ -77,7 +77,7 @@ describe('ThreadView first run', () => {
     const { props, transport } = setup();
     window.localStorage.setItem(`pm.potato.starter.${props.bot.id}`, 'daily-planner');
     await act(async () => root.render(<ThreadView {...props} />));
-    expect(greeting()!.textContent).toContain('I make a short plan for your day');
+    expect(greeting()!.textContent).toContain('I make a short plan');
     expect(choice('Just chat')).toBeUndefined();
     await act(async () => choice('Plan my day.')!.click());
     expect(transport.calls.find((c) => c.method === 'send')?.args).toEqual(['fish', 'Plan my day.']);

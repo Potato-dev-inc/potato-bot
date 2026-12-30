@@ -93,8 +93,9 @@ describe('error bubble', () => {
     await waitFor(() => !!q(m, '.card-problem'));
     expect(q(m, '.card-problem').textContent).toContain('That did not work.');
     (q(m, '.card-problem [data-act="retry"]')).click();
-    await waitFor(() => s.callsTo('/api/bots/b1/send', 'POST').length === 1);
-    expect(s.callsTo('/api/bots/b1/send', 'POST')[0].body.text).toBe('Check the invoices');
+    // The PC decides what is sent (the same line, or "continue" when steps may have run): the phone sends no text.
+    await waitFor(() => s.callsTo('/api/bots/b1/retry', 'POST').length === 1);
+    expect(s.callsTo('/api/bots/b1/send', 'POST')).toEqual([]);
   });
   it('a stopped job offers Continue; a missing key has no button', async () => {
     const s = one({ bot: bot({ id: 'b1', name: 'Scout', state: 'problem', stateText: 'Stopped' }) });
@@ -107,6 +108,15 @@ describe('error bubble', () => {
     await openChat(m2);
     await sleep(50);
     expect(q(m2, '.card-problem')).toBeNull();
+  });
+  it('a line you stopped is not an error: quiet Try again', async () => {
+    const s = one({ bot: bot({ id: 'b1', name: 'Scout', state: 'idle', stateText: 'You stopped this' }) });
+    const m = await mountList({ server: s });
+    await openChat(m);
+    await waitFor(() => !!q(m, '.card-problem'));
+    expect(q(m, '.card-problem').textContent).toContain('You stopped this.');
+    expect(q(m, '.card-problem [data-act="retry"]').textContent).toBe('Try again');
+    expect(q(m, '.card-problem [data-act="retry"]').className).toBe('btn');
   });
   it('the bot state words follow the phone language', async () => {
     const s = one({ bot: bot({ id: 'b1', name: 'Scout', state: 'problem', stateText: 'Had an error' }) });

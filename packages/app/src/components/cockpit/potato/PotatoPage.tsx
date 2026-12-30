@@ -5,7 +5,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { t, useLocale } from '../../../lib/i18n';
 import type { AvatarId, CompanionTransport, CompanionView } from '../../../lib/companion';
-import { plainError, type PotatoBotView, type PotatoState, type PotatoTransport } from '../../../lib/potato';
+import { brainLabel, plainError, type BrainKind, type PotatoBotView, type PotatoState, type PotatoTransport } from '../../../lib/potato';
 import { DeleteForeverSheet, FOREVER_COPY } from './DeleteForeverSheet';
 import { isSearchShortcut, LIST_COPY } from '../../../lib/potato-list';
 import { restoreLastRoom, tauriTrashTransport, type Notify, type TrashTransport } from '../../../lib/potato-trash';
@@ -17,6 +17,8 @@ import type { SandboxTransport } from '../../../lib/potato-sandbox';
 import type { ScreenTransport } from '../../../lib/potatoScreen';
 import { usePotatoThread } from '../../../hooks/usePotato';
 import { tauriBotSettingsTransport, type BotSettingsTransport } from '../../../lib/potato-botsettings';
+import type { ClaudePlanApi } from '../../../lib/potato-claude';
+import type { SecretsApi } from '../../../lib/secrets';
 import { tauriRoutinesTransport, type RoutinesTransport } from '../../../lib/potato-routines';
 import { CompanionSetupSheet } from '../companion/CompanionSetupSheet';
 import { DEFAULT_TAB, type PanelTab } from '../../../lib/potato-panel';
@@ -35,8 +37,17 @@ import { tauriTemplatesTransport } from '../../../lib/potato-templates';
 import { useLabsFlag } from './LifeTab';
 import { HandoffCards } from './HandoffCards';
 import { Welcome } from './Welcome';
+import { FinishSetup, useFinishSetup } from './FinishSetup';
 import { ThreadView } from './ThreadView';
 import { pickOpenBot } from './model';
+import { acceptStart, startAccepted, AGENT_CHOICE_EVENT, beforeAgentStart, readAgentChoice, restoreAgentChoice, takeAgentStart, takeUnanswered, agentAskAnswered } from '../../../lib/potato-agent-choice';
+import { brainWords, type BrainWords } from '../../../lib/potato-brains';
+import { tauriClaudePlanApi } from '../../../lib/potato-claude';
+import { MODEL_CHANGED_EVENT } from '../../../lib/potato-botsettings';
+import { Sheet } from '../Sheet';
+import { StartAgentSheet } from './StartAgentSheet';
+import { stopOldAgents } from '../../../lib/potato-agent-chat';
+import { AgentChatHost } from './AgentChatHost';
 import { potatoPageHidden, usePotatoKeys } from './potato-keys';
 import { usePotatoLayout } from './usePotatoLayout';
 import { usePotatoRooms } from './usePotatoRooms';
@@ -75,6 +86,9 @@ export interface PotatoPageProps {
   paneExists?: (paneId: string) => boolean;
   /** The Advanced tab's calls to the engine. Absent: the app's own. */
   botSettings?: BotSettingsTransport;
+  /** The Claude program's state and sign-in, and the keychain: for the welcome and the plan cards. */
+  claudePlanApi?: ClaudePlanApi;
+  secrets?: SecretsApi;
   /** The Computer panel's way to the app (the sandbox screen). Absent: no panel. */
   screenTransport?: ScreenTransport;
   /** The sandbox's commands for the Computer tab's upkeep section and its set up card. Absent: neither is drawn. */
@@ -110,7 +124,7 @@ let rememberedTabs: Record<string, PanelTab> = {};
 function PotatoPageInner(props: PotatoPageProps) {
   const templatesOn = useLabsFlag('potato_templates_enabled');
   const duet = useLabsFlag('potato_duet_enabled'); // the "New look": scopes everything under .ck-potato-duet
-  const { state, version, transport, companionTransport, companions, openBotId, onOpenBot, onChanged, onCompanionsChanged, onNotify, onOpenSettings, onOpenCompanion, onOpenPane, paneExists, screenTransport, sandboxTransport, filesTransport = tauriFilesTransport, botSettings, routines, panes, onOpenNewAgent, cockpit, groupsOn = false, lendOn = false, roomsTransport = tauriRoomsTransport, trashTransport = tauriTrashTransport, searchTransport = tauriSearchTransport, listExtra, hidden = false } = props;
+  const { state, version, transport, companionTransport, companions, openBotId, onOpenBot, onChanged, onCompanionsChanged, onNotify, onOpenSettings, onOpenCompanion, onOpenPane, paneExists, screenTransport, sandboxTransport, filesTransport = tauriFilesTransport, botSettings, routines, claudePlanApi, secrets, panes, onOpenNewAgent, cockpit, groupsOn = false, lendOn = false, roomsTransport = tauriRoomsTransport, trashTransport = tauriTrashTransport, searchTransport = tauriSearchTransport, listExtra, hidden = false } = props;
   const { locale } = useLocale();
   const [sheetOpen, setSheetOpen] = useState(false);
   // Bot groups: the group whose chat is open, and the New group sheet.
@@ -228,6 +242,28 @@ function PotatoPageInner(props: PotatoPageProps) {
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
   usePotatoKeys({ toggleList: layout.toggleList, togglePanel: layout.togglePanel, newBot: openPicker, help: openShortcuts });
   const { messages, loaded } = usePotatoThread(transport, open?.id ?? null, version, hidden ? 0 : open?.unread ?? 0, readBack && readBack.botId === open?.id ? readBack.limit : undefined);
+  // What a new helper thinks with; null while nothing usable is chosen.
+  const thinks = state.settings.brain === 'deepseek' && !state.key.set ? null : brainLabel(state.settings.brain);
+  const finish = useFinishSetup(messages.some((m) => m.from.kind === 'bot'), state.settings, transport);
+  const [choosing, setChoosing] = useState(false);
+  const [words, setWords] = useState<BrainWords>({});
+  useEffect(() => {
+    if (!pickerOpen) return;
+    let live = true;
+    void brainWords(transport, claudePlanApi ?? tauriClaudePlanApi).then((w) => live && setWords(w));
+    return () => {
+      live = false;
+    };
+  }, [pickerOpen, transport, claudePlanApi]);
+  // After Create the keyboard goes to the message box of the new helper, once its thread is on screen.
+  const toFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open || toFocus.current !== open.id) return;
+    const box = document.querySelector<HTMLTextAreaElement>('.ck-potato-thread textarea');
+    if (!box) return;
+    toFocus.current = null;
+    box.focus();
+  });
   const openHit = (hit: SearchHit) => {
     setSearchOpen(false);
     setArtifactsOpen(false);
@@ -253,7 +289,7 @@ function PotatoPageInner(props: PotatoPageProps) {
       onChanged();
       openMade(companionId);
     } catch (error) {
-      onNotify(plainError(error, t('Could not make a bot.')));
+      onNotify(plainError(error, t('Could not make a helper.')));
     }
   };
 
@@ -262,15 +298,79 @@ function PotatoPageInner(props: PotatoPageProps) {
     try {
       await companionTransport.delete(companionId);
       onCompanionsChanged();
-      onNotify(t('Bot deleted.'));
+      onNotify(t('Helper deleted.'));
     } catch (error) {
-      onNotify(plainError(error, t('Could not delete the bot.')));
+      onNotify(plainError(error, t('Could not delete the helper.')));
     }
   };
 
   // A bot's own brain decides (the engine reports `agents` for it, default or not), not the Settings brain alone.
   const through = !!open && open.brainState === 'agents';
   const panelOpen = layout.panelOpen && !!open && !openRoom;
+  // New helpers start no coding agent. Picking "Open in a terminal" (either model menu) asks for its terminal: the start is
+  // turned on and it wakes. Otherwise a helper whose start is off stays off, with the stopped card's Start button.
+  const own = open ? byId.get(open.id) : undefined;
+  // It starts a program on this PC, so it is said first; Cancel puts the old choice back.
+  const [agentAsk, setAgentAsk] = useState<{ id: string; program: string; agentType: string; before: BrainKind | null; fromThread?: boolean } | null>(null);
+  const [starting, setStarting] = useState<string | null>(null);
+  // A bot already on a chat that moves to its terminal changes only the choice.
+  const [choiceChanges, setChoiceChanges] = useState(0);
+  useEffect(() => {
+    const changed = () => setChoiceChanges((n) => n + 1);
+    window.addEventListener(AGENT_CHOICE_EVENT, changed);
+    return () => window.removeEventListener(AGENT_CHOICE_EVENT, changed);
+  }, []);
+  useEffect(() => {
+    if (!through || !own || !takeAgentStart(own.id)) return;
+    if (own.autoStart || readAgentChoice(own.id) !== 'tui') return agentAskAnswered(own.id);
+    setAgentAsk({ id: own.id, program: own.agentLabel, agentType: own.agentType, before: beforeAgentStart(own.id) });
+  }, [through, own, choiceChanges]);
+  const botIds = state?.bots.map((b) => b.id).join(' ') ?? '';
+  useEffect(() => {
+    for (const id of botIds.split(' ').filter(Boolean)) {
+      const left = takeUnanswered(id);
+      if (!left) continue;
+      (botSettings ?? tauriBotSettingsTransport)
+        .setBrain(id, left.brain)
+        .then(() => window.dispatchEvent(new CustomEvent(MODEL_CHANGED_EVENT, { detail: id })))
+        .catch((error) => onNotify(plainError(error, t('Could not change the model.'))))
+        .finally(onChanged);
+    }
+  }, [botIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** The thread's Start and Try again. Only a retry of a start already accepted goes without the question. */
+  const pressedStart = (c: CompanionView) => {
+    if (c.state === 'stopped' && (c.autoStart || startAccepted(c.id))) startAgent(c.id);
+    else setAgentAsk({ id: c.id, program: c.agentLabel, agentType: c.agentType, before: null, fromThread: true });
+  };
+  const startAgent = (id: string) => {
+    agentAskAnswered(id);
+    setAgentAsk(null);
+    setStarting(id);
+    companionTransport
+      .wake(id)
+      .then(() => {
+        stopOldAgents(id, 'tui');
+        onCompanionsChanged?.();
+      })
+      .catch((error) => onNotify(plainError(error, t('Could not start its agent.'))))
+      .finally(() => setStarting(null));
+  };
+  const cancelAgent = ({ id, before }: { id: string; before: BrainKind | null }) => {
+    setAgentAsk(null);
+    restoreAgentChoice(id);
+    (botSettings ?? tauriBotSettingsTransport)
+      .setBrain(id, before)
+      .then(() => window.dispatchEvent(new CustomEvent(MODEL_CHANGED_EVENT, { detail: id })))
+      .catch((error) => onNotify(plainError(error, t('Could not change the model.'))))
+      .finally(onChanged);
+  };
+
+  /** Opens the bot with its Settings tab, where its model is. */
+  const changeModelOf = (id: string) => {
+    setTab(id, 'advanced');
+    onOpenBot(id);
+    layout.setPanelOpen(true);
+  };
 
   // The row menu's commands: each one runs, then the state is read again at once.
   const [erasing, setErasing] = useState<PotatoBotView | null>(null);
@@ -280,9 +380,9 @@ function PotatoPageInner(props: PotatoPageProps) {
       .finally(onChanged);
   };
   const botActions = {
-    pause: botCommand(t('Could not pause the bot.'), (id) => transport.stopBot(id)),
-    resume: botCommand(t('Could not start the bot.'), (id) => transport.startBot(id)),
-    markRead: botCommand(t('Could not mark the bot read.'), (id) => transport.markRead(id)),
+    pause: botCommand(t('Could not pause the helper.'), (id) => transport.stopBot(id)),
+    resume: botCommand(t('Could not start the helper.'), (id) => transport.startBot(id)),
+    markRead: botCommand(t('Could not mark the helper read.'), (id) => transport.markRead(id)),
     // The open chat leaves with its row: move to the newest one still in the list, not a thread with no row lit.
     archive: botCommand(t('Could not archive the chat.'), async (id) => {
       await transport.setArchived(id, true);
@@ -311,7 +411,14 @@ function PotatoPageInner(props: PotatoPageProps) {
     <BotList
       bots={state.bots}
       avatars={avatars}
-      headExtra={<ComputerModeToggle />}
+      headExtra={
+        <>
+          {state.bots.length > 0 && (
+            <FinishSetup info={finish} onChange={() => setChoosing(true)} thinks={thinks} helper={state.bots[0].name} sandbox={sandboxTransport} onSetUpComputer={() => setWizardOpen(true)} mini={layout.listMini} />
+          )}
+          <ComputerModeToggle />
+        </>
+      }
       openId={openRoom ? null : (open?.id ?? null)}
       onOpen={(botId) => {
         setArtifactsOpen(false);
@@ -367,6 +474,9 @@ function PotatoPageInner(props: PotatoPageProps) {
       onNotify={onNotify}
       onChanged={onChanged}
       companionPaneId={byId.get(open.id)?.paneId ?? null}
+      agentStarting={starting === open.id}
+      companion={byId.get(open.id) ?? null}
+      onStartAgent={own && (() => pressedStart(own))}
       panes={panes}
       cockpit={cockpit}
       onOpenCompanion={onOpenCompanion}
@@ -375,6 +485,9 @@ function PotatoPageInner(props: PotatoPageProps) {
       jumpTo={jump}
       screen={screenTransport}
       onNewBot={() => setPickerOpen(true)}
+      botSettingsTransport={botSettings}
+      claudePlanApi={claudePlanApi}
+      secrets={secrets}
       panel={{
         open: panelOpen,
         computerShown: panelOpen && tab === 'computer',
@@ -395,11 +508,12 @@ function PotatoPageInner(props: PotatoPageProps) {
     <div className="ck-potato-blank" aria-hidden="true" />
   ) : state.bots.length === 0 ? (
     <Welcome
-      keySet={state.key.set}
+      transport={transport}
+      keyState={state.key}
       onNewBot={() => setPickerOpen(true)}
-      sandbox={sandboxTransport}
-      onSetUpComputer={() => setWizardOpen(true)}
-      wizardOpen={wizardOpen}
+      onChanged={onChanged}
+      claudeApi={claudePlanApi}
+      secrets={secrets}
     />
   ) : (
     <div className="ck-potato-blank" aria-hidden="true" />
@@ -415,6 +529,10 @@ function PotatoPageInner(props: PotatoPageProps) {
         transport={roomsTransport}
         potato={transport}
         bots={state.bots}
+        onChangeModel={(id) => {
+          closeRoom();
+          changeModelOf(id);
+        }}
         avatars={avatars}
         jumpTo={roomJump}
         hidden={hidden}
@@ -512,11 +630,17 @@ function PotatoPageInner(props: PotatoPageProps) {
           transports={{ companions: companionTransport, potato: transport, settings: botSettings ?? tauriBotSettingsTransport, routines: routines ?? tauriRoutinesTransport, life: { create: lifeCreate }, watch: { save: watchSave } }}
           onMade={(botId, note) => {
             setPickerOpen(false);
+            if (state.bots.length === 0) finish.start();
+            toFocus.current = botId;
             onCompanionsChanged();
             onChanged();
             openMade(botId);
             if (note) onNotify(note);
           }}
+          first={state.bots.length === 0}
+          taken={[...state.bots.map((b) => b.name), ...(companions ?? []).map((c) => c.name)]}
+          thinks={thinks}
+          checked={words[state.settings.brain] === t('Ready')}
           onSetUpComputer={sandboxTransport ? () => setWizardOpen(true) : undefined}
           sandbox={sandboxTransport}
           onSetUpByHand={() => {
@@ -548,11 +672,29 @@ function PotatoPageInner(props: PotatoPageProps) {
           onClose={() => setMoveOpen(false)}
         />
       )}
+      {agentAsk && <StartAgentSheet terminal program={agentAsk.program} agentId={agentAsk.agentType} onStart={() => { acceptStart(agentAsk.id); startAgent(agentAsk.id); }} onCancel={() => (agentAsk.fromThread ? setAgentAsk(null) : cancelAgent(agentAsk))} />}
+      <AgentChatHost
+        settings={botSettings ?? tauriBotSettingsTransport}
+        folderOf={(id) => byId.get(id)?.folder ?? null}
+        newAgent={cockpit?.newAgent}
+        onOpenPane={onOpenPane}
+        onChanged={onChanged}
+        onNotify={onNotify}
+      />
+      {choosing && (
+        <Sheet onClose={() => setChoosing(false)} role="dialog" labelledBy="ck-potato-choose-title" className="ck-potato-finish-sheet">
+          <Welcome choiceOnly transport={transport} keyState={state.key} onNewBot={() => setChoosing(false)} onChanged={onChanged} claudeApi={claudePlanApi} secrets={secrets} />
+        </Sheet>
+      )}
       {wizardOpen && sandboxTransport && <SandboxWizardHost transport={sandboxTransport} onClose={() => setWizardOpen(false)} />}
       {groupsOn && groupSheetOpen && (
         <Suspense fallback={LAZY_FALLBACK}>
           <NewGroupSheet
-            bots={state.bots.map((b) => ({ id: b.id, name: b.name }))}
+            bots={state.bots.map((b) => ({ id: b.id, name: b.name, chatOnly: b.brainState === 'agents' || !!b.pcAgent }))}
+            onChangeModel={(id) => {
+              setGroupSheetOpen(false);
+              changeModelOf(id);
+            }}
             transport={roomsTransport}
             onCancel={() => setGroupSheetOpen(false)}
             onDone={(room) => {
@@ -565,7 +707,7 @@ function PotatoPageInner(props: PotatoPageProps) {
           />
         </Suspense>
       )}
-      {erasing && <DeleteForeverSheet name={erasing.name} body={FOREVER_COPY.bot} failed={t('Could not delete the bot.')} onCancel={() => setErasing(null)} onConfirm={erase} />}
+      {erasing && <DeleteForeverSheet name={erasing.name} body={FOREVER_COPY.bot} failed={t('Could not delete the helper.')} onCancel={() => setErasing(null)} onConfirm={erase} />}
       {shortcutsOpen && <ShortcutsSheet onClose={() => setShortcutsOpen(false)} />}
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
       {sheetOpen && (

@@ -113,7 +113,7 @@ describe('Advanced tab in zh-TW', () => {
     expect(ADVANCED_COPY.exportChat).toBe('匯出聊天');
     expect(ADVANCED_COPY.removeTitle('Nimbus')).toBe('要刪除 Nimbus 嗎？');
     expect(ADVANCED_COPY.typeToConfirm('Nimbus')).toBe('輸入 Nimbus 以確認');
-    expect(brainChoices('agents')[0].label).toBe('使用預設（我的終端機代理程式）');
+    expect(brainChoices('agents')[0].label).toBe('使用預設（這台電腦上的代理程式）');
     expect(/[一-鿿]/.test(versionWhen(1_700_000_000_000))).toBe(true);
     expect(SKILLS_COPY.saved('Weekly')).toBe('已儲存「Weekly」。');
   });

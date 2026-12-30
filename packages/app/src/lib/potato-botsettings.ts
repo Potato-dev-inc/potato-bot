@@ -8,6 +8,7 @@ import type { BrainKind } from './potato';
 import { getLocale, localized, t } from './i18n';
 import { GO_DEFAULT_MODEL, GO_MODELS, goModelLabel } from './potato-go-models';
 import type { ModelChipData } from './acpChat';
+import type { ChatAgent } from './potato-agent-chat';
 
 /** The three tool switches of a bot. All on by default. */
 export interface ToolSwitches {
@@ -81,10 +82,21 @@ export interface AcpAgentChoice {
   setupDone: boolean;
   /** It runs on this PC, not in the bot's computer. */
   onPc?: boolean;
+  /** For an agent on this PC: how it stands. Only `ready` can be picked. */
+  state?: 'ready' | 'not_found' | 'untested' | 'stopped';
 }
 
-/** The one line in the composer's model menu, which has little room; Advanced shows the whole text. */
-export const pcAgentLine = (agent: string): string => t('{agent} runs on this PC, on your own plan.', { agent });
+/** The group of agents on this PC: not the "Claude" plan and key brains above it, but the programs themselves. */
+export const pcGroup = (): string => t('Agents on this PC');
+export const pcGroupNote = (): string => t('The programs themselves, on this PC. Not the plans and keys listed as brains.');
+
+/** Why an agent on this PC cannot be picked now; `On this PC` when it can. */
+export function pcStateHint(agent: AcpAgentChoice): string {
+  if (agent.setupDone) return t('On this PC');
+  if (agent.state === 'untested') return t('This version has not been checked yet');
+  if (agent.state === 'stopped') return t('Stopped until the app restarts');
+  return t('Not found on this PC');
+}
 
 /** What the person reads where an agent on this PC is picked. */
 export const pcAgentWarning = (agent: string): string[] => [
@@ -98,7 +110,7 @@ export interface BotOptions {
   acpBrain?: string | null;
   /** The agents that can be a brain. Absent from an older app: none. */
   acpAgents?: AcpAgentChoice[];
-  /** The saved agent's name, also when it is not listed (its Labs switch is off). */
+  /** The saved agent's name, also when it is not listed. */
   acpLabel?: string | null;
   /** The bot's own provider. `null`: the default in Settings. */
   custom: BotProvider | null;
@@ -194,7 +206,7 @@ export const BRAIN_CHOICE_LABEL: Record<BrainKind, string> = {
   deepseek: 'DeepSeek',
   go: 'OpenCode Go',
   get agents() {
-    return t('My TUI agent');
+    return t('Agent on this PC');
   },
   get custom() {
     return t('API provider (OpenAI-compatible)');
@@ -226,7 +238,7 @@ export function brainChoices(defaultBrain: BrainKind): { value: BrainKind | 'def
 // ---- the composer's model menu: the same choices and calls as the Advanced tab's Model row ----------
 
 export interface ModelMenuItem {
-  /** `default`, `deepseek`, `custom`, `agents`, `agent:<id>`, `go:<model>` or `amodel:<model>`. */
+  /** `default`, `deepseek`, `custom`, `chat:<id>`, `agents` (the terminal), `agent:<id>`, `go:<model>` or `amodel:<model>`. */
   id: string;
   label: string;
   hint?: string;
@@ -234,21 +246,34 @@ export interface ModelMenuItem {
   disabled?: boolean;
 }
 
+/** "… in its computer" rows: only when that computer is on, or the bot already uses the agent. */
+export function inComputerAgents(agents: AcpAgentChoice[] | undefined, computerOn: boolean, used?: string | null): AcpAgentChoice[] {
+  return (agents ?? []).filter((a) => !a.onPc && (computerOn || a.id === used));
+}
+
 /** The brains and the Go models, as menu rows. A saved Go model the list does not know still gets its row. */
-export function modelMenuItems(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = ''): ModelMenuItem[] {
+export function modelMenuItems(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = '', chats: ChatAgent[] = []): ModelMenuItem[] {
   const brain = t('Brain');
   const setup = t('Set it up in Advanced');
-  const [use, deepseek, , claude, claudePlan, custom, agents] = brainChoices(defaultBrain);
+  const [use, deepseek, , claude, claudePlan, custom] = brainChoices(defaultBrain);
+  const pc = pcGroup();
+  const locked = (opts.acpAgents ?? []).filter((a) => a.onPc);
   const goId = opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL);
   const goIds = GO_MODELS.some((m) => m.id === goId) ? GO_MODELS : [...GO_MODELS, { id: goId, label: goModelLabel(goId) }];
   return [
     { id: 'default', label: use.label, group: brain },
     { id: 'deepseek', label: deepseek.label, group: brain },
     { id: 'custom', label: custom.label, group: brain, hint: opts.custom ? undefined : setup, disabled: !opts.custom },
-    { id: 'agents', label: agents.label, group: brain },
-    ...(opts.acpAgents ?? []).map((a) => ({ id: `agent:${a.id}`, label: a.label, group: brain, hint: a.onPc ? (a.setupDone ? t('On this PC') : t('Not found on this PC')) : a.setupDone ? undefined : setup, disabled: !a.setupDone })),
+    ...inComputerAgents(opts.acpAgents, opts.sandboxOn, opts.brain === 'acp' ? opts.acpBrain : null).map((a) => ({ id: `agent:${a.id}`, label: t('{agent} in its computer', { agent: a.label }), group: brain, hint: a.setupDone ? undefined : setup, disabled: !a.setupDone })),
     { id: 'anthropic', label: claude.label, group: brain },
     { id: 'anthropic_plan', label: claudePlan.label, group: brain },
+    { id: 'chatgpt', label: 'ChatGPT', group: brain, hint: t('Not yet'), disabled: true },
+    // An agent that is a locked brain here is never also a chat agent (that chat would give it its own tools).
+    ...chats
+      .filter((c) => !locked.some((a) => a.id === c.id))
+      .map((c) => ({ id: `chat:${c.id}`, label: c.label, group: pc, hint: c.missing ? t('Not found on this PC') : c.install ? t('Chat add-on not installed yet') : undefined, disabled: c.missing && !c.getUrl })),
+    ...locked.map((a) => ({ id: `agent:${a.id}`, label: a.label, group: pc, hint: pcStateHint(a), disabled: !a.setupDone })),
+    { id: 'agents', label: t('Open in a terminal'), group: pc },
     ...goIds.map((m) => ({ id: `go:${m.id}`, label: m.label, group: BRAIN_CHOICE_LABEL.go })),
   ];
 }
@@ -256,19 +281,26 @@ export function modelMenuItems(opts: BotOptions, defaultBrain: BrainKind, defaul
 /** The brain that answers: the bot's own, else the default in Settings. */
 const effectiveBrain = (opts: BotOptions, defaultBrain: BrainKind): BrainKind => opts.brain ?? defaultBrain;
 
-/** The checked row. "Use the default" stays checked while the bot follows Settings; the Go model is checked on the Go brain only. */
-export function currentModelId(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = ''): string {
+/** The checked row. "Use the default" stays checked while the bot follows Settings; the Go model is checked on the Go brain only.
+ *  `choice`: where a bot on an agent of this PC talks (`readAgentChoice`). */
+export function currentModelId(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = '', choice = 'tui'): string {
   if (opts.brain === null) return 'default';
+  if (opts.brain === 'agents') return choice.startsWith('acp:') ? `chat:${choice.slice(4)}` : 'agents';
   if (opts.brain === 'go') return `go:${opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL)}`;
   if (opts.brain === 'acp') return `agent:${opts.acpBrain ?? ''}`;
   return opts.brain;
 }
 
 /** The button's words: the Go model, the agent, or the brain's name. */
-export function currentModelLabel(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = ''): string {
+export function currentModelLabel(opts: BotOptions, defaultBrain: BrainKind, defaultGoModel = '', choice = 'tui', chats: ChatAgent[] = []): string {
   const brain = effectiveBrain(opts, defaultBrain);
+  const chat = choice.startsWith('acp:') ? chats.find((c) => c.id === choice.slice(4)) : undefined;
   const name =
-    brain === 'go'
+    brain === 'agents'
+      ? chat
+        ? t('{agent} on this PC', { agent: chat.label })
+        : BRAIN_CHOICE_LABEL.agents
+      : brain === 'go'
       ? goModelLabel(opts.goModel ?? (defaultGoModel || GO_DEFAULT_MODEL))
       : brain === 'acp'
         ? opts.acpAgents?.find((a) => a.id === opts.acpBrain)?.label ?? opts.acpLabel ?? BRAIN_CHOICE_LABEL.acp
@@ -343,9 +375,9 @@ export const ADVANCED_COPY = localized({
   nameLabel: 'Bot name',
   saveName: 'Save name',
   model: 'Model',
-  modelLine: 'The brain that talks for this bot. The change applies from its next message.',
+  modelLine: 'The brain that talks for this helper. The change applies from its next message.',
   instructions: 'Instructions',
-  instructionsPlaceholder: 'Extra things this bot should always keep in mind.',
+  instructionsPlaceholder: 'Extra things this helper should always keep in mind.',
   saveInstructions: 'Save',
   saved: 'Saved.',
   restored: 'Restored.',
@@ -355,7 +387,7 @@ export const ADVANCED_COPY = localized({
   hide: 'Hide',
   history: 'History',
   noHistory: 'No saved versions yet.',
-  instructionsLine: 'Takes effect the next time the bot starts. Every save keeps an older version.',
+  instructionsLine: 'Takes effect the next time the helper starts. Every save keeps an older version.',
   tools: 'Tools',
   toolsLine: 'Turn off what this bot may do. A switch that is off refuses the tool at once.',
   bot: 'Bot',

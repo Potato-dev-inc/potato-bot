@@ -10,12 +10,18 @@ import { sendPaneMessage } from '../../../lib/paneOutbox';
 import type { CockpitApi } from '../../../hooks/useCockpit';
 import { AcpChatDock } from '../../chat/AcpChatDock';
 import { AcpConfigChips } from '../../chat/AcpConfigChips';
-import { COPY, floorMinute, plainError, type PotatoBotView, type PotatoJob, type PotatoJobFiles, type PotatoLiveCard, type PotatoMessage, type PotatoSettings, type PotatoTransport, type TalkPersona } from '../../../lib/potato';
+import { COPY, PLAN_LIMIT, PLAN_SIGNED_OUT, STOPPED_BY_PERSON, floorMinute, plainError, type PotatoBotView, type PotatoJob, type PotatoJobFiles, type PotatoLiveCard, type PotatoMessage, type PotatoSettings, type PotatoTransport, type TalkPersona, type BrainKind } from '../../../lib/potato';
 import { lastEditable } from '../../../lib/potato-thread';
 import { firstRunDone, isNewBot, markFirstRunDone } from '../../../lib/potato-firstrun';
 import type { ScreenTransport } from '../../../lib/potatoScreen';
 import { SessionChatPanel } from '../../chat/SessionChatPanel';
+import { PaneApprovalCard } from '../PaneApprovalCard';
 import { BrainStateCard } from './BrainStateCard';
+import { PlanStopCard } from './PlanStopCard';
+import { KeyFixCard } from './KeyFixCard';
+import { AnotherModel } from './AnotherModel';
+import type { SecretsApi } from '../../../lib/secrets';
+import type { ClaudePlanApi } from '../../../lib/potato-claude';
 import { Composer } from './Composer';
 import { ComposerModelMenu } from './ComposerModelMenu';
 import type { BotSettingsTransport } from '../../../lib/potato-botsettings';
@@ -69,6 +75,8 @@ export interface ThreadViewProps {
   onOpenSettings: () => void;
   /** The calls behind the composer's model menu (the app passes nothing; tests pass a fake). */
   botSettingsTransport?: BotSettingsTransport;
+  claudePlanApi?: ClaudePlanApi;
+  secrets?: SecretsApi;
   /** The agent's own models in that menu (tests pass a fake). */
   acpModelsApi?: ComponentProps<typeof ComposerModelMenu>['acpApi'];
   /** Said when a command fails and no card is there to say it. */
@@ -79,12 +87,14 @@ export interface ThreadViewProps {
   companionPaneId?: string | null;
   /** The companion behind this bot ("Through my agents"): the TUI agent it runs on. */
   companion?: CompanionView | null;
-  companionTransport?: CompanionTransport;
-  onCompanionsChanged?: () => void;
+  /** Start or Try again on a terminal helper that is not running: the page asks first when it has to. */
+  onStartAgent?: () => void;
   /** Every running agent pane: the bot can use one started with the full New agent flow. */
   panes?: readonly { id: string; agentType: string; title?: string | null; lane?: string | null; status?: string }[];
   /** Opens the New agent page (its folder, separate copy, login and lane choices). */
   onOpenNewAgent?: () => void;
+  /** Its terminal agent is being started right now. */
+  agentStarting?: boolean;
   /** The cockpit: an ACP chat's permission cards and Stop live here, as on its own pane. */
   cockpit?: CockpitApi;
   /** The companion's own page (the "Through my agents" line under the header). */
@@ -107,7 +117,7 @@ export interface ThreadViewProps {
 
 export function ThreadView(props: ThreadViewProps) {
   const duet = useDuet();
-  const { bot, messages, settings, avatar, agentLabel, transport, onOpenSettings, onNotify, onChanged, companionPaneId, panes, cockpit, onOpenCompanion, onOpenPane, paneExists, screen, panel, jumpTo, onNewBot, botSettingsTransport, acpModelsApi, now = Date.now() } = props;
+  const { bot, messages, settings, avatar, agentLabel, transport, onOpenSettings, onNotify, onChanged, companionPaneId, panes, cockpit, onOpenCompanion, onOpenPane, paneExists, screen, panel, jumpTo, onNewBot, botSettingsTransport, claudePlanApi, secrets, acpModelsApi, now = Date.now() } = props;
   const [follow, setFollow] = useState(0);
   const [choice, setChoice] = useState<string>(() => readAgentChoice(bot.id));
   const acpAgentId = acpPaneOf(choice);
@@ -133,12 +143,17 @@ export function ThreadView(props: ThreadViewProps) {
   const chatPaneId = acpAgentId ? acpPane : companionPaneId;
   const chatLane = panes?.find((p) => p.id === chatPaneId)?.lane ?? null;
   const chatIsAcp = !!acpAgentId || chatLane === 'acp';
-  // A terminal agent's question has no card here: it is answered in the terminal.
-  const asksInTerminal = !chatIsAcp && panes?.find((p) => p.id === chatPaneId)?.status === 'waiting_input';
+  // A terminal helper: its question is shown under the chat, and its terminal is always one press away.
+  const terminalId = !chatIsAcp && chatPaneId ? chatPaneId : null;
+  const terminalStatus = terminalId ? panes?.find((p) => p.id === terminalId)?.status : undefined;
+  const asksInTerminal = terminalStatus === 'waiting_input';
+  const openTerminal = terminalId && onOpenPane ? () => onOpenPane(terminalId) : undefined;
+  const terminalCard = terminalId && !!cockpit?.prompts?.[terminalId];
   const acpState = useAcpChatState(chatPaneId ?? '', chatIsAcp);
   // The engine reports `agents` for a bot whose brain is "through my agents", its own or the default.
   const through = bot.brainState === 'agents';
-  const screenState = useScreenState(through ? undefined : screen);
+  // a helper with a chat of its own is asked too: its "tell it about the computer" button needs to know there is one
+  const screenState = useScreenState(through && !chatPaneId ? undefined : screen);
   // A new bot (no messages yet) opens with the scripted first message. Once it has been used, the marker keeps it gone.
   const newBot = isNewBot(bot, messages);
   const [firstDone, setFirstDone] = useState(() => firstRunDone(bot.id));
@@ -209,12 +224,48 @@ export function ThreadView(props: ThreadViewProps) {
     return run(() => transport.send(bot.id, text), t('Could not send that.'));
   };
 
+  // Try again on a card: the same line, not a second copy of it.
+  const retryLast = () => {
+    setFollow((n) => n + 1);
+    return run(() => transport.retry(bot.id), t('Could not send that.'));
+  };
+
+  const brain = bot.talkBrain ?? settings.brain;
+  // The Claude plan used up or signed out has its own card. It is remembered here because saving a switch clears the
+  // bot's error, and the card still has to say what changed. A turn, or another brain picked elsewhere, ends it.
+  const planError = brain === 'anthropic_plan' && (bot.lastError === PLAN_LIMIT || bot.lastError === PLAN_SIGNED_OUT) ? bot.lastError : null;
+  const [stopped, setStopped] = useState<{ code: string; to: BrainKind | null } | null>(null);
+  if (planError && !bot.typing) {
+    if (stopped?.code !== planError) setStopped({ code: planError, to: null });
+  } else if (stopped && (bot.typing || (brain !== 'anthropic_plan' && brain !== stopped.to) || (brain === 'anthropic_plan' && !stopped.to))) {
+    setStopped(null);
+  }
+  const planStop = stopped && !bot.typing && PLAN_CARD_STATES.includes(bot.brainState) ? stopped.code : null;
+
+  // A missing or refused key has its own card. Once its field is open it stays until a turn runs or the brain changes,
+  // because saving the key clears the problem and the card still has to offer the message again.
+  // The brain that failed, when the engine says: after a fallback it is not the one the helper is set to.
+  const failed = (bot.lastError === 'PROVIDER_AUTH' && bot.errorBrain) || brain;
+  const keyBrain = failed === 'deepseek' || failed === 'go' ? failed : null;
+  const keyRefused = bot.lastError === 'PROVIDER_AUTH';
+  const [keyHeld, setKeyHeld] = useState<{ brain: 'deepseek' | 'go'; of: BrainKind; refused: boolean; to?: BrainKind } | null>(null);
+  if (keyHeld && (bot.typing || (keyHeld.of !== brain && keyHeld.to !== brain))) setKeyHeld(null);
+  const keyProblem = !bot.typing && (bot.brainState === 'needs_key' || (keyRefused && PLAN_CARD_STATES.includes(bot.brainState)));
+  const keyShown = keyHeld?.brain ?? keyBrain;
+  const keyFix = keyShown && !bot.typing && (keyProblem || !!keyHeld);
+
+  // Until the first answer the head says what it thinks with and keeps the tone buttons out of the way. While the
+  // thread is still being read, a helper that has talked before is not treated as new.
+  const unanswered = !messages.some((m) => m.from.kind === 'bot') && (props.loaded !== false || bot.lastAt === null);
+
   const head = (
     <ThreadHeader
       bot={bot}
       avatar={avatar}
       brain={bot.talkBrain ?? settings.brain}
       through={through}
+      unanswered={unanswered}
+      chatsWith={through && acpAgentId ? acpState?.label || acpAgentId : undefined}
       onPersona={(next: TalkPersona) => void run(() => transport.setPersona(bot.id, next), t('Could not change the voice.'))}
       onStop={() => void run(() => transport.stopBot(bot.id), t('Could not stop it.'))}
       onStart={() => void run(() => transport.startBot(bot.id), t('Could not start it.'))}
@@ -230,6 +281,8 @@ export function ThreadView(props: ThreadViewProps) {
       refresh={bot}
       transport={botSettingsTransport}
       acpApi={acpModelsApi}
+      potato={transport}
+      claudeApi={claudePlanApi}
       onChanged={onChanged}
       onNotify={onNotify}
       onOpenSettings={panel?.onOpenSettings ?? onOpenSettings}
@@ -249,27 +302,34 @@ export function ThreadView(props: ThreadViewProps) {
           // The chat pane: a new pane with the same id (a restart) needs a new chat.
           <>
             <div className="ck-potato-through-agent">
-              <button
-                type="button"
-                className="ck-btn ck-btn--plain"
-                onClick={() => {
-                  void sendPaneMessage(chatPaneId, SANDBOX_NOTICE)
-                    .then(() => {
-                      setTold(true);
-                      onNotify(t('Sent the computer and Vercel instructions to the agent.'));
-                    })
-                    .catch((cause: unknown) => onNotify(plainError(cause, t('Could not send that to the agent.'))));
-                }}
-              >
-                {told ? t('Instructions sent') : t('Tell this agent about the computer and Vercel')}
-              </button>
+              {openTerminal && !asksInTerminal && (
+                <button type="button" className="ck-btn ck-btn--secondary" onClick={openTerminal}>
+                  {t('Open terminal')}
+                </button>
+              )}
+              {computerOn && (
+                <button
+                  type="button"
+                  className="ck-btn ck-btn--plain"
+                  onClick={() => {
+                    void sendPaneMessage(chatPaneId, SANDBOX_NOTICE)
+                      .then(() => {
+                        setTold(true);
+                        onNotify(t('Sent the computer and Vercel instructions to the agent.'));
+                      })
+                      .catch((cause: unknown) => onNotify(plainError(cause, t('Could not send that to the agent.'))));
+                  }}
+                >
+                  {told ? t('Instructions sent') : t('Tell this agent about the computer and Vercel')}
+                </button>
+              )}
             </div>
             {asksInTerminal && (
               <div className="ck-potato-banner" role="status">
                 <StatusPill tone="strong">{t('Needs you')}</StatusPill>
                 <p className="ck-potato-banner-text">{t("{name}'s agent is waiting for your answer in its terminal.", { name: bot.name })}</p>
-                {onOpenPane && (
-                  <button type="button" className="ck-btn ck-btn--secondary" onClick={() => onOpenPane(chatPaneId)}>
+                {openTerminal && (
+                  <button type="button" className="ck-btn ck-btn--secondary" onClick={openTerminal}>
                     {t('Open terminal')}
                   </button>
                 )}
@@ -278,16 +338,52 @@ export function ThreadView(props: ThreadViewProps) {
             <div className="ck-scroll ck-fade-in ck-potato-chat" key={chatPaneId}>
               <SessionChatPanel
                 paneId={chatPaneId}
+                waitingNote={chatIsAcp ? undefined : t("Starting {name}'s agent. The chat shows up here when it begins to write.", { name: bot.name })}
                 reply={{ blockedReason: null }}
-                dock={chatIsAcp && cockpit ? <AcpChatDock c={cockpit} paneId={chatPaneId} paneName={bot.name} /> : undefined}
+                dock={
+                  chatIsAcp && cockpit ? (
+                    <AcpChatDock c={cockpit} paneId={chatPaneId} paneName={bot.name} />
+                  ) : terminalCard && cockpit ? (
+                    <PaneApprovalCard c={cockpit} paneId={chatPaneId} onOpen={openTerminal} />
+                  ) : undefined
+                }
+                screenAsk={
+                  terminalId
+                    ? { waiting: asksInTerminal, idle: !asksInTerminal && terminalStatus !== 'running', running: terminalStatus === 'running', covered: !!terminalCard, onOpenTerminal: openTerminal }
+                    : undefined
+                }
                 slashCommands={chatIsAcp ? acpState?.commands : undefined}
                 composerTop={chatIsAcp ? <AcpConfigChips paneId={chatPaneId} state={acpState} botId={bot.id} /> : undefined}
               />
             </div>
           </>
+        ) : props.agentStarting ? (
+          <p className="ck-sub ck-potato-through" role="status">{t("Starting {name}'s agent…", { name: bot.name })}</p>
         ) : (
           <div className="ck-potato-through">
-            <p className="ck-sub">{t('{name} has no agent chat yet. Pick an agent or start a chat in Settings > Model.', { name: bot.name })}</p>
+            {props.companion?.state === 'stopped' && acpAgentId === null ? (
+              // why it could not start, in the app's words, and what to do next
+              <>
+                <p className="ck-sub" role="alert">
+                  {props.companion.stateLine} {t('Press Try again, or pick another model above.')}
+                </p>
+                {props.onStartAgent && (
+                  <button type="button" className="ck-btn ck-btn--secondary" onClick={props.onStartAgent}>
+                    {t('Try again')}
+                  </button>
+                )}
+              </>
+            ) : props.companion?.state === 'sleeping' && acpAgentId === null && props.onStartAgent ? (
+              // a terminal helper whose agent does not start by itself: one press starts it
+              <>
+                <p className="ck-sub" role="status">{t('{name} is asleep. Press Start to run its agent.', { name: bot.name })}</p>
+                <button type="button" className="ck-btn ck-btn--secondary" onClick={props.onStartAgent}>
+                  {t('Start')}
+                </button>
+              </>
+            ) : (
+              <p className="ck-sub">{t('{name} has no agent chat yet. Pick an agent or start a chat in Settings > Model.', { name: bot.name })}</p>
+            )}
             {onOpenCompanion && (
               <button type="button" className="ck-btn ck-btn--plain" onClick={() => onOpenCompanion(bot.id)}>
                 {t('Open {name}', { name: bot.name })}
@@ -340,6 +436,41 @@ export function ThreadView(props: ThreadViewProps) {
         <LiveCard key={c.id} card={c} onAct={(act) => transport.liveAct!(bot.id, c.id, act).then(() => onChanged())} />
       ))}
 
+      {planStop ? (
+      <PlanStopCard
+        key={planStop}
+        botId={bot.id}
+        name={bot.name}
+        code={planStop}
+        transport={transport}
+        botSettings={botSettingsTransport}
+        claudeApi={claudePlanApi}
+        lastAsked={unansweredAsk(messages)}
+        onRetry={retryLast}
+        onSwitch={(to) => setStopped((s) => s && { ...s, to })}
+        onOpenBotSettings={panel?.onOpenSettings}
+        onChanged={onChanged}
+      />
+      ) : keyFix ? (
+      <KeyFixCard
+        key={keyShown}
+        name={bot.name}
+        botId={bot.id}
+        ownBrain={!!bot.talkBrain}
+        botSettings={botSettingsTransport}
+        claudeApi={claudePlanApi}
+        onSwitch={(to) => setKeyHeld(to ? { brain: keyShown, of: brain, refused: keyRefused, to } : null)}
+        provider={keyShown}
+        refused={keyHeld ? keyHeld.refused : keyRefused}
+        transport={transport}
+        secrets={secrets}
+        lastAsked={unansweredAsk(messages)}
+        onRetry={retryLast}
+        onOpen={() => setKeyHeld({ brain: keyShown, of: brain, refused: keyRefused })}
+        onOpenBotSettings={panel?.onOpenSettings}
+        onChanged={onChanged}
+      />
+      ) : (
       <BrainStateCard
         name={bot.name}
         state={bot.brainState}
@@ -351,13 +482,22 @@ export function ThreadView(props: ThreadViewProps) {
           onChanged();
         }}
         onOpenSettings={onOpenSettings}
-        onRetry={bot.typing ? undefined : sendAsPerson}
-        lastAsked={unansweredAsk(messages)}
+        // "Continue" and "Try again" are the same call: the engine decides what is sent.
+        onRetry={bot.typing ? undefined : retryLast}
+        // A line cut off behind an earlier one has that one's reply after it: the engine says it is unanswered.
+        lastAsked={unansweredAsk(messages) ?? (bot.lastError === 'unanswered' || bot.lastError === STOPPED_BY_PERSON ? ([...messages].reverse().find((m) => m.from.kind === 'you' && m.kind === 'text')?.text ?? null) : null)}
         working={bot.typing}
+        tries={bot.work?.steps.reduce((most, s) => Math.max(most, (s.tool === 'retry' && s.attempt) || 0), 0) || undefined}
         brain={bot.talkBrain ?? settings.brain}
         onOpenBotSettings={panel?.onOpenSettings}
         told={messages.length > 0 && messages[messages.length - 1].kind === 'note'}
+        another={
+          (bot.lastError === 'PROVIDER_DOWN' || bot.lastError === 'PROVIDER_LIMIT' || bot.lastError === 'NETWORK') && panel?.onOpenSettings ? (
+            <AnotherModel brain={brain} transport={transport} claudeApi={claudePlanApi} onOpen={panel.onOpenSettings} />
+          ) : null
+        }
       />
+      )}
 
       <Composer
         bot={bot}
@@ -366,7 +506,7 @@ export function ThreadView(props: ThreadViewProps) {
         onNotify={onNotify}
         onSent={() => setFollow((n) => n + 1)}
         lastSent={bot.typing ? undefined : lastEditable(messages)?.text}
-        placeholder={bot.brainState === 'needs_key' ? COPY.composerNoKey(bot.name) : undefined}
+        placeholder={bot.brainState !== 'needs_key' ? undefined : brain !== 'anthropic' ? t('Choose how {name} thinks, then say hello', { name: bot.name }) : COPY.composerNoKey(bot.name)}
         actions={{ onNewBot, onOpenComputer: panel?.onOpenComputer }}
         modelMenu={modelMenu('up')}
       />
@@ -381,11 +521,14 @@ export function ThreadView(props: ThreadViewProps) {
   );
 }
 
+/** The states a plan card may replace: the others (limit, stopped, missing program) say something more urgent. */
+const PLAN_CARD_STATES: readonly string[] = ['ready', 'idle', 'restarting', 'needs_key'];
+
 /** What the person wrote last, only while nothing from the bot came after it: asking again after a half-done turn would repeat its steps. */
 export function unansweredAsk(messages: readonly PotatoMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.from.kind === 'bot') return null;
+    if (m.from.kind === 'bot' && !m.mid) return null;
     if (m.from.kind === 'you' && m.kind === 'text' && m.text.trim() !== '') return m.text;
   }
   return null;

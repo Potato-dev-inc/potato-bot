@@ -50,7 +50,7 @@ describe('ThreadView through my agents', () => {
     act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish' })} />));
     expect(host.querySelector('[data-testid="session-chat"]')?.textContent).toBe('chat of companion-fish');
     expect(panel).toHaveBeenCalledWith(expect.objectContaining({ paneId: 'companion-fish', reply: { blockedReason: null } }));
-    expect(host.textContent).toContain('Mood and personas need the DeepSeek or OpenCode Go brain.');
+    expect(host.textContent).toContain('Mood and personas need DeepSeek or OpenCode Go.');
     expect(host.querySelector('textarea[aria-label="Message Fish"]')).toBeNull();
     expect(host.querySelector('[role="tab"]')).toBeNull();
     expect(host.textContent).not.toContain('energy');
@@ -69,7 +69,9 @@ describe('ThreadView through my agents', () => {
     const onOpenPane = vi.fn();
     const panes = (status: string) => [{ id: 'companion-fish', agentType: 'codex', status }];
     act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish', panes: panes('running'), onOpenPane })} />));
-    expect(buttonByText(host, 'Open terminal')).toBeFalsy();
+    // its terminal is one press away also while it asks nothing
+    expect(host.textContent).not.toContain('is waiting for your answer');
+    expect(buttonByText(host, 'Open terminal')).toBeTruthy();
     act(() => root.render(<ThreadView {...props({ companionPaneId: 'companion-fish', panes: panes('waiting_input'), onOpenPane })} />));
     expect(host.textContent).toContain("Fish's agent is waiting for your answer in its terminal.");
     act(() => buttonByText(host, 'Open terminal')!.click());

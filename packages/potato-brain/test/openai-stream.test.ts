@@ -146,12 +146,12 @@ test("the stall timer restarts at every chunk: a long answer that keeps coming i
   assert.equal(res.text, "xxxxx");
 });
 
-test("a stall is retried once, then the backup model answers, and the result names it", async () => {
+test("a silent model is not asked again: the backup answers, and the result names it", async () => {
   const f = fakeFetch((body, signal) => (body["model"] === "main" ? hang(signal) : sse([{ choices: [{ delta: { content: "from backup" } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }, "[DONE]"])));
   const res = await make({ fallbackModel: "backup" }).chat(req);
   assert.equal(res.text, "from backup");
   assert.equal(res.model, "backup");
-  assert.deepEqual(f.bodies.map((b) => b["model"]), ["main", "main", "backup"]);
+  assert.deepEqual(f.bodies.map((b) => b["model"]), ["main", "backup"]);
 });
 
 test("after a switch the backup keeps the next calls (no second stall to wait out)", async () => {
@@ -159,7 +159,7 @@ test("after a switch the backup keeps the next calls (no second stall to wait ou
   const p = make({ fallbackModel: "backup" });
   await p.chat(req);
   await p.chat(req);
-  assert.deepEqual(f.bodies.map((b) => b["model"]), ["main", "main", "backup", "backup"]);
+  assert.deepEqual(f.bodies.map((b) => b["model"]), ["main", "backup", "backup"]);
 });
 
 test("a switch is logged with its reason, and the next turn tries the main model first", async () => {
@@ -175,7 +175,7 @@ test("a switch is logged with its reason, and the next turn tries the main model
   } finally {
     console.error = real;
   }
-  assert.deepEqual(f.bodies.map((b) => b["model"]), ["main", "main", "backup", "main", "main", "backup"]);
+  assert.deepEqual(f.bodies.map((b) => b["model"]), ["main", "backup", "main", "backup"]);
   assert.equal(logged.length, 2);
   assert.match(logged[0]!, /\[provider\] fell back from main to backup: model stalled/);
 });

@@ -777,3 +777,22 @@ test("a chat turn that runs out of steps is made a job: job_start is called and 
     await r.done();
   }
 });
+
+test("a line that waited behind a failed one is answered knowing what the failed one asked", async () => {
+  const r = await rig(new Scripted([], (n) => {
+    if (n <= 5) throw new CodedError("PROVIDER_LIMIT", "x", 402, "http 402");
+    return says("fine");
+  }));
+  try {
+    r.bridge.push(sendMsg({ id: "a", text: "alpha words" }));
+    r.bridge.push(sendMsg({ id: "b", text: "beta words" }));
+    await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "b").catch(() => {});
+    const next = r.provider.calls.at(-1) as ChatRequest;
+    const all = next.messages.map((m) => textOf(m)).join("\n");
+    assert.ok(all.includes("alpha words") && all.includes("could not answer this"), all);
+    // the message that was waiting is told to cover it
+    assert.ok(all.includes("I answer both"), all);
+  } finally {
+    await r.done();
+  }
+});

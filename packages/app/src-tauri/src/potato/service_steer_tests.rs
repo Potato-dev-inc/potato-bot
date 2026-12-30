@@ -459,3 +459,19 @@ fn messages_sent_during_the_restart_after_a_stop_are_live_turns_never_seeded_his
         assert_eq!(rig.thread().iter().filter(|m| m.from.kind == FromKind::Bot && m.text == n.to_string()).count(), 1, "answer {n}");
     }
 }
+
+#[test]
+fn a_retry_step_says_which_try_it_is_and_an_older_brain_still_loads() {
+    let read = |extra: Value| {
+        let mut event = json!({"v":1,"type":"progress","conversationId":"app:dm:nimbus","id":"retry-1","tool":"model","phase":"retry"});
+        event.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let Some(Event::Progress { phase, info, .. }) = parse_event(&event) else { panic!("a progress event") };
+        let mut run = super::work::WorkRun::new(0);
+        run.apply_with("retry-1", "model", phase, true, None, &info, 1_000);
+        serde_json::to_value(&run.steps[0]).unwrap()
+    };
+    let new = read(json!({"attempt":2,"attempts":4}));
+    assert_eq!((new["status"].as_str(), new["attempt"].as_u64(), new["attempts"].as_u64()), (Some("retry"), Some(2), Some(4)));
+    let old = read(json!({}));
+    assert!(old.get("attempt").is_none() && old.get("attempts").is_none(), "{old}");
+}

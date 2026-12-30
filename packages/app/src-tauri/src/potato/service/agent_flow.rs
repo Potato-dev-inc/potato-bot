@@ -268,12 +268,15 @@ impl Service {
             }
             runs.insert(bot.to_string(), cancel.clone());
         }
+        // An agent's steps are not reported: from here on they may have run.
+        self.change_last_turn(bot, |t| t.unknown |= t.id == saved_id);
+        self.note_checking(bot, origin, text);
         let prompt = self.agent_prompt(bot, &name, &own, saved_id, text, &[]);
         let Some(me) = self.me.upgrade() else {
             self.agent_runs.lock().remove(bot);
             return self.agent_refuse(bot, saved_id, "Puppet Master is shutting down.");
         };
-        let bot_id = bot.to_string();
+        let (bot_id, asked_id) = (bot.to_string(), saved_id.to_string());
         let sandbox = port.sandbox.clone();
         // shortcut: non-provider secrets still enter the VM, move them behind the relay later
         // The agent's own secrets, as the owner typed them in Settings. They go to its process through the script's input and nowhere else.
@@ -315,7 +318,7 @@ impl Service {
                 out.stderr = agents::hide_secrets(&out.stderr, &scrub);
                 out
             });
-            me.agent_finished(&bot_id, &label, result);
+            me.agent_finished(&bot_id, &asked_id, &label, result);
         }));
         self.host.changed(bot);
         Ok(SendOutcome { id: saved_id.to_string(), state: BrainState::Ready, delivered: true })
@@ -370,7 +373,7 @@ impl Service {
     }
 
     /// The agent's process ended: save its words as the bot's reply, or a plain error. No other brain is tried.
-    pub(super) fn agent_finished(&self, bot: &str, label: &str, result: std::result::Result<super::super::sandbox::ShellOutput, super::super::sandbox::SandboxError>) {
+    pub(super) fn agent_finished(&self, bot: &str, asked_id: &str, label: &str, result: std::result::Result<super::super::sandbox::ShellOutput, super::super::sandbox::SandboxError>) {
         let stopped = self.agent_runs.lock().remove(bot).is_some_and(|flag| flag.load(Ordering::SeqCst));
         let name = self.name_of(bot);
         let line = match result {
@@ -391,9 +394,17 @@ impl Service {
             Ok(reply) => {
                 // The agent's words are untrusted text: redacted, shown in the thread, and nothing else.
                 let reply = crate::redact::text(&reply).into_inner();
-                let message = Message::new(self.host.now_ms(), FromKind::Bot, Some(&name), MsgKind::Text, &reply);
-                if let Err(e) = self.save(bot, &store::app_conversation(bot), message) {
-                    tracing::debug!(%e, "could not save an agent reply");
+                let mut message = Message::new(self.host.now_ms(), FromKind::Bot, Some(&name), MsgKind::Text, &reply);
+                // A newer line waits (the brain was switched while the agent worked): this is not its answer.
+                message.mid = self.last_turn(bot).is_some_and(|t| !t.done && !t.covers(asked_id));
+                match self.save(bot, &store::app_conversation(bot), message) {
+                    // Answered, also when the brain was switched while the agent worked (`retire_brain`).
+                    Ok(_) => self.change_last_turn(bot, |t| {
+                        if t.covers(asked_id) {
+                            (t.done, t.cut) = (true, false);
+                        }
+                    }),
+                    Err(e) => tracing::debug!(%e, "could not save an agent reply"),
                 }
             }
             Err(why) => self.note(bot, &why),

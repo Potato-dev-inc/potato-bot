@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeCompanionTransport } from '../../../lib/companion';
 import { fakePotatoTransport, type PotatoState } from '../../../lib/potato';
-import { fakeRoomsTransport, type FakeRooms } from '../../../lib/potato-rooms';
+import { fakeRoomsTransport, ROOM_COPY, type FakeRooms } from '../../../lib/potato-rooms';
 import { fakeTrashTransport, type Notify, type TrashTransport } from '../../../lib/potato-trash';
 import { usePotatoState } from '../../../hooks/usePotato';
 import { PotatoPage } from './PotatoPage';
@@ -25,15 +25,18 @@ beforeEach(() => {
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
+  chatOnly = null;
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
 });
 
+/** Set by a test: Potato's brain is an agent on this PC. */
+let chatOnly: string | null = null;
 const transport = () =>
   fakePotatoTransport({
-    bots: [bot({ id: 'fish', name: 'Fish' }), bot({ id: 'potato', name: 'Potato' })],
+    bots: [bot({ id: 'fish', name: 'Fish' }), bot({ id: 'potato', name: 'Potato', pcAgent: chatOnly })],
     messages: { fish: [], potato: [] },
   });
 
@@ -157,6 +160,21 @@ describe('PotatoPage with bot groups', () => {
     // The bot's own panel loads on demand and takes the group panel's place.
     await until(() => host.querySelector('.ck-potato-roompanel') === null);
     expect(host.querySelector('.ck-potato-roompanel')).toBeNull();
+  });
+
+  it('Change bots says why a chat-only helper cannot join, and Change model leads to it', async () => {
+    chatOnly = 'Antigravity';
+    const rooms = fakeRoomsTransport({ names: { fish: 'Fish', potato: 'Potato' } });
+    await rooms.create('Weekend', ['fish', 'potato']);
+    await mount(true, rooms);
+    await act(async () => (host.querySelector('[data-room-id]') as HTMLButtonElement).click());
+    await until(() => host.querySelector('.ck-potato-roommenu') !== null);
+    await act(async () => (host.querySelector('.ck-potato-roommenu') as HTMLButtonElement).click());
+    await act(async () => buttonNamed(ROOM_COPY.menuBots)!.click());
+    await until(() => document.body.textContent!.includes('cannot run routines or join teams'));
+    const change = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Change model')!;
+    await act(async () => change.click());
+    expect(host.querySelector('[aria-label="Group chat Weekend"]')).toBeNull();
   });
 
   it('deleting a group offers Undo, and Undo brings it back from Recently deleted', async () => {

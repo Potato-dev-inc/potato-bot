@@ -14,4 +14,7 @@ env_allow = []
 resume_command = ["--session", "{session}"]
 
 [addon]
+get_url = "https://opencode.ai"
+# Its own default allows most edits and commands without a permission request.
+edits_without_asking = true
 signin_hint = "In the terminal that opens, run `opencode auth login`. Chat uses the same sign-in as the terminal."

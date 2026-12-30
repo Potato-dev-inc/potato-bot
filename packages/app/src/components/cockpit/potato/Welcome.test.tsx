@@ -1,20 +1,24 @@
 // @vitest-environment jsdom
-// The first-run welcome: the key step is a button until a key is saved, then it reads done. The computer step shows the
-// sandbox's status.
-// A bot that needs a key says so in its message box.
+// The first run: each state of each subscription, no tick before a real answer, the key path, and only the brain changing.
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET_KEY_URL } from '../../../lib/potato';
-import { emptyInstall, type SandboxTransport, type SandboxView } from '../../../lib/potato-sandbox';
-import { tauri } from '../../../lib/tauri';
+import { fakePotatoTransport, type FakePotatoSeed, type FakePotatoTransport } from '../../../lib/potato';
+import { CHECK_TIMEOUT_MS } from '../../../lib/potato-brains';
+import type { ClaudePlanApi, PlanState } from '../../../lib/potato-claude';
+import type { SecretsApi } from '../../../lib/secrets';
 import { Welcome } from './Welcome';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
+const onNewBot = vi.fn();
+const onChanged = vi.fn();
+let transport: FakePotatoTransport;
+
 beforeEach(() => {
+  vi.clearAllMocks();
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -22,167 +26,302 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.useRealTimers();
 });
+
+const claude = (state: PlanState | (() => Promise<PlanState>), signIn = vi.fn(async () => {})): ClaudePlanApi => ({
+  state: typeof state === 'function' ? state : async () => state,
+  signIn,
+});
+const secrets = (secure = true) => ({ storageInfo: vi.fn(async () => ({ secure, label: 'Keychain' })), getMasked: vi.fn(), set: vi.fn(async () => {}), remove: vi.fn() }) satisfies SecretsApi;
+
+async function show(seed: FakePotatoSeed = {}, api: ClaudePlanApi = claude('missing'), keys: SecretsApi = secrets(), tune?: (t: FakePotatoTransport) => void) {
+  transport = fakePotatoTransport({ bots: [], ...seed, state: { key: { set: false, last4: null }, ...seed.state } });
+  tune?.(transport);
+  await act(async () => root.render(<Welcome transport={transport} keyState={(await transport.state()).key} onNewBot={onNewBot} onChanged={onChanged} claudeApi={api} secrets={keys} />));
+  await act(async () => {});
+}
 
 const button = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === label);
+const press = (label: string) => act(async () => button(label)!.click());
+const row = (id: string) => host.querySelector<HTMLElement>(`li[data-brain="${id}"]`)!;
+const ticked = (id: string) => !!row(id).querySelector('.ck-potato-welcome-tick');
+const primary = () => [...host.querySelectorAll('.ck-btn--primary')].map((b) => b.textContent);
+const calls = (method: string) => transport.calls.filter((c) => c.method === method);
 
-describe('Welcome', () => {
-  it('has three steps without a sandbox: key, helper, hello', () => {
-    const onNewBot = vi.fn();
-    act(() => root.render(<Welcome keySet={false} onNewBot={onNewBot} />));
-    expect(host.querySelectorAll('li')).toHaveLength(3);
-    act(() => button('New helper')!.click());
+describe('first screen', () => {
+  it('says what a helper is, shows the rows, and takes the keyboard to the title', async () => {
+    await show();
+    expect(host.querySelector('h2')!.textContent).toBe('Make a helper that works for you');
+    expect(document.activeElement).toBe(host.querySelector('h2'));
+    expect(host.textContent).toContain('“Plan my day”');
+    expect(row('agy').textContent).toContain('Choose it later in a helper');
+    expect(row('agy').querySelector('button')).toBeNull();
+    expect(row('chatgpt').textContent).toContain('Not yet');
+    expect(row('chatgpt').querySelector('button')).toBeNull();
+    expect(primary()).toEqual(['Get a key']);
+    expect(row('claude').querySelector('[role="status"]')).not.toBeNull();
+  });
+
+  it('opening the screen, and coming back to it, sends no sign-in anywhere', async () => {
+    await show({ goPlan: { installed: true, source: 'opencode' } });
+    await act(async () => void window.dispatchEvent(new Event('focus')));
+    expect(calls('checkGoKey')).toHaveLength(0);
+    expect(calls('checkKey')).toHaveLength(0);
+    expect(row('go').textContent).toContain('Found on this PC');
+    expect(ticked('go')).toBe(false);
+  });
+
+  it('no tick and no Use button before an answer', async () => {
+    const never = () => new Promise<never>(() => {});
+    await show({}, claude(never), secrets(), (t) => {
+      t.goPlanState = never;
+    });
+    expect(row('claude').textContent).toContain('Checking this PC…');
+    expect(row('go').textContent).toContain('Checking this PC…');
+    expect(ticked('claude') || ticked('go')).toBe(false);
+    expect(button('Use Claude')).toBeUndefined();
+    expect(button('Use OpenCode')).toBeUndefined();
+    expect(primary()).toEqual([]);
+  });
+
+  it('a check that never answers ends in a sentence and Check again', async () => {
+    vi.useFakeTimers();
+    const never = () => new Promise<never>(() => {});
+    await show({ goPlan: { installed: true, source: 'opencode' } }, claude(never), secrets(), (t) => {
+      t.checkGoKey = never;
+    });
+    await press('Use OpenCode');
+    await act(async () => vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS + 10));
+    expect(row('claude').textContent).toContain('Could not check Claude. Try again.');
+    expect(row('go').textContent).toContain('The check took too long. Try again.');
+    expect(row('go').textContent).toContain('Check again');
+    expect(host.querySelector('.ck-potato-welcome-spin')).toBeNull();
+    expect(ticked('claude') || ticked('go')).toBe(false);
+  });
+
+  it('Claude ready: tick, the white button, and only the brain changes', async () => {
+    await show({ state: { settings: { v: 1, brain: 'deepseek', defaultPersona: 'pro', dailyLimitCents: 90, goModel: 'kimi-k3', fallbacks: ['go'] } } }, claude('ready'));
+    expect(ticked('claude')).toBe(true);
+    expect(primary()).toEqual(['Use Claude']);
+    await press('Use Claude');
+    expect(calls('settingsSet').map((c) => c.args[0])).toEqual([{ v: 1, brain: 'anthropic_plan', defaultPersona: 'pro', dailyLimitCents: 90, goModel: 'kimi-k3', fallbacks: ['go'] }]);
+    expect(onChanged).toHaveBeenCalledOnce();
     expect(onNewBot).toHaveBeenCalledOnce();
-    expect(button('Add key')).toBeDefined();
   });
-  it('explains what a key is and opens the key page from Get a key, until a key is saved', () => {
-    const open = vi.spyOn(tauri, 'openExternalUrl').mockResolvedValue(undefined as never);
-    act(() => root.render(<Welcome keySet={false} onNewBot={() => {}} />));
-    expect(host.textContent).toContain('A key is a secret code');
-    act(() => button('Get a key')!.click());
-    expect(open).toHaveBeenCalledWith(GET_KEY_URL);
-    act(() => root.render(<Welcome keySet onNewBot={() => {}} />));
+
+  it('a double press saves and opens once', async () => {
+    await show({}, claude('ready'));
+    await act(async () => {
+      button('Use Claude')!.click();
+      button('Use Claude')!.click();
+    });
+    expect(calls('settingsSet')).toHaveLength(1);
+    expect(onNewBot).toHaveBeenCalledOnce();
+  });
+
+  it('Claude missing: words and Check again, no install button', async () => {
+    await show({}, claude('missing'));
+    expect(row('claude').textContent).toContain('Install the Claude program from Anthropic');
+    expect([...row('claude').querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Check again']);
+  });
+
+  it('Claude signed out: Sign in waits, then ticks once the program says ready', async () => {
+    vi.useFakeTimers();
+    let state: PlanState = 'signed_out';
+    const signIn = vi.fn(async () => {});
+    await show({}, claude(async () => state, signIn));
+    expect(primary()).toEqual(['Sign in']);
+    await press('Sign in');
+    expect(signIn).toHaveBeenCalledOnce();
+    expect(row('claude').textContent).toContain('Waiting for sign-in');
+    expect(ticked('claude')).toBe(false);
+    state = 'ready';
+    await act(async () => vi.advanceTimersByTimeAsync(3100));
+    expect(ticked('claude')).toBe(true);
+    expect(primary()).toEqual(['Use Claude']);
+  });
+
+  it('a sign-in that never finishes says so', async () => {
+    vi.useFakeTimers();
+    await show({}, claude('signed_out'));
+    await press('Sign in');
+    await act(async () => vi.advanceTimersByTimeAsync(125_000));
+    expect(row('claude').textContent).toContain('Still not signed in.');
+    expect(button('Sign in')).toBeDefined();
+  });
+
+  it('reads the states again when the person comes back to the window', async () => {
+    let state: PlanState = 'signed_out';
+    const goPlan = { installed: true, source: null as 'opencode' | null, checkedOk: false };
+    await show({}, claude(async () => state), secrets(), (t) => {
+      t.goPlanState = async () => ({ ...goPlan });
+    });
+    expect(row('go').textContent).toContain('no Go plan sign-in');
+    state = 'ready';
+    goPlan.source = 'opencode';
+    await act(async () => void window.dispatchEvent(new Event('focus')));
+    await act(async () => {});
+    expect(ticked('claude')).toBe(true);
+    expect(row('go').textContent).toContain('Found on this PC');
+  });
+
+  it('Check again after signing in finds it and sends nothing', async () => {
+    const goPlan = { installed: true, source: null as 'opencode' | null, checkedOk: false };
+    await show({}, claude('ready'), secrets(), (t) => {
+      t.goPlanState = async () => ({ ...goPlan });
+    });
+    goPlan.source = 'opencode';
+    await act(async () => row('go').querySelector('button')!.click());
+    expect(row('go').textContent).toContain('Found on this PC');
+    expect(calls('checkGoKey')).toHaveLength(0);
+  });
+
+  it('OpenCode: ready ones come first; Use OpenCode checks before it saves', async () => {
+    await show({ goPlan: { installed: true, source: 'opencode' } }, claude('missing'));
+    expect(host.querySelector('li[data-brain]')!.getAttribute('data-brain')).toBe('go');
+    await press('Use OpenCode');
+    expect(calls('checkGoKey')).toHaveLength(1);
+    expect(calls('settingsSet')[0]!.args[0]).toMatchObject({ brain: 'go' });
+  });
+
+  it('OpenCode: a check that fails at the press saves nothing', async () => {
+    let works = true;
+    await show({ goPlan: { installed: true, source: 'opencode' }, goKeyCheck: () => {
+      if (!works) throw 'POTATO_KEY_CHECK: OpenCode Go did not accept that key.';
+      return 'Works.';
+    } });
+    works = false;
+    await press('Use OpenCode');
+    expect(calls('settingsSet')).toHaveLength(0);
+    expect(onNewBot).not.toHaveBeenCalled();
+    expect(row('go').textContent).toContain('OpenCode Go did not accept that key.');
+    expect(ticked('go')).toBe(false);
+  });
+
+  it('OpenCode: a key checked before is ready; without OpenCode it is not on this PC', async () => {
+    await show({ goPlan: { installed: false, source: 'pasted', checkedOk: true } });
+    expect(ticked('go')).toBe(true);
+    expect(calls('checkGoKey')).toHaveLength(0);
+    act(() => root.render(<></>));
+    await show();
+    expect(row('go').textContent).toContain('Not on this PC.');
+  });
+
+  it('Claude ready and OpenCode only found: Claude gets the white button', async () => {
+    await show({ goPlan: { installed: true, source: 'opencode' } }, claude('ready'));
+    expect(button('Use Claude')).toBeDefined();
+    expect(button('Use OpenCode')).toBeDefined();
+    expect(primary()).toEqual(['Use Claude']);
+  });
+
+  it('Look around first opens the picker and saves nothing', async () => {
+    await show({}, claude('ready'));
+    await press('Look around first');
+    expect(onNewBot).toHaveBeenCalledOnce();
+    expect(calls('settingsSet')).toHaveLength(0);
+  });
+
+  it('a checked DeepSeek key is offered without asking for it again', async () => {
+    await show({ state: { key: { set: true, last4: 'abcd', checkedOk: true } } });
     expect(button('Get a key')).toBeUndefined();
-  });
-  it('shows the key step as done once a key is saved', () => {
-    act(() => root.render(<Welcome keySet onNewBot={() => {}} />));
-    expect(button('Add key')).toBeUndefined();
-    expect(host.textContent).toContain('AI key saved');
+    expect(ticked('key')).toBe(true);
+    await press('Use DeepSeek');
+    expect(calls('settingsSet')[0]!.args[0]).toMatchObject({ brain: 'deepseek' });
   });
 });
 
-const VIEW: SandboxView = {
-  state: 'not_installed', reason: null, name: 'pm-sbx-main', desktops: [], activeDesktop: null, idleMinutes: 30, linuxFeature: true,
-  restartPending: false, diskBytes: null, hasResetPoint: false, resetPointBytes: null, canContinue: false, install: emptyInstall(),
-};
-const failedInstall = { ...emptyInstall(), state: 'failed' as const, error: { code: 'X', message: 'NETWORK: no' } };
-
-describe('Welcome, the computer step', () => {
-  const onSetUp = vi.fn();
-  const onNewBot = vi.fn();
-  const continueInstall = vi.fn(async () => {});
-  let status: () => Promise<SandboxView>;
-  const start = vi.fn(async () => {});
-  const transport = { status: () => status(), continueInstall, start } as unknown as SandboxTransport;
-  const show = async (view: Partial<SandboxView>, keySet = true) => {
-    status = async () => ({ ...VIEW, ...view });
-    await act(async () => root.render(<Welcome keySet={keySet} onNewBot={onNewBot} sandbox={transport} onSetUpComputer={onSetUp} />));
+describe('the key path', () => {
+  const input = () => host.querySelector<HTMLInputElement>('#ck-potato-welcome-key')!;
+  const type = (value: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), value);
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const fakeKey = ['sk', 'test', 'not-a-real-one'].join('-');
+  const open = async (seed: FakePotatoSeed = {}, keys = secrets()) => {
+    await show(seed, claude('missing'), keys);
+    await press('Get a key');
+    return keys;
   };
-  const step = () => host.querySelector('[data-step="computer"]')!;
-  const primary = () => [...host.querySelectorAll('.ck-btn--primary')].map((b) => b.textContent);
-  beforeEach(() => {
-    sessionStorage.clear();
-    vi.clearAllMocks();
+
+  it('saves, checks, ticks only after Works., then picks DeepSeek', async () => {
+    const keys = await open();
+    expect(document.activeElement).toBe(input());
+    expect(host.querySelector('.ck-potato-welcome-tick')).toBeNull();
+    await type(fakeKey);
+    let answer!: (v: string) => void;
+    transport.checkKey = () => new Promise<string>((resolve) => (answer = resolve));
+    await press('Save and check');
+    await press('Save and check');
+    expect(keys.set).toHaveBeenCalledTimes(1);
+    expect(keys.set).toHaveBeenCalledWith('deepseek_api_key', fakeKey);
+    expect(host.textContent).toContain('Checking with DeepSeek…');
+    expect(host.querySelector('.ck-potato-welcome-tick')).toBeNull();
+    await act(async () => answer('Works.'));
+    expect(host.textContent).toContain('The key works.');
+    expect(document.activeElement).toBe(button('Next: pick a helper'));
+    await press('Next: pick a helper');
+    expect(calls('settingsSet')[0]!.args[0]).toMatchObject({ brain: 'deepseek' });
+    expect(onNewBot).toHaveBeenCalledOnce();
   });
 
-  it('is step 2 of four, after the key', async () => {
-    await show({}, false);
-    const steps = [...host.querySelectorAll('li')].map((li) => li.textContent);
-    expect(steps).toHaveLength(4);
-    expect(steps[0]).toContain('Add your AI key');
-    expect(steps[1]).toContain('Set up its computer');
-    expect(steps[2]).toContain('Make your helper');
-    expect(steps[3]).toContain('Say hello');
-    expect(host.textContent).toContain('The second one is optional');
-    expect(primary()).toEqual(['Add key']);
+  it.each([
+    ['DeepSeek did not accept that key.', 'Copy the whole key again and paste it.'],
+    ['The key works, but the DeepSeek account has no balance.', 'Add money on DeepSeek, then check again.'],
+    ['Could not reach DeepSeek. Check your internet.', 'Your key is saved, but not checked yet.'],
+    ['DeepSeek is busy right now. Try again in a minute.', 'Check again in a minute.'],
+    ['DeepSeek could not answer right now. Try again in a minute.', 'Check again, or paste another key.'],
+  ])('%s shows a next step and no tick', async (sentence, next) => {
+    await open({ keyCheck: () => {
+      throw `POTATO_KEY_CHECK: ${sentence}`;
+    } });
+    await type(fakeKey);
+    await press('Save and check');
+    const alert = host.querySelector('[role="alert"]')!.textContent!;
+    expect(alert).toContain(sentence);
+    expect(alert).toContain(next);
+    expect(host.querySelector('.ck-potato-welcome-tick')).toBeNull();
   });
-  it('not set up: Set up opens the wizard; Later moves the primary button on and keeps the step', async () => {
-    await show({});
-    expect(step().textContent).toContain('Optional');
-    expect(primary()).toEqual(['Set up']);
-    act(() => button('Set up')!.click());
-    expect(onSetUp).toHaveBeenCalledOnce();
-    act(() => button('Later')!.click());
-    expect(document.activeElement).toBe(button('New helper'));
-    expect(primary()).toEqual(['New helper']);
-    expect(button('Set up')).toBeDefined();
-    expect(button('Later')).toBeUndefined();
-    act(() => root.render(<></>));
-    await show({});
-    expect(primary()).toEqual(['New helper']);
+
+  it('an empty field, a PC with no keychain, and a save that fails each say so', async () => {
+    const keys = await open({}, secrets(false));
+    await press('Save and check');
+    expect(host.textContent).toContain('Add your DeepSeek key first.');
+    await type(fakeKey);
+    await press('Save and check');
+    expect(host.textContent).toContain('this computer has none');
+    expect(keys.set).not.toHaveBeenCalled();
+    keys.storageInfo.mockResolvedValue({ secure: true, label: 'Keychain' });
+    keys.set.mockRejectedValueOnce('The keychain is locked.');
+    await press('Save and check');
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain('The keychain is locked.');
+    expect(calls('checkKey')).toHaveLength(0);
   });
-  it('setting up: shows the progress, Show opens the wizard, the helper is next', async () => {
-    await show({ state: 'installing', install: { ...emptyInstall(), state: 'running', percent: 42 } });
-    expect(step().textContent).toContain('42%');
-    expect(step().textContent).toContain('keeps going');
-    act(() => button('Show')!.click());
-    expect(onSetUp).toHaveBeenCalledOnce();
-    expect(primary()).toEqual(['New helper']);
+
+  it('a check that never answers ends in a sentence', async () => {
+    vi.useFakeTimers();
+    await open();
+    await type(fakeKey);
+    transport.checkKey = () => new Promise<string>(() => {});
+    await press('Save and check');
+    await act(async () => vi.advanceTimersByTimeAsync(CHECK_TIMEOUT_MS + 10));
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain('took too long');
   });
-  it('needs a restart, or virtualization is off: the reason, no button, the other steps work', async () => {
-    await show({ restartPending: true, linuxFeature: false, reason: 'Restart your PC to finish, then come back.' });
-    expect(step().textContent).toContain('Restart your PC');
-    expect(step().querySelector('button')).toBeNull();
-    expect(primary()).toEqual(['New helper']);
+
+  it('saving and checking the key tells the app, so coming back does not ask for it', async () => {
+    await open();
+    await type(fakeKey);
+    await press('Save and check');
+    expect(onChanged).toHaveBeenCalledTimes(2);
   });
-  it('Linux feature not on yet: still offers Set up, and says so', async () => {
-    await show({ linuxFeature: false, reason: "Needs Windows' Linux feature (admin + restart)." });
-    expect(step().textContent).toContain('Linux feature');
-    expect(button('Set up')).toBeDefined();
-  });
-  it('cut off: Continue setup carries on', async () => {
-    await show({ state: 'incomplete', canContinue: true, install: failedInstall });
-    expect(step().textContent).toContain('press Continue setup');
-    const go = button('Continue setup')!;
-    go.focus();
-    await act(async () => go.click());
-    expect(continueInstall).toHaveBeenCalledOnce();
-    await show({ state: 'installing', install: { ...emptyInstall(), state: 'running' } });
-    await act(async () => root.render(<Welcome keySet onNewBot={onNewBot} sandbox={transport} onSetUpComputer={onSetUp} wizardOpen />));
-  });
-  it('failed with nothing to carry on: the words, and Show opens the wizard', async () => {
-    await show({ install: failedInstall });
-    expect(step().textContent).toContain('did not get through');
-    act(() => button('Show')!.click());
-    expect(onSetUp).toHaveBeenCalledOnce();
-  });
-  it('virtualization off: the reason and no button', async () => {
-    await show({ reason: 'Virtualization is turned off on this PC. Turn it on in the BIOS/UEFI settings, then come back.' });
-    expect(step().textContent).toContain('Virtualization is turned off');
-    expect(step().querySelector('button')).toBeNull();
-  });
-  it('cut off and cannot be carried on: Show goes to Settings, where Start over is', async () => {
-    const opened = vi.fn();
-    window.addEventListener('pm:open-settings', opened);
-    await show({ state: 'incomplete', canContinue: false });
-    expect(step().textContent).toContain('Start over');
-    act(() => button('Show')!.click());
-    window.removeEventListener('pm:open-settings', opened);
-    expect((opened.mock.calls[0]![0] as CustomEvent).detail).toEqual({ tab: 'potato-sandbox' });
-    expect(onSetUp).not.toHaveBeenCalled();
-  });
-  it('stopped by the person: says what is kept', async () => {
-    await show({ state: 'incomplete', canContinue: true, install: { ...emptyInstall(), state: 'cancelled' } });
-    expect(step().textContent).toContain('Set up was stopped');
-    expect(button('Continue setup')).toBeDefined();
-  });
-  it('set up but it did not start: the words, no check, and Start as the Computer tab has', async () => {
-    await show({ state: 'failed', reason: 'The screen did not answer.' });
-    expect(step().textContent).toContain('Could not start. The screen did not answer.');
-    expect(step().textContent).not.toContain('✓');
-    expect(primary()).toEqual(['Start']);
-    const go = button('Start')!;
-    go.focus();
-    status = async () => ({ ...VIEW, state: 'running' });
-    await act(async () => go.click());
-    expect(start).toHaveBeenCalledOnce();
-    expect(step().textContent).toContain('Its computer is ready');
-    expect(document.activeElement).toBe(button('New helper'));
-  });
-  it('a Start that fails says why', async () => {
-    start.mockRejectedValueOnce('SANDBOX_START_FAILED: The screen did not answer.');
-    await show({ state: 'failed' });
-    await act(async () => button('Start')!.click());
-    expect(step().querySelector('[role="alert"]')!.textContent).toBe('The screen did not answer.');
-  });
-  it('done: a check and words', async () => {
-    await show({ state: 'stopped' });
-    expect(step().textContent).toBe('✓Its computer is ready');
-    expect(primary()).toEqual(['New helper']);
-  });
-  it('the status cannot be read (switch off): no computer step', async () => {
-    status = async () => Promise.reject('POTATO_SANDBOX_OFF: The sandbox is switched off.');
-    await act(async () => root.render(<Welcome keySet onNewBot={onNewBot} sandbox={transport} />));
-    expect(host.querySelectorAll('li')).toHaveLength(3);
+
+  it('a saved key is checked again without typing it; Back returns to the title', async () => {
+    const keys = await open({ state: { key: { set: true, last4: 'abcd' } } });
+    await press('Check again');
+    expect(keys.set).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('The key works.');
+    await press('‹ Back');
+    expect(document.activeElement).toBe(host.querySelector('h2'));
   });
 });

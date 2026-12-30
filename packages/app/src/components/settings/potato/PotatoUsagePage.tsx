@@ -102,7 +102,7 @@ export function UsagePage({ transport = tauriUsageTransport }: { transport?: Pot
     <div className="pot-usage">
       <section className="pot-sub-section" aria-labelledby="pot-usage-today">
         <h3 id="pot-usage-today">{t('Today')}</h3>
-        {report.bots.length === 0 && <p>{t('No bots yet.')}</p>}
+        {report.bots.length === 0 && <p>{t('No helpers yet.')}</p>}
         {report.bots.map((bot) => {
           const spent = report.limitOff ? 0 : limitPercent(bot.today.costNano, report.limitCents);
           const word = limitWord(spent);
@@ -135,7 +135,7 @@ export function UsagePage({ transport = tauriUsageTransport }: { transport?: Pot
 
       <section className="pot-sub-section" aria-labelledby="pot-usage-bots">
         <h3 id="pot-usage-bots">{t('By bot')}</h3>
-        {report.bots.length === 0 && <p>{t('No bots yet.')}</p>}
+        {report.bots.length === 0 && <p>{t('No helpers yet.')}</p>}
         {report.bots.map((bot) => {
           const topBotDay = Math.max(0, ...bot.days.map((day) => day.costNano));
           return (

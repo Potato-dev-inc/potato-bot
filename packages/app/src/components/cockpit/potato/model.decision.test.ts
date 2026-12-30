@@ -44,3 +44,11 @@ describe('threadRows: blocked notes', () => {
     expect(rows.filter((r) => r.type === 'note').map((r) => r.message.id)).toEqual(['n2', 'x']);
   });
 });
+
+describe('a note about one message', () => {
+  it('sits right under that message, not under the one sent after it', () => {
+    const line = (id: string, kind: 'text' | 'note', requestId?: string) => ({ id, at: 1, from: { kind: kind === 'note' ? ('note' as const) : ('you' as const) }, kind, text: id, requestId });
+    const rows = threadRows([line('a', 'text'), line('b', 'text'), line('failed', 'note', 'a')]);
+    expect(rows.map((r) => ('message' in r ? r.message.id : ''))).toEqual(['a', 'failed', 'b']);
+  });
+});

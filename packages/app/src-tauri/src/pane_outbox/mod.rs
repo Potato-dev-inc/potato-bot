@@ -217,6 +217,19 @@ impl Outbox {
         Ok(message)
     }
 
+    /// Fails every message still waiting; its text stays listed like any failed one. The one being typed goes on.
+    pub fn fail_waiting(&self, pane_id: &str, why: &str) {
+        let list = {
+            let mut panes = self.inner.panes.lock();
+            let Some(queue) = panes.get_mut(pane_id) else { return };
+            for entry in queue.entries.iter_mut().filter(|e| e.message.state == State::Queued) {
+                entry.finish(State::Failed, Some(why));
+            }
+            worker::snapshot(queue)
+        };
+        self.inner.host.publish(pane_id, &list);
+    }
+
     /// The pane's messages, oldest first: the waiting ones and those that finished in the last two minutes.
     pub fn list(&self, pane_id: &str) -> Vec<OutboxMessage> {
         let mut panes = self.inner.panes.lock();

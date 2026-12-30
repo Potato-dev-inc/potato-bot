@@ -522,3 +522,15 @@ fn a_runaway_message_is_cut_not_allowed_to_grow_without_end() {
 fn turn_outcomes_serialise_as_the_views_know_them() {
     assert_eq!(serde_json::to_value(TurnOutcome::Interrupted).unwrap(), "interrupted");
 }
+
+#[test]
+fn an_empty_chat_is_not_told_that_an_earlier_conversation_is_gone() {
+    let said = |run: &Run| run.json().to_string().contains("could not be brought back");
+    let mut run = Run::new();
+    run.started(StartKind::HistoryLost);
+    assert!(!said(&run));
+    run.turn(1, "hello");
+    run.event(&SessionEvent::TurnEnded(summary(1, StopKind::EndTurn)));
+    run.started(StartKind::HistoryLost);
+    assert!(said(&run));
+}

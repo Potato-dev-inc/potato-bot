@@ -15,6 +15,7 @@
 //      profile reads, so the status never moved off "running". Read every RUNNING_POLL_MS; the card goes away at the
 //      first read where the screen is no longer that menu.
 // No agent is known here, so an agent whose menus no profile reads is still answered in Chat.
+import { t } from '../../lib/i18n';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { OutboxMessage } from '../../lib/paneOutbox';
 import { tauri } from '../../lib/tauri';
@@ -242,11 +243,11 @@ function ReadOnlyScreenQuestionCard({
   return (
     <div className="ck-chat-dock">
       <div className="ck-dock">
-        <div className="ib-dock" role="group" aria-label="Agent question">
+        <div className="ib-dock" role="group" aria-label={t('Agent question')}>
           <InboxCard
             kind="question"
             glyph="needs"
-            title="Agent is asking"
+            title={t('Agent is asking')}
             data={{ 'data-screen-question': '' }}
             body={
               <>
@@ -258,17 +259,17 @@ function ReadOnlyScreenQuestionCard({
                     className="ib-screen-input"
                     type="text"
                     value={text}
-                    placeholder="Type an answer"
-                    aria-label="Type an answer"
+                    placeholder={t('Type an answer')}
+                    aria-label={t('Type an answer')}
                     autoComplete="off"
                     spellCheck={false}
                     onChange={(event) => setText(event.target.value)}
                   />
                   <CardButton tone="secondary" size="sm" type="submit" disabled={text.trim() === ''}>
-                    Send
+                    {t('Send')}
                   </CardButton>
                 </form>
-                <div className="ib-screen-keys" role="group" aria-label="Keys">
+                <div className="ib-screen-keys" role="group" aria-label={t('Keys')}>
                   {KEYS.map((key) => (
                     <CardButton
                       key={key.label}
@@ -289,10 +290,10 @@ function ReadOnlyScreenQuestionCard({
               ) : question?.yesNo ? (
                 <>
                   <CardButton tone="primary" data-yesno="yes" onClick={() => send(keysForYesNo(true))}>
-                    Yes
+                    {t('Yes')}
                   </CardButton>
                   <CardButton tone="secondary" data-yesno="no" onClick={() => send(keysForYesNo(false))}>
-                    No
+                    {t('No')}
                   </CardButton>
                 </>
               ) : undefined
@@ -300,7 +301,7 @@ function ReadOnlyScreenQuestionCard({
             more={
               onOpenTerminal ? (
                 <CardButton tone="plain" onClick={onOpenTerminal}>
-                  Open Terminal
+                  {t('Open Terminal')}
                 </CardButton>
               ) : undefined
             }

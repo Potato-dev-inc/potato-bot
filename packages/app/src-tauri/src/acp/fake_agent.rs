@@ -131,6 +131,20 @@ impl Shared {
         self.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
     }
 
+    /// `mode_option=<mode>`: the settings have a `mode` too, starting there.
+    fn with_mode(&self, mut options: Value, set: Option<&str>) -> Value {
+        let Some(start) = self.opts.values.get("mode_option") else { return options };
+        let file = self.store.join("mode-now");
+        if let Some(set) = set {
+            let _ = std::fs::write(&file, set);
+        }
+        let now = std::fs::read_to_string(&file).unwrap_or_else(|_| start.clone());
+        options.as_array_mut().expect("a list").push(json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": now,
+            // the modes of the installed Claude adapter (0.74.0)
+            "options": (["default", "acceptEdits", "plan", "auto", "bypassPermissions"].map(|m| json!({"value": m, "name": m})))}));
+        options
+    }
+
     fn fail(&self, id: &Value, code: i64, message: &str) {
         self.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}));
     }
@@ -263,7 +277,7 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
             if shared.opts.flag("grandchild", false) {
                 spawn_grandchild(&shared.store);
             }
-            let mut answer = json!({"sessionId": session_id, "configOptions": config_options("a")});
+            let mut answer = json!({"sessionId": session_id, "configOptions": shared.with_mode(config_options("a"), None)});
             if let Some(mode) = shared.opts.values.get("modes") {
                 answer["modes"] = json!({"currentModeId": mode, "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]});
             }
@@ -289,14 +303,22 @@ fn handle_request(shared: &Arc<Shared>, method: &str, id: &Value, params: Value)
             }
             if method == "session/load" {
                 shared.update(&session_id, json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier question"}}));
+                // `load_dies_once`: the adapter dies with half a replay sent.
+                let marker = shared.store.join("load-died");
+                if shared.opts.flag("load_dies_once", false) && !marker.exists() {
+                    let _ = std::fs::write(&marker, "x");
+                    std::thread::sleep(Duration::from_millis(100));
+                    std::process::exit(1);
+                }
                 shared.chunk(&session_id, "earlier answer");
                 shared.update(&session_id, json!({"sessionUpdate": "tool_call", "toolCallId": "old-tool", "title": "Old tool", "kind": "read", "status": "in_progress"}));
             }
-            shared.reply(id, json!({"configOptions": config_options("a")}));
+            shared.reply(id, json!({"configOptions": shared.with_mode(config_options("a"), None)}));
         }
         "session/set_config_option" => {
             let value = params.get("value").and_then(Value::as_str).unwrap_or("a").to_string();
-            let mut options = config_options(&value);
+            let is_mode = params.get("configId").and_then(Value::as_str) == Some("mode");
+            let mut options = shared.with_mode(config_options(if is_mode { "a" } else { &value }), is_mode.then_some(value.as_str()));
             if let (Some(mode), Some(list)) = (shared.opts.values.get("mode_in_answer"), options.as_array_mut()) {
                 list.push(json!({"id": "mode", "category": "mode", "currentValue": mode, "options": []}));
             }
@@ -367,6 +389,8 @@ fn run_prompt_inner(shared: &Arc<Shared>, id: &Value, params: &Value) {
             }
             done("end_turn");
         }
+        // a login that ran out in the middle of a session (Claude answers the prompt with this)
+        "expired" => shared.fail(id, -32000, "Authentication required"),
         "flood" => {
             for n in 0..count {
                 shared.chunk(&session_id, &format!("{n},"));
@@ -447,6 +471,10 @@ fn run_prompt_inner(shared: &Arc<Shared>, id: &Value, params: &Value) {
                 options.push(json!({"optionId": "allow_once", "name": "Reject", "kind": "reject_once"}));
             } else if !shared.opts.flag("allow_only", false) {
                 options.push(json!({"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}));
+            }
+            // `perm_ids=a,b`: these options instead, as a real adapter names them
+            if let Some(ids) = shared.opts.values.get("perm_ids") {
+                options = ids.split(',').map(|id| json!({"optionId": id, "name": id, "kind": if id == "reject" { "reject_once" } else { "allow_always" }})).collect();
             }
             let rx = shared.ask(
                 ask_id,

@@ -17,6 +17,23 @@ const NOT_INSTALLED: &str = "This agent is not installed on this computer.";
 
 /// `Ok` when a companion can run on `agent_type` in `folder`; otherwise the reason in plain words.
 pub fn agent_ok(agent_type: &str, folder: &str) -> Result<(), &'static str> {
+    agent_ok_with(agent_type, folder, |id| tui::profile_for(id).is_installed())
+}
+
+fn agent_ok_with(agent_type: &str, folder: &str, installed: impl Fn(&str) -> bool) -> Result<(), &'static str> {
+    agent_known(agent_type)?;
+    // said at once: a terminal opened for a program that is not there waits for good
+    if !installed(agent_type) {
+        return Err(NOT_INSTALLED);
+    }
+    match tui::profile_for(agent_type).spawn_gate(folder) {
+        Ok(_) => Ok(()),
+        Err(gate) => Err(reason_for_code(gate.code)),
+    }
+}
+
+/// Whether a companion can have this agent at all, installed or not.
+pub fn agent_known(agent_type: &str) -> Result<(), &'static str> {
     if agent_type.trim().is_empty() {
         return Err(CHAT_CANNOT);
     }
@@ -32,10 +49,7 @@ pub fn agent_ok(agent_type: &str, folder: &str) -> Result<(), &'static str> {
     if features.kind != Kind::Cli || !features.dispatchable {
         return Err(CHAT_CANNOT);
     }
-    match profile.spawn_gate(folder) {
-        Ok(_) => Ok(()),
-        Err(gate) => Err(reason_for_code(gate.code)),
-    }
+    Ok(())
 }
 
 /// The plain reason for a spawn-gate or definition error code.
@@ -67,6 +81,11 @@ mod tests {
     fn unknown_agent_gets_the_chat_reason() {
         assert_eq!(agent_ok("no-such-agent-xyz", "C:\\x"), Err(CHAT_CANNOT));
         assert_eq!(agent_ok("  ", "C:\\x"), Err(CHAT_CANNOT));
+    }
+
+    #[test]
+    fn a_missing_program_is_said_before_any_terminal_opens() {
+        assert_eq!(agent_ok_with("claude", "C:\\x", |_| false), Err(NOT_INSTALLED));
     }
 
     #[test]

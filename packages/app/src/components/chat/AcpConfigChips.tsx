@@ -1,6 +1,7 @@
 // The agent's own settings (model, mode, effort) as a row of small selects above the message box of a chat session. One
 // select per setting the agent offers; the row is not drawn when it offers none. Settings change between turns, so the
 // selects are switched off while the agent works (and when the conversation is open in a terminal).
+import { t } from '../../lib/i18n';
 import { useEffect, useState } from 'react';
 import { ModelChip } from './ModelChip';
 import { chipsDisabled, configChips, errorSentence, tauriAcpChatApi, type AcpChatApi, type AcpChatState } from '../../lib/acpChat';
@@ -31,7 +32,7 @@ export function AcpConfigChips({ paneId, state, botId, api = tauriAcpChatApi }: 
   };
   return (
     <div className="ck-acp-chips" data-testid="acp-chips">
-      <div className="ck-acp-chips-row" role="group" aria-label="Chat settings">
+      <div className="ck-acp-chips-row" role="group" aria-label={t('Chat settings')}>
         {chips.map((chip) =>
           chip.category === 'model' && state?.agent && api.models ? (
             <ModelChip key={chip.id} paneId={paneId} agent={state.agent} optionId={chip.id} current={picked[chip.id] ?? chip.value} botId={botId} disabled={off} api={api} />

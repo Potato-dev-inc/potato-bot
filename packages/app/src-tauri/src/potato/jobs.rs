@@ -470,7 +470,7 @@ pub fn stop_note(name: &str, why: &str, job: &Job) -> String {
         reason::ACTION_LIMIT => format!("{name}'s job stopped: today's computer actions are used up. Raise the limit in Settings or wait until tomorrow."),
         reason::PAUSED => format!("{name}'s job was stopped because bots were paused."),
         reason::STOPPED_BY_YOU => format!("{name}'s job was stopped."),
-        _ => format!("{name}'s job stopped: the brain could not start."),
+        _ => format!("{name}'s job stopped: {name} could not start."),
     };
     match steps {
         0 => head,

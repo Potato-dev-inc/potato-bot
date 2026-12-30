@@ -51,7 +51,7 @@ const calls = (method: string) => fake.calls.filter((c) => c.method === method);
 describe('Settings > Potato Bot', () => {
   it('shows every row, in the order of the spec, with the exact copy', async () => {
     await mount();
-    expect([...m.host.querySelectorAll('[data-row]')].map((el) => el.getAttribute('data-row'))).toEqual(['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs', 'potato-pc-agents-labs']);
+    expect([...m.host.querySelectorAll('[data-row]')].map((el) => el.getAttribute('data-row'))).toEqual(['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs']);
     for (const text of ['Potato Bot', 'Models and fallbacks', 'DeepSeek key', 'Check key', 'Default persona', 'Daily limit', 'Usage']) {
       expect(hasText(m.host, text), text).toBe(true);
     }
@@ -63,9 +63,16 @@ describe('Settings > Potato Bot', () => {
   it('shows every Labs switch this section declares', async () => {
     const { default: source } = await import('./PotatoSection.tsx?raw');
     const declared = [...source.matchAll(/id: '(potato-[a-z-]+-labs)'/g)].map((found) => found[1]);
-    expect(declared).toContain('potato-pc-agents-labs');
+    expect(declared).toContain('potato-duet-labs');
     const shown = makePotatoRows(fake, api).map((row) => row.id);
     expect(declared.filter((id) => !shown.includes(id))).toEqual([]);
+  });
+
+  it('shows the DeepSeek key field when DeepSeek is only a backup', async () => {
+    const found = await fake.settingsGet();
+    fake.settingsGet = async () => ({ ...found, brain: 'anthropic_plan', fallbacks: ['deepseek'] });
+    await mount();
+    expect(m.host.querySelector('[data-row="potato-key"] [data-testid="key-state"]')).not.toBeNull();
   });
 
   it('shows the key as set with its last 4 characters and never the value', async () => {

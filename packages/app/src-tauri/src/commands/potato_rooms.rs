@@ -140,6 +140,9 @@ pub async fn potato_room_create(app: AppHandle, name: String, bot_ids: Vec<Strin
 
 /// Makes a group (no instructions, default folder and mode) and tells the windows. Shared with the job handoff.
 pub(crate) fn create_room(s: &Service, root: &Path, name: &str, bot_ids: &[String]) -> Result<Room, String> {
+    if let Some(why) = s.unattended_refusal(bot_ids) {
+        return Err(why);
+    }
     let lock = rstore::rooms_lock();
     let (name, bot_ids) = rstore::validate(name, bot_ids, &known_bots(root)?).map_err(wire)?;
     let mut rooms = rstore::load_rooms(root).map_err(wire)?;
@@ -177,6 +180,9 @@ pub async fn potato_room_rename(app: AppHandle, room_id: String, name: String) -
 #[tauri::command]
 pub async fn potato_room_set_bots(app: AppHandle, room_id: String, bot_ids: Vec<String>) -> Result<RoomView, String> {
     run(&app, move |s| {
+        if let Some(why) = s.unattended_refusal(&bot_ids) {
+            return Err(why);
+        }
         let root = live::root();
         let lock = rstore::rooms_lock();
         let mut rooms = rstore::load_rooms(&root).map_err(wire)?;
@@ -199,6 +205,9 @@ pub async fn potato_room_set_bots(app: AppHandle, room_id: String, bot_ids: Vec<
 #[allow(clippy::too_many_arguments)]
 pub async fn potato_room_set_settings(app: AppHandle, room_id: String, instructions: String, folder: String, mode: String, off_bots: Vec<String>, name: Option<String>, bot_ids: Option<Vec<String>>) -> Result<RoomView, String> {
     run(&app, move |s| {
+        if let Some(why) = bot_ids.as_deref().and_then(|b| s.unattended_refusal(b)) {
+            return Err(why);
+        }
         let root = live::root();
         let lock = rstore::rooms_lock();
         let mut rooms = rstore::load_rooms(&root).map_err(wire)?;

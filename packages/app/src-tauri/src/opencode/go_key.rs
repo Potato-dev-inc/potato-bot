@@ -121,5 +121,10 @@ pub fn check_key_at(url: &str, key: &str) -> Result<(), String> {
 
 /// `check_key_at` for the real service.
 pub fn check_key(key: &str) -> Result<(), String> {
+    // Debug builds only: a test can point the check at a local stand-in.
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("POTATO_GO_MODELS_URL") {
+        return check_key_at(url.trim(), key);
+    }
     check_key_at(MODELS_URL, key)
 }

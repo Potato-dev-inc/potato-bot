@@ -180,6 +180,20 @@ test("the plan provider maps a sign-in failure and a plan limit to coded errors"
   await assert.rejects(signedOut.chat({ messages: [{ role: "user", content: "x" }] }), (e: unknown) => e instanceof CodedError && e.code === "PROVIDER_AUTH");
   const limited = new ClaudePlanProvider({ model: "haiku", ...fakeProgram({ is_error: true, result: "You've hit your limit", api_error_status: 429 }) });
   await assert.rejects(limited.chat({ messages: [{ role: "user", content: "x" }] }), (e: unknown) => e instanceof CodedError && e.code === "PROVIDER_LIMIT");
+  // The plan's own windows, and a signed-out program that sends no status.
+  for (const [result, code] of [
+    ["You've hit your session limit · resets 5pm", "PROVIDER_LIMIT"],
+    ["You've hit your weekly limit · resets Mon 9am", "PROVIDER_LIMIT"],
+    ["Claude AI usage limit reached|1767225600", "PROVIDER_LIMIT"],
+    ["Invalid API key · Please run /login", "PROVIDER_AUTH"],
+    ["OAuth token has expired · Please run /login", "PROVIDER_AUTH"],
+  ] as const) {
+    const provider = new ClaudePlanProvider({ model: "haiku", ...fakeProgram({ is_error: true, result }) });
+    await assert.rejects(provider.chat({ messages: [{ role: "user", content: "x" }] }), (e: unknown) => e instanceof CodedError && e.code === code, result);
+  }
+  // What the program (2.1) really prints for `-p` with no sign-in: no status number.
+  const real = new ClaudePlanProvider({ model: "haiku", ...fakeProgram({ type: "result", subtype: "success", is_error: true, api_error_status: null, api_error: "no_credential", terminal_reason: "api_error", result: "Not logged in · Please run /login", modelUsage: {} }) });
+  await assert.rejects(real.chat({ messages: [{ role: "user", content: "x" }] }), (e: unknown) => e instanceof CodedError && e.code === "PROVIDER_AUTH");
   const missing = new ClaudePlanProvider({ model: "haiku", command: join(tmpdir(), "no-such-claude-program") });
   await assert.rejects(missing.chat({ messages: [{ role: "user", content: "x" }] }), (e: unknown) => e instanceof CodedError && e.code === "PROVIDER_AUTH");
 });

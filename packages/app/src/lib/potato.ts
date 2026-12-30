@@ -33,6 +33,19 @@ export const GET_KEY_URL = 'https://platform.deepseek.com/api_keys';
 
 export type BrainKind = 'deepseek' | 'go' | 'agents' | 'custom' | 'acp' | 'anthropic' | 'anthropic_plan';
 
+/** `lastError` of a plan brain (Claude, OpenCode Go): the plan is used up, or nobody is signed in to it. */
+export const PLAN_LIMIT = 'plan_limit';
+export const PLAN_SIGNED_OUT = 'plan_signed_out';
+
+/** What `potato_go_plan_state` answers without using the network. Never any part of a key. */
+export interface GoPlanState {
+  installed: boolean;
+  /** Where the key would come from: a pasted one wins, else OpenCode's own sign-in. Null: there is none. */
+  source: 'pasted' | 'opencode' | null;
+  /** A pasted key that already passed the check. */
+  checkedOk: boolean;
+}
+
 export interface MoodNow {
   mood: string;
   intensity: number;
@@ -51,6 +64,8 @@ export interface PotatoBotView {
   archived?: boolean;
   /** The last error code the brain reported and that nothing has cleared since. */
   lastError: string | null;
+  /** The brain that failed with `lastError`, when it is known. */
+  errorBrain?: BrainKind | null;
   typing: boolean;
   /** The live step list of the turn running now (or the one that just ended). Absent or null: just the thinking row. */
   work?: WorkRunView | null;
@@ -87,6 +102,8 @@ export interface PotatoSettings {
   custom?: { baseUrl: string; model: string };
   /** The model of the Go brain (an id from the plan). Missing or empty: the brain's default. */
   goModel?: string;
+  /** "Finish setting up" was hidden. */
+  finishHidden?: boolean;
   /** The Claude tier both Claude brains use: sonnet, haiku or opus. Missing or empty: Sonnet. */
   anthropicModel?: string;
   /** Read replies aloud: the system voice, its speed, and the bots that read their replies. Missing: the defaults. */
@@ -107,7 +124,8 @@ export interface PotatoState {
   /** The Labs switch `potato_bot_enabled`. Off: no row, no palette entry, no page. */
   enabled: boolean;
   settings: PotatoSettings;
-  key: { set: boolean; last4: string | null };
+  /** The DeepSeek key. `checkedOk`: it passed Check key and nothing has rejected it since. */
+  key: { set: boolean; last4: string | null; checkedOk?: boolean };
   node: { ready: boolean; found: string | null };
   bots: PotatoBotView[];
 }
@@ -242,6 +260,8 @@ export interface PotatoMessage {
   from: { kind: FromKind; name?: string };
   kind: MessageKind;
   text: string;
+  /** Sent in the middle of a turn (a note, or a reply cut short): not the answer to your line. */
+  mid?: boolean;
   mood?: string;
   requestId?: string;
   /** A helper card: the folder name the bot asked for (a name only). */
@@ -340,6 +360,8 @@ export interface PotatoTransport {
   state(): Promise<PotatoState>;
   messages(botId: string, limit?: number): Promise<PotatoMessage[]>;
   send(botId: string, text: string): Promise<SendOutcome>;
+  /** The person's last unanswered line goes to the brain again; it is not saved a second time. */
+  retry(botId: string): Promise<SendOutcome>;
   addBot(botId: string): Promise<PotatoBot>;
   setPersona(botId: string, pack: TalkPersona): Promise<PotatoBot>;
   startBot(botId: string): Promise<void>;
@@ -402,6 +424,8 @@ export interface PotatoTransport {
   checkKey(): Promise<string>;
   /** Settings > Check key for the Go plan key: asks the plan's model list. Answers "Works." or rejects with one plain sentence. */
   checkGoKey(): Promise<string>;
+  /** Whether there is an OpenCode Go key or sign-in to check. No network. */
+  goPlanState(): Promise<GoPlanState>;
   /** The files the bots made or received: the Artifacts page and "Save as file" in a thread. */
   artifacts: ArtifactTransport;
   /** `potato://changed`: something about this bot changed (`null`: the Labs switch moved). */
@@ -411,7 +435,7 @@ export interface PotatoTransport {
 /** `CODE: A plain sentence.` from a Tauri command, shown as the sentence only. */
 export function plainError(error: unknown, fallback: string): string {
   const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  const text = raw.replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, '').trim();
+  const text = raw.replace(/^(?:[A-Z][A-Z0-9_]{2,}:\s*)+/, '').trim();
   return t(text || fallback);
 }
 
@@ -419,6 +443,7 @@ export const tauriPotatoTransport: PotatoTransport = {
   state: () => invoke<PotatoState>('potato_state'),
   messages: (botId, limit) => invoke<PotatoMessage[]>('potato_messages', { botId, limit: limit ?? null }),
   send: (botId, text) => invoke<SendOutcome>('potato_send', { botId, text }),
+  retry: (botId) => invoke<SendOutcome>('potato_retry', { botId }),
   addBot: (botId) => invoke<PotatoBot>('potato_bot_add', { botId }),
   setPersona: (botId, pack) => invoke<PotatoBot>('potato_set_persona', { botId, pack }),
   startBot: (botId) => invoke<void>('potato_bot_start', { botId }),
@@ -454,6 +479,7 @@ export const tauriPotatoTransport: PotatoTransport = {
   settingsSet: (settings) => invoke<PotatoSettings>('potato_settings_set', { settings }),
   checkKey: () => invoke<string>('potato_check_key'),
   checkGoKey: () => invoke<string>('potato_check_go_key'),
+  goPlanState: () => invoke<GoPlanState>('potato_go_plan_state'),
   artifacts: tauriArtifactTransport,
   onChanged: (cb) => {
     if (!isTauri()) return Promise.resolve((() => {}) as UnlistenFn);
@@ -466,7 +492,7 @@ export const tauriPotatoTransport: PotatoTransport = {
 /** The ids stay `fish` / `potato` / `pro`; the display names are read through the current language. */
 export const PERSONA_LABEL: Record<TalkPersona, string> = localized({ fish: 'Fish', potato: 'Potato', pro: 'Professional' });
 
-export const BRAIN_LABEL: Record<BrainKind, string> = { deepseek: 'DeepSeek', go: 'OpenCode Go', agents: 'My TUI agent', custom: 'API provider', acp: 'Agent in its computer', anthropic: 'Claude (API key)', anthropic_plan: 'Claude (my plan)' };
+export const BRAIN_LABEL: Record<BrainKind, string> = { deepseek: 'DeepSeek', go: 'OpenCode Go', agents: 'Agent on this PC', custom: 'API provider', acp: 'Agent in its computer', anthropic: 'Claude (API key)', anthropic_plan: 'Claude (my plan)' };
 
 export function brainLabel(kind: BrainKind): string {
   return t(BRAIN_LABEL[kind] ?? BRAIN_LABEL.deepseek);
@@ -511,37 +537,48 @@ export function moodLine(mood: MoodNow): string {
 
 export const COPY = {
   get emptyList() {
-    return t('No bots yet. Make one to start chatting.');
+    return t('No helpers yet. Make one to start chatting.');
   },
   composer: (name: string) => t('Message {name}', { name }),
   composerNoKey: (name: string) => t('Add your AI key first, then say hello to {name}', { name }),
   typing: (name: string) => t('{name} is typing…', { name }),
   limit: (name: string, cents: number) => t("{name} has used today's limit ({amount}). Raise it in Settings or wait until tomorrow.", { name, amount: dollars(cents) }),
-  stopped: (name: string) => t("{name}'s brain stopped.", { name }),
+  stopped: (name: string) => t('{name} stopped.', { name }),
   noKey: (name: string) => t('{name} needs an AI key to reply. Add one to start chatting.', { name }),
   get needsNode() {
     return t("Potato Bot's built-in Node.js is missing, so the bot cannot start. Reinstall Potato Bot (or install Node.js 20 or newer), then press Check again.");
   },
   get agentsOnly() {
-    return t('Mood and personas need the DeepSeek or OpenCode Go brain.');
+    return t('Mood and personas need DeepSeek or OpenCode Go.');
   },
   get needsAgent() {
-    return t("This brain is not ready yet. Open Advanced and check its agent.");
+    return t('This is not ready yet. Open Advanced and check its agent.');
   },
   get missingProgram() {
-    return t("Potato Bot's brain is missing from this install. Reinstall Potato Bot to get it back.");
+    return t('A part of Potato Bot is missing from this install. Reinstall Potato Bot to get it back.');
   },
 };
+
+/** `lastError` of a line the person stopped: a way back, not a problem. */
+export const STOPPED_BY_PERSON = 'stopped';
 
 /** The sentence for the last error code the brain reported, or null when it is not worth a card. */
 export function errorSentence(name: string, code: string | null): string | null {
   switch (code) {
     case 'PROVIDER_AUTH':
       return t('{name} could not use the AI key. Check it in Settings.', { name });
+    // The plan cards (PlanStopCard) say which plan; these lines are what is left once the bot uses another brain.
     case 'PROVIDER_LIMIT':
+    case PLAN_LIMIT:
       return t('The model is out of balance or too busy. Try again later.');
+    case PLAN_SIGNED_OUT:
+      return t('{name} is signed out of its AI plan. Sign in again, then try again.', { name });
     case 'PROVIDER_DOWN':
       return t('The model is not answering right now. Try again in a minute.');
+    case 'unanswered':
+      return t('This was not answered.');
+    case STOPPED_BY_PERSON:
+      return t('You stopped this.');
     case 'JOB_STOPPED':
       // The app's own code for a turn that died after doing work (the brain's cause is in the log): the work is kept.
       return t("{name}'s job stopped on an error. Say continue and {name} will pick it up.", { name });
@@ -551,7 +588,7 @@ export function errorSentence(name: string, code: string | null): string | null 
       return t("{name}'s persona text is too long.", { name });
     case 'SURFACE_AUTH':
     case 'INTERNAL':
-      return t("Something went wrong inside {name}'s brain.", { name });
+      return t('Something went wrong while {name} was thinking.', { name });
     default:
       return null;
   }
@@ -586,6 +623,8 @@ export interface FakePotatoSeed {
   /** What Check key answers: a sentence, or throws one. */
   keyCheck?: () => string;
   goKeyCheck?: () => string;
+  /** What `goPlanState` answers. Default: OpenCode is not there. */
+  goPlan?: Partial<GoPlanState>;
   /** The job each bot has (`job`). Default: none. */
   jobs?: Record<string, PotatoJob | null>;
   /** The files each bot's job changed (`jobFiles`). Default: none. */
@@ -676,6 +715,14 @@ export function fakePotatoTransport(seed: FakePotatoSeed = {}): FakePotatoTransp
         bot.lastAt = saved.at;
         emit(botId);
         return { id: saved.id, state: bot.brainState, delivered: true, ...seed.outcome };
+      }),
+    retry: (botId) =>
+      log('retry', [botId], () => {
+        const bot = find(botId);
+        const last = [...thread(botId)].reverse().find((m) => m.from.kind === 'you');
+        if (!last) throw new Error('There is nothing to try again.');
+        emit(botId);
+        return { id: last.id, state: bot.brainState, delivered: true, ...seed.outcome };
       }),
     addBot: (botId) =>
       log('addBot', [botId], () => {
@@ -866,6 +913,7 @@ export function fakePotatoTransport(seed: FakePotatoSeed = {}): FakePotatoTransp
       }),
     checkKey: () => log('checkKey', [], () => (seed.keyCheck ? seed.keyCheck() : 'Works.')),
     checkGoKey: () => log('checkGoKey', [], () => (seed.goKeyCheck ? seed.goKeyCheck() : 'Works.')),
+    goPlanState: () => log('goPlanState', [], () => ({ installed: false, source: null, checkedOk: false, ...seed.goPlan })),
     onChanged: (cb) => {
       listeners.add(cb);
       return Promise.resolve((() => listeners.delete(cb)) as UnlistenFn);

@@ -75,7 +75,7 @@ export function AdvancedBot({ bot, transport, onChanged, onNotify, companion, co
           ),
       });
     } catch (e) {
-      setError(plainError(e, t('Could not delete the bot.')));
+      setError(plainError(e, t('Could not delete the helper.')));
     } finally {
       setDeleting(false);
     }

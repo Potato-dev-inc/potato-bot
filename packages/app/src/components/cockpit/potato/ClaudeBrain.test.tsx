@@ -77,7 +77,7 @@ describe('Claude brains', () => {
       await vi.advanceTimersByTimeAsync(3100);
     });
     vi.useRealTimers();
-    expect(host.textContent).toContain('Signed in. This bot uses your Claude plan.');
+    expect(host.textContent).toContain('Signed in. This helper uses your Claude plan.');
   });
 
   it('says plainly when the program is missing, and offers only Check again', async () => {

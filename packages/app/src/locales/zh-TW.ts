@@ -5,6 +5,7 @@ import { ZH_TW_POTATO_CHAT } from './zh-TW.potato-chat';
 import { ZH_TW_POTATO_COMPUTER } from './zh-TW.potato-computer';
 import { ZH_TW_POTATO_MORE } from './zh-TW.potato-more';
 import { ZH_TW_POTATO_TEMPLATES } from './zh-TW.potato-templates';
+import { ZH_TW_POTATO_WELCOME } from './zh-TW.potato-welcome';
 import { ZH_TW_POTATO_WORKFLOWS } from './zh-TW.potato-workflows';
 import { ZH_TW_PHONE_DISCORD } from './zh-TW.phone-discord';
 import { ZH_TW_POTATO_SANDBOX } from './zh-TW.potato-sandbox';
@@ -30,6 +31,7 @@ export const ZH_TW: Readonly<Record<string, string>> = {
   ...ZH_TW_POTATO_COMPUTER,
   ...ZH_TW_POTATO_MORE,
   ...ZH_TW_POTATO_TEMPLATES,
+  ...ZH_TW_POTATO_WELCOME,
   ...ZH_TW_POTATO_WORKFLOWS,
   ...ZH_TW_POTATO_SANDBOX,
   ...ZH_TW_PHONE_DISCORD,

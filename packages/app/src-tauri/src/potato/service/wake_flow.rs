@@ -731,13 +731,13 @@ impl Service {
             return false;
         }
         let alone = self.inner.lock().bots.get(bot).and_then(|rt| rt.session.as_ref()).is_some_and(|s| s.in_flight.keys().all(|k| *k == id));
-        if untouched && alone && !job_stopped(code, steps) && self.fall_back(bot, now, code, Some(&id)) {
+        if untouched && alone && !job_stopped(code, steps) && self.fall_back(bot, now, code, Some(&id), steps) {
             return true;
         }
         let Some(wake) = self.end_wake(bot, &id) else { return false };
         if matches!(code, ErrorCode::ProviderAuth | ErrorCode::ProviderLimit) {
             if let Some(rt) = self.inner.lock().bots.get_mut(bot) {
-                rt.last_error = Some(code);
+                rt.set_error(code, steps, None);
             }
         }
         self.settle_wake(bot, wake, None, now);

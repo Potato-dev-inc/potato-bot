@@ -2,6 +2,7 @@
 // notice); the buttons are chosen here by the reason: Retry (nothing came back, or it went wrong), Sign in (probably
 // signed out) and Keep going with <other agent> (usage limit). Only the newest turn gets buttons: an old turn is
 // history. A button the pane cannot honour (no message box, no other agent set up) is simply not drawn.
+import { t } from '../../lib/i18n';
 import { useState } from 'react';
 import type { TurnEnding } from '../../lib/sessionChatModel';
 
@@ -35,7 +36,7 @@ export function TurnEndingButtons({ ending, actions }: { ending: TurnEnding; act
     setBusy(true);
     setNote(null);
     job()
-      .then(setNote, () => setNote('That did not work. Try again.'))
+      .then(setNote, () => setNote(t('That did not work. Try again.')))
       .finally(() => setBusy(false));
   };
 
@@ -47,17 +48,17 @@ export function TurnEndingButtons({ ending, actions }: { ending: TurnEnding; act
           <span aria-hidden="true">·</span>{' '}
           {button === 'retry' && (
             <button type="button" className="ck-chat-link" data-ending-action="retry" disabled={busy} onClick={() => run(actions.onRetry!)}>
-              {busy ? 'Sending…' : 'Retry'}
+              {busy ? t('Sending…') : t('Retry')}
             </button>
           )}
           {button === 'signIn' && (
             <button type="button" className="ck-chat-link" data-ending-action="sign-in" onClick={() => actions.onSignIn!()}>
-              Sign in
+              {t('Sign in')}
             </button>
           )}
           {button === 'keepGoing' && (
             <button type="button" className="ck-chat-link" data-ending-action="keep-going" disabled={busy} onClick={() => run(actions.keepGoing!.run)}>
-              {busy ? 'Starting…' : `Keep going with ${actions.keepGoing!.label}`}
+              {busy ? t('Starting…') : t('Keep going with {agent}', { agent: actions.keepGoing!.label })}
             </button>
           )}
         </span>

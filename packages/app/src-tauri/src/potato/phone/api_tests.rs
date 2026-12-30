@@ -101,6 +101,18 @@ fn a_chat_has_history_open_cards_and_no_internal_fields() {
 }
 
 #[test]
+fn a_phone_cannot_be_the_first_to_start_an_agent_of_this_pc() {
+    let (rig, k, token) = setup("phone-pc-first");
+    let pc = crate::potato::acp_host_tests::on_this_pc(&rig, "modes=default");
+    std::fs::remove_dir_all(rig.root.join("acp-brains").join("started")).unwrap();
+    for (path, body) in [("/api/bots/nimbus/send", json!({"text": "hi"})), ("/api/bots/nimbus/retry", json!({}))] {
+        let (status, v) = post(&k, &token, path, body);
+        assert_eq!((status, v["error"].as_str()), (409, Some("open_on_pc")), "{path}: {v}");
+    }
+    assert_eq!(pc.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
 fn sending_a_message_saves_it_and_says_delivered() {
     let (rig, k, token) = setup("phone-send");
     let (status, v) = post(&k, &token, "/api/bots/nimbus/send", json!({"text": "How is it going?"}));
@@ -441,4 +453,14 @@ fn a_save_workflow_card_cannot_be_saved_from_the_phone() {
     assert_eq!(v["error"], "pc_only");
     assert_eq!(cards::open_cards(&rig.root, "nimbus").len(), 1, "still waiting for the PC");
     assert_eq!(post(&k, &token, &path, json!({"answer": "1"})).0, 200, "Not now is fine");
+}
+
+#[test]
+fn the_phones_try_again_goes_through_the_same_decision_as_the_desktop() {
+    let (rig, k, token) = setup("phone-retry");
+    let sent = rig.svc.send("nimbus", "pay the bill").unwrap();
+    rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_LIMIT","steps":3,"conversationId":DM,"inReplyTo":sent.id})]);
+    let (status, v) = post(&k, &token, "/api/bots/nimbus/retry", json!({}));
+    assert_eq!(status, 200, "{v}");
+    assert!(rig.notes().iter().any(|n| n == "Checking what was already done, then going on."), "{:?}", rig.notes());
 }

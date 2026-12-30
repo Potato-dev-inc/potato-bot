@@ -41,6 +41,8 @@ let cursor = 0;
 let counter = 0;
 let failures = 0;
 const helpers = new Map();
+// Like the real channel: a send id is taken once (this brain never fails a turn, so it never forgets one).
+const seen = new Set();
 // "computer:" sends waiting for their sandbox_result
 const calls = new Map();
 
@@ -82,6 +84,8 @@ async function handle(item) {
   }
 
   if (item.type === "send") {
+    if (seen.has(item.id)) return;
+    seen.add(item.id);
     const text = String(item.text ?? "");
     if (text.trim() === "crash") process.exit(1);
     const conversationId = String(item.conversationId);

@@ -73,6 +73,7 @@ pub fn pause(root: &Path, service: Option<&Service>, computer_asleep: bool, grac
     if let Some(service) = service {
         // A job ends with Pause all; quitting the app (a plain stop_all) leaves it running to resume.
         service.stop_jobs(super::jobs::reason::PAUSED);
+        service.mark_all_stopped();
         service.stop_all(grace);
     }
     hold

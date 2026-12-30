@@ -45,6 +45,7 @@ pub fn secret_set(name: String, value: String) -> Result<(), String> {
     }
     let b = secrets::backend();
     b.set(&name, value)?;
+    forget_key_check(&name);
     match b.get(&name)? {
         Some(back) if back == value => Ok(()),
         _ => Err("the credential store did not keep the key".into()),
@@ -61,7 +62,16 @@ pub fn secret_get_masked(name: String) -> Result<SecretMask, String> {
 #[tauri::command]
 pub fn secret_delete(name: String) -> Result<(), String> {
     guard(&name)?;
-    secrets::backend().delete(&name)
+    secrets::backend().delete(&name)?;
+    forget_key_check(&name);
+    Ok(())
+}
+
+/// A key that changed has to be checked again before the bot's screens call it good.
+fn forget_key_check(name: &str) {
+    if let Some(service) = crate::potato::live::service() {
+        service.forget_key_check(name);
+    }
 }
 
 /// INTERNAL: the only command that returns a raw key. The sidebar's API orchestrator runs its LLM

@@ -9,14 +9,14 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 describe('copy', () => {
   it('has the exact sentences of the spec', () => {
-    expect(COPY.emptyList).toBe('No bots yet. Make one to start chatting.');
+    expect(COPY.emptyList).toBe('No helpers yet. Make one to start chatting.');
     expect(COPY.composer('Fish')).toBe('Message Fish');
     expect(COPY.typing('Fish')).toBe('Fish is typing…');
     expect(COPY.limit('Fish', 50)).toBe("Fish has used today's limit ($0.50). Raise it in Settings or wait until tomorrow.");
-    expect(COPY.stopped('Fish')).toBe("Fish's brain stopped.");
+    expect(COPY.stopped('Fish')).toBe("Fish stopped.");
     expect(COPY.noKey('Fish')).toBe('Fish needs an AI key to reply. Add one to start chatting.');
     expect(COPY.needsNode).toContain('built-in Node.js is missing');
-    expect(COPY.agentsOnly).toBe('Mood and personas need the DeepSeek or OpenCode Go brain.');
+    expect(COPY.agentsOnly).toBe('Mood and personas need DeepSeek or OpenCode Go.');
   });
 
   it('writes cents as dollars, the mood in words, and the brain labels', () => {
@@ -25,7 +25,7 @@ describe('copy', () => {
     expect(moodLine({ mood: 'tsundere', intensity: 1, energy: 72, hunger: 0 })).toBe('Tsundere · energy 72');
     expect(moodWord('hungry')).toBe('Hungry');
     expect(moodWord('sulky')).toBe('Sulky');
-    expect(brainLabel('agents')).toBe('My TUI agent');
+    expect(brainLabel('agents')).toBe('Agent on this PC');
     expect(brainStateWord('ready')).toBe('Running');
   });
 

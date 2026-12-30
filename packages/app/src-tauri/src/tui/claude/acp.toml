@@ -13,6 +13,9 @@ env_allow = ["CLAUDE_CONFIG_DIR"]
 
 # Added to the normal terminal launch: `claude --resume <session id>`.
 resume_command = ["--resume", "{session}"]
+refused_bot_modes = ["bypassPermissions", "auto"]
+refused_bot_options = ["exit-plan-bypass", "exit-plan-clear-bypass", "exit-plan-auto", "exit-plan-clear-auto"]
+asking_mode = "default"
 
 # Claude has a session switch for this: only the tool servers sent in session/new are started
 # (spike 2026-11-01: 4-5 processes instead of the person's whole list).
@@ -40,5 +43,9 @@ sha256 = "9d73d1f0f121fb96cc8badb28c22d5bff02d8582eb2e40360a81c189e1b9422a"
 # program (the person's own installed program is used, see env_which). Sign-in is the agent's normal one, in a
 # terminal pane: this app never reads or copies a credential file.
 [addon]
+# Said before a chat with this agent starts: what it can do without asking. Has a zh-TW entry.
+start_note = "A chat starts in your own Claude Code default mode. In Accept edits mode, whether that is your default or you switch to it, it changes files without asking."
+get_url = "https://docs.anthropic.com/en/docs/claude-code/setup"
+menu_name = "Claude Code"
 size_mb = 59
 signin_hint = "In the terminal that opens, follow the sign-in steps (type /login if it does not ask). Chat uses the same sign-in as the terminal."

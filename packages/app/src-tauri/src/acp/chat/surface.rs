@@ -6,7 +6,7 @@
 //! never the one-line screen of its pane. The request/answer shapes follow the terminal runs' (`status`, `result`,
 //! `prompt`, `pane_id`, a cursor), so a caller does not need two code paths.
 //!
-//! * **Choosing.** `run_agent` takes `lane`: `"acp"` asks for a chat session (the Labs switch still applies), `"terminal"`
+//! * **Choosing.** `run_agent` takes `lane`: `"acp"` asks for a chat session, `"terminal"`
 //!   asks for today's way, and without it the agent's saved choice ("How to run") decides. When the saved choice
 //!   decides and the chat cannot start, the request falls through to the terminal way (the automatic fallback);
 //!   when the caller asked for `"acp"` it gets the error instead.
@@ -57,12 +57,12 @@ pub enum Want {
 }
 
 /// `lane` is the caller's word; `saved` the agent's "How to run".
-pub fn wants(lane: Option<&str>, saved: RunLane, labs_on: bool, has_definition: bool) -> Result<Want, String> {
+pub fn wants(lane: Option<&str>, saved: RunLane, has_definition: bool) -> Result<Want, String> {
     match lane.map(str::trim).filter(|l| !l.is_empty()) {
         Some("acp") => Ok(Want::Chat { fallback: false }),
         Some("terminal") => Ok(Want::Terminal),
         Some(other) => Err(format!("lane must be \"acp\" or \"terminal\", not {other:?}")),
-        None => Ok(if effective_lane(saved, labs_on, has_definition) == RunLane::Acp { Want::Chat { fallback: true } } else { Want::Terminal }),
+        None => Ok(if effective_lane(saved, has_definition) == RunLane::Acp { Want::Chat { fallback: true } } else { Want::Terminal }),
     }
 }
 
@@ -344,7 +344,7 @@ fn run(body: &[u8], query: &str, deps: &StartDeps, session: Option<&str>) -> Opt
     let agent = text_of(&value, "agent_type");
     let saved = agent.as_deref().map(|a| LaneStore::in_app_data().lane_for(a)).unwrap_or_default();
     let has_definition = agent.as_deref().is_some_and(|a| crate::acp::config::find_builtin(a).is_some());
-    let want = match wants(lane.as_deref(), saved, crate::acp::chat_enabled(), has_definition) {
+    let want = match wants(lane.as_deref(), saved, has_definition) {
         Ok(want) => want,
         Err(why) => return Some(Err(err("INVALID_ARGUMENT", why, false))),
     };
@@ -498,14 +498,13 @@ mod tests {
 
     #[test]
     fn the_callers_word_decides_and_otherwise_the_saved_choice() {
-        assert_eq!(wants(Some("acp"), RunLane::Terminal, true, true), Ok(Want::Chat { fallback: false }));
-        assert_eq!(wants(Some("terminal"), RunLane::Acp, true, true), Ok(Want::Terminal));
-        assert_eq!(wants(None, RunLane::Acp, true, true), Ok(Want::Chat { fallback: true }));
-        assert_eq!(wants(None, RunLane::Terminal, true, true), Ok(Want::Terminal));
+        assert_eq!(wants(Some("acp"), RunLane::Terminal, true), Ok(Want::Chat { fallback: false }));
+        assert_eq!(wants(Some("terminal"), RunLane::Acp, true), Ok(Want::Terminal));
+        assert_eq!(wants(None, RunLane::Acp, true), Ok(Want::Chat { fallback: true }));
+        assert_eq!(wants(None, RunLane::Terminal, true), Ok(Want::Terminal));
         // The saved choice needs Labs and a definition; without them it is the terminal.
-        assert_eq!(wants(None, RunLane::Acp, false, true), Ok(Want::Terminal));
-        assert_eq!(wants(None, RunLane::Acp, true, false), Ok(Want::Terminal));
-        assert!(wants(Some("pty"), RunLane::Terminal, true, true).is_err());
+        assert_eq!(wants(None, RunLane::Acp, false), Ok(Want::Terminal));
+        assert!(wants(Some("pty"), RunLane::Terminal, true).is_err());
     }
 
     #[test]

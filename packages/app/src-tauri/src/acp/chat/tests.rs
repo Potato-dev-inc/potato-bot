@@ -209,17 +209,24 @@ fn an_adapter_that_will_not_start_leaves_nothing_behind_and_offers_the_terminal(
 }
 
 #[test]
-fn the_labs_switch_off_starts_nothing() {
-    // The switch is off in the test process unless a test of the settings turned it on; this one needs it off.
-    if crate::acp::chat_enabled() {
-        return;
+fn an_agent_that_is_a_locked_brain_on_this_pc_is_never_started_as_a_chat() {
+    use crate::acp::conversations::{AgentSource, RegisteredAgents};
+    let _serial = crate::tui::registry::test_serial();
+    // a person-made agent of that id (any case), and one under another name whose program it is
+    for (id, command) in [("agy", "pm-no-such-program"), ("myagy", "C:/tools/AGY.exe")] {
+        let text = format!("schema_version = 1\n[agent]\nid = \"{id}\"\nlabel = \"Mine\"\nexperimental = true\n[binary]\nnames = [\"{id}\"]\ninstall_hint = \"none\"\n[tui]\nargv = []\n[acp]\ncommand = \"{command}\"\n");
+        let profile = crate::tui::declarative::build_for_test(&text).expect("a valid definition");
+        crate::tui::registry::registry().add_transient(Arc::new(profile)).expect("registered");
+        for asked in [id.to_string(), id.to_ascii_uppercase()] {
+            let made = (RegisteredAgents.config(&asked), crate::acp::config::find_builtin(&asked));
+            assert!(made.0.is_none() && made.1.is_none(), "{asked} has no chat: create, restore and restart read this");
+        }
+        let registry = Arc::new(Mutex::new(PaneRegistry::new()));
+        let deps = StartDeps { registry: registry.clone(), host: Arc::new(Recorder::default()), env: Arc::new(TestEnv { root: std::env::temp_dir() }), conversations: None };
+        let error = super::start_gated(&deps, StartRequest { agent_id: id.to_ascii_uppercase(), folder: std::env::temp_dir(), explicit: true }).err().expect("refused");
+        assert_eq!(error.code, "ACP_NO_DEFINITION");
+        crate::tui::registry::registry().remove_transient(id);
     }
-    let dir = std::env::temp_dir();
-    let registry = Arc::new(Mutex::new(PaneRegistry::new()));
-    let deps = StartDeps { registry: registry.clone(), host: Arc::new(Recorder::default()), env: Arc::new(TestEnv { root: dir.clone() }), conversations: None };
-    let error = super::start_gated(&deps, StartRequest { agent_id: "codex".into(), folder: dir, explicit: true }).err().expect("refused");
-    assert_eq!(error.code, "ACP_LABS_OFF");
-    assert!(registry.lock().list().is_empty());
 }
 
 #[test]
@@ -724,14 +731,7 @@ fn the_bridge_refuses_a_start_without_what_it_needs_and_offers_the_terminal() {
     assert_eq!((status, body["code"].as_str()), (400, Some("INVALID_ARGUMENT")));
     let (status, body) = super::api::start(&json!({ "agent": "codex" }), &deps).unwrap_err();
     assert_eq!((status, body["code"].as_str()), (400, Some("INVALID_ARGUMENT")));
-    if !crate::acp::chat_enabled() {
-        // Labs off: nothing starts, and the answer says the terminal can run the agent.
-        let (status, body) = super::api::start(&json!({ "agent": "codex", "folder": std::env::temp_dir(), "lane": "acp" }), &deps).unwrap_err();
-        assert_eq!(status, 409);
-        assert_eq!(body["code"], "ACP_LABS_OFF");
-        assert_eq!(body["fallback"], "terminal");
-        assert!(registry.lock().list().is_empty());
-    }
+    assert!(registry.lock().list().is_empty());
 }
 
 #[test]
@@ -995,4 +995,21 @@ fn a_bots_saved_model_starts_the_chat_and_one_that_is_gone_is_a_plain_notice() {
     // The request's model beats the bot's.
     apply_with(&rig.chat, &store, Some("a"), Some("b"));
     assert_eq!(in_use().as_deref(), Some("a"));
+}
+
+#[test]
+fn a_queued_message_does_not_start_a_put_away_chat_again() {
+    let rig = Rig::new("");
+    let outbox = outbox();
+    outbox.send(&rig.id(), "slow").unwrap();
+    assert!(wait_until(10, || rig.items().iter().any(|i| i["kind"] == "assistant")));
+    let queued = outbox.send(&rig.id(), "stream 2").unwrap();
+    crate::pane_outbox::chat::put_away(&outbox, &rig.chat);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(rig.chat.session().snapshot().phase, Phase::Dormant);
+    let kept = outbox.list(&rig.id()).into_iter().find(|m| m.id == queued.id).unwrap();
+    assert_eq!((kept.state, kept.text.as_str()), (State::Failed, "stream 2"));
+    // A new press starts it.
+    let pressed = outbox.send(&rig.id(), "stream 1").unwrap();
+    assert!(wait_until(30, || outbox.list(&rig.id()).iter().any(|m| m.id == pressed.id && m.state == State::Sent)));
 }

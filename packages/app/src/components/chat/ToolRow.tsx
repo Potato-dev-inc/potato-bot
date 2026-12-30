@@ -1,5 +1,6 @@
 // One tool call as a row: its name and summary, and its status. Click it to open the detail (ToolDetail). A row read
 // off the screen has no detail to show: only the note that its output is not read.
+import { t } from '../../lib/i18n';
 import { useState } from 'react';
 import type { ToolStep } from '../../lib/sessionChatModel';
 import { ToolDetail } from './ToolDetail';
@@ -44,7 +45,7 @@ export function ToolRow({ step, fromScreen, defaultOpen = false }: ToolRowProps)
       {open &&
         (fromScreen ? (
           <pre className="mt-0.5 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-pm-border bg-pm-panel p-1.5 font-mono text-[11px] text-pm-muted ck-chat-output">
-            Tool output is not read from the screen.
+            {t('Tool output is not read from the screen.')}
           </pre>
         ) : (
           <ToolDetail step={step} />

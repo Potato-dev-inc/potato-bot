@@ -86,7 +86,7 @@ pub const CLAUDE: BrainAgent = BrainAgent {
 /// The hook is a builtin of the shell, so there is no program that could be missing or crash (agy ignores a hook that fails).
 const AGY_LOCK: PcLock = PcLock {
     dir_flag: "--gemini-dir",
-    versions: &["1.5.16"],
+    versions: &["1.5.16", "1.6.5"],
     denial: "tool call denied by pre-tool hook: HOOKDENY",
     project_files: &[".agents", ".agent", "_agents", "_agent", "AGENTS.md", "GEMINI.md"],
     files: &[
@@ -127,6 +127,12 @@ pub fn find(id: &str) -> Option<&'static BrainAgent> {
 
 pub fn ids() -> Vec<&'static str> {
     AGENTS.iter().map(|a| a.id).collect()
+}
+
+/// Whether this is an agent that runs on this PC only as a bot's locked brain, or a definition whose program is one.
+pub fn is_pc_brain(id: &str, command: &str) -> bool {
+    let program = std::path::Path::new(command).file_stem().and_then(|s| s.to_str()).unwrap_or(command);
+    AGENTS.iter().any(|a| a.pc.as_ref().is_some_and(|pc| id.trim().eq_ignore_ascii_case(a.id) || program.eq_ignore_ascii_case(pc.command)))
 }
 
 impl BrainAgent {

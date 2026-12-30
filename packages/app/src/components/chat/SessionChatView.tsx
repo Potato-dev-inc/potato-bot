@@ -3,6 +3,7 @@
 // when the agent has a plan, a thin line marks a notice, and a turn ends with how long it worked. The view mode
 // (Summary, Normal, Verbose) is in the header. The agent's text is Markdown when it comes from the session file;
 // text read off the terminal is shown as it is.
+import { t } from '../../lib/i18n';
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { clearChatJump, turnWithItem, type ChatJump } from '../../lib/chatJump';
 import type { ChatSource, ChatTurn, SessionChatState, TurnStep } from '../../lib/sessionChatModel';
@@ -35,6 +36,8 @@ export interface SessionChatViewProps {
   reason: string | null;
   /** What an empty chat is waiting for, under the waiting line (where the reader looks). */
   waitingFor?: string | null;
+  /** Its agent is stopped: nothing is waited for. */
+  stopped?: boolean;
   /** Where the items are read from. `screen`: the terminal's text (no tool output; text may be cut or wrapped). */
   source?: ChatSource | null;
   turns: ChatTurn[];
@@ -118,7 +121,7 @@ function TextStep({ step, markdown, mode }: { step: Extract<TurnStep, { kind: 't
 function TurnEndDivider({ turn, clip, branch, endings }: { turn: ChatTurn; clip?: TurnClip; branch?: TurnBranch; endings?: EndingActions }) {
   const parts: string[] = [];
   if (turn.outcome === 'interrupted' || turn.outcome === 'failed') parts.push(turn.outcome);
-  if (turn.durationMs !== null) parts.push(`Worked for ${formatDuration(turn.durationMs)}`);
+  if (turn.durationMs !== null) parts.push(t('Worked for {time}', { time: formatDuration(turn.durationMs) }));
   const ending = turn.ending;
   return (
     <div className="flex items-center gap-2 py-0.5 text-[10px] text-pm-muted ck-chat-end" data-ending={ending?.reason}>
@@ -135,12 +138,12 @@ function TurnEndDivider({ turn, clip, branch, endings }: { turn: ChatTurn; clip?
       <span className="h-px flex-1 bg-pm-border ck-chat-rule" />
       {branch && (
         <button type="button" className={`ck-chat-branch-btn${branch.always ? ' is-always' : ''}`} onClick={branch.onBranch}>
-          Branch
+          {t('Branch')}
         </button>
       )}
       {clip && (
         <button type="button" className={`ck-chat-clip-btn${clip.always ? ' is-always' : ''}`} onClick={clip.onMake}>
-          Make clip
+          {t('Make clip')}
         </button>
       )}
     </div>
@@ -183,7 +186,7 @@ function TurnView({ turn, fromScreen, markdown, mode, clip, branch, helpers, onO
   );
 }
 
-export function SessionChatView({ state, reason, waitingFor, source, turns, model, cliVersion, dock, pending, composer, paneId, emptyNote, headerExtra, headerMenu, banner, overlay, aside, jump, readOnly, canClip, onMakeClip, canBranch, onBranch, helpers, onOpenPane, endings }: SessionChatViewProps) {
+export function SessionChatView({ state, reason, waitingFor, stopped, source, turns, model, cliVersion, dock, pending, composer, paneId, emptyNote, headerExtra, headerMenu, banner, overlay, aside, jump, readOnly, canClip, onMakeClip, canBranch, onBranch, helpers, onOpenPane, endings }: SessionChatViewProps) {
   const fromScreen = source === 'screen';
   // Markdown only for what the agent itself wrote (its session file or its API); an unknown source keeps the text as it is.
   const markdown = source === 'file' || source === 'api' || source === 'acp';
@@ -246,7 +249,7 @@ export function SessionChatView({ state, reason, waitingFor, source, turns, mode
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-pm-bg text-xs text-pm-text ck-chat" data-testid="session-chat" data-view={mode}>
       <header className="flex min-w-0 flex-wrap items-center gap-2 border-b border-pm-border bg-pm-panel px-2 py-1 ck-chat-head">
-        <span className="min-w-0 truncate ck-chat-model">{model ?? 'Model not known yet'}</span>
+        <span className="min-w-0 truncate ck-chat-model">{model ?? t('Model not known yet')}</span>
         {cliVersion && <span className="shrink-0 text-pm-muted ck-chat-cli">CLI {cliVersion}</span>}
         {headerExtra && <span className="ml-auto flex shrink-0 items-center ck-chat-head-extra">{headerExtra}</span>}
         <ViewModeToggle mode={mode} onChange={setMode} />
@@ -254,13 +257,13 @@ export function SessionChatView({ state, reason, waitingFor, source, turns, mode
       </header>
       {(!readOnly || fromScreen || mode === 'summary') && (
         <p className="border-b border-pm-border px-2 py-1 text-[11px] text-pm-muted ck-chat-note">
-          {!readOnly && SESSION_CHAT_NOTE}
+          {!readOnly && t(SESSION_CHAT_NOTE)}
           {fromScreen && (
             <span className="block ck-chat-screen-note" data-testid="session-chat-screen-note">
-              {SCREEN_CHAT_NOTE}
+              {t(SCREEN_CHAT_NOTE)}
             </span>
           )}
-          {mode === 'summary' && <span className="block ck-chat-mode-note">{SUMMARY_NOTE}</span>}
+          {mode === 'summary' && <span className="block ck-chat-mode-note">{t(SUMMARY_NOTE)}</span>}
         </p>
       )}
       {banner}
@@ -268,15 +271,15 @@ export function SessionChatView({ state, reason, waitingFor, source, turns, mode
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-2 py-2 ck-chat-body">
         {state === 'unavailable' && (
           <div className="ck-empty ck-chat-empty">
-            <h2 className="ck-section text-xs font-semibold text-pm-text">Chat unavailable</h2>
-            <p className="ck-sub text-pm-muted">{reason ?? 'Chat is not available for this pane.'}</p>
+            <h2 className="ck-section text-xs font-semibold text-pm-text">{t('Chat unavailable')}</h2>
+            <p className="ck-sub text-pm-muted">{reason ?? t('Chat is not available for this pane.')}</p>
           </div>
         )}
         {state !== 'unavailable' && turns.length === 0 && emptyNote}
-        {state !== 'unavailable' && turns.length === 0 && (
+        {state !== 'unavailable' && turns.length === 0 && !stopped && (
           <div className="ck-chat-waiting">
             <p className="ck-sub text-pm-muted">
-              {fromScreen ? 'Waiting for a message on the terminal…' : source === 'api' || source === 'acp' ? "Waiting for the agent's session…" : "Waiting for the agent's session file…"}
+              {fromScreen ? t('Waiting for a message on the terminal…') : source === 'api' || source === 'acp' ? t("Waiting for the agent's session…") : t("Waiting for the agent's session file…")}
             </p>
             {waitingFor && (
               <p className="mt-0.5 break-words text-[11px] text-pm-muted opacity-70 ck-chat-waiting-for">{waitingFor}</p>

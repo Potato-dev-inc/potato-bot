@@ -21,7 +21,7 @@
 //!   session snapshot both keep it. Stop answers every open question "cancelled" (the session does that).
 //! * **Generic.** Nothing here names an agent; the agent is an `AgentConfig`.
 //!
-//! The Labs switch and the per-agent choice gate `start_gated`; `start` itself does not look at them (tests start
+//! The per-agent choice gates `start_gated`; `start` itself does not look at them (tests start
 //! fake agents).
 
 pub mod api;
@@ -32,6 +32,24 @@ pub mod ending;
 pub mod mapper;
 mod start;
 pub mod surface;
+
+/// The settings without the refused values of `mode`.
+fn without_modes(mut options: Vec<Value>, refused: &[String]) -> Vec<Value> {
+    for option in options.iter_mut().filter(|o| !refused.is_empty() && o.get("id").and_then(Value::as_str) == Some("mode")) {
+        if let Some(list) = option.get_mut("options").and_then(Value::as_array_mut) {
+            list.retain(|v| !v.get("value").and_then(Value::as_str).is_some_and(|v| refused.iter().any(|r| r == v)));
+        }
+    }
+    options
+}
+
+/// The same for the older `modes` list.
+fn without_modes_listed(mut modes: Option<Value>, refused: &[String]) -> Option<Value> {
+    if let Some(list) = modes.as_mut().and_then(|m| m.get_mut("availableModes")?.as_array_mut()) {
+        list.retain(|v| !v.get("id").and_then(Value::as_str).is_some_and(|v| refused.iter().any(|r| r == v)));
+    }
+    modes
+}
 
 #[cfg(test)]
 mod golden_tests;
@@ -52,7 +70,7 @@ use serde_json::{json, Value};
 use super::conversations::Conversations;
 use super::error::AcpError;
 use super::journal::Journal;
-use super::session::{AcpSession, Resolution, SessionEvent, SteerOutcome};
+use super::session::{AcpSession, Resolution, SessionEvent, StartKind, SteerOutcome};
 use super::state::{Phase, Snapshot};
 use super::writers::Writer;
 use crate::pty::registry::VirtualPaneHandles;
@@ -146,6 +164,10 @@ pub struct AcpChat {
     cards: Mutex<BTreeMap<u64, Card>>,
     /// What the person sent, until the turn it starts is reported (the user item is made from it).
     pending_user: Mutex<Option<String>>,
+    /// Replayed updates waiting for their load to succeed, when the chat is to be rebuilt from them.
+    replay: Mutex<Vec<SessionEvent>>,
+    /// The words of the turn that runs, held for the sign-in card if it ends for want of a sign-in.
+    turn_text: Mutex<Option<String>>,
     /// The message the agent refused because it needs a sign-in, kept to send again once the person has signed in.
     sign_in_held: Mutex<Option<String>>,
     closed: AtomicBool,
@@ -161,7 +183,6 @@ pub struct AcpChat {
     /// chat's permission questions. Off by default and off again after a restart: only the person turns it on.
     agent_answering: AtomicBool,
     /// A restored chat is being brought back by a viewer that asked to read it (so it starts once).
-    waking: AtomicBool,
     /// The MCP session of the agent that started this chat through the agent tools, if an agent did. Such an agent
     /// may steer, answer (when allowed), stop and close it; no other agent may. `None`: the person started it.
     started_by: Mutex<Option<String>>,
@@ -190,9 +211,14 @@ pub fn all() -> Vec<Arc<AcpChat>> {
     CHATS.lock().values().cloned().collect()
 }
 
-/// Closes every chat session (the Labs switch went off: it is also the kill switch). Their panes stay listed, idle.
+/// Closes every chat session. Their panes stay listed, idle.
 pub fn close_all() {
     close_these(all());
+}
+
+/// Potato Bot went off: the bot chats whose agent is running stop. A restored chat that never started stays as it is.
+pub fn close_running_bot_chats() {
+    close_these(all().into_iter().filter(|c| c.is_running_bot_chat()).collect());
 }
 
 /// Chat was removed for `agent`: every open chat of it stops (the adapter and its tree, open cards taken down). A chat
@@ -221,15 +247,6 @@ pub fn on_pane_closed(pane_id: &str) {
         if let Some(conversations) = conversations {
             let _ = conversations.close(pane_id);
         }
-    }
-}
-
-/// The conversation `conversation` is about to be brought back with a replay of everything the agent has in its own
-/// session (it came back from a terminal): the chat of its pane starts over from that replay, so what was said in
-/// the terminal is in it.
-pub fn history_will_be_replayed(conversation: &str) {
-    if let Some(chat) = get(conversation) {
-        chat.start_over();
     }
 }
 
@@ -273,13 +290,14 @@ impl AcpChat {
             handles: Mutex::new(None),
             cards: Mutex::new(BTreeMap::new()),
             pending_user: Mutex::new(None),
+            replay: Mutex::new(Vec::new()),
+            turn_text: Mutex::new(None),
             sign_in_held: Mutex::new(None),
             closed: AtomicBool::new(false),
             send_gate: Mutex::new(()),
             card_timeout_s: AtomicU64::new(cards::CARD_TIMEOUT_S),
             conversations,
             agent_answering: AtomicBool::new(false),
-            waking: AtomicBool::new(false),
             started_by: Mutex::new(None),
             journal,
             interrupted: AtomicBool::new(false),
@@ -287,6 +305,19 @@ impl AcpChat {
         });
         chat.restore_from_journal();
         chat
+    }
+
+    fn of_a_bot(&self) -> bool {
+        self.conversations.as_ref().and_then(|c| c.record(&self.pane_id)).is_some_and(|r| r.bot_id.is_some())
+    }
+
+    /// The modes this chat does not have: a bot's chat has none that runs tools without asking.
+    fn refused_modes(&self) -> &[String] {
+        if self.of_a_bot() { &self.session.config().refused_bot_modes } else { &[] }
+    }
+
+    fn is_running_bot_chat(&self) -> bool {
+        self.of_a_bot() && !self.is_closed() && !self.held_by_terminal() && self.session.snapshot().phase != Phase::Dormant
     }
 
     /// A terminal pane has the conversation (hand-over).
@@ -431,6 +462,7 @@ impl AcpChat {
             SessionEvent::TurnStarted { turn } => {
                 self.interrupted.store(false, Ordering::SeqCst);
                 let text = self.pending_user.lock().take();
+                self.turn_text.lock().clone_from(&text);
                 let mut mapper = self.mapper.lock();
                 let items = mapper.turn_started(*turn, text.as_deref(), now, &at);
                 self.push(items);
@@ -446,9 +478,30 @@ impl AcpChat {
             }
             SessionEvent::PermissionResolved { ask_id, how } => self.on_resolved(*ask_id, how, &at),
             other => {
-                let mut mapper = self.mapper.lock();
-                let items = mapper.on_event(other, now, &at);
-                self.push(items);
+                match other {
+                    // Held back until the load has succeeded: a failed or half replay changes nothing.
+                    SessionEvent::Update { replay: true, .. } if self.owes_rebuild() => {
+                        self.replay.lock().push(other.clone());
+                        return;
+                    }
+                    SessionEvent::Started { how, .. } => self.rebuild_from_replay(*how == StartKind::Loaded, now, &at),
+                    SessionEvent::Exited(_) | SessionEvent::Slept | SessionEvent::HistoryLost(_) => self.replay.lock().clear(),
+                    _ => {}
+                }
+                {
+                    let mut mapper = self.mapper.lock();
+                    let items = mapper.on_event(other, now, &at);
+                    self.push(items);
+                }
+                // Signed out shows up as a failed turn too (not only as a refused start): the same card, with a button.
+                if let SessionEvent::TurnEnded(summary) = other {
+                    if ending::ending_of(summary, &ending::TurnFacts::default()).reason == ending::EndReason::SignedOut {
+                        if let Some(text) = self.turn_text.lock().take() {
+                            *self.sign_in_held.lock() = Some(text);
+                            self.host.state_changed(&self.pane_id, &self.state());
+                        }
+                    }
+                }
             }
         }
     }
@@ -499,6 +552,12 @@ impl AcpChat {
                     let brief = call_id.and_then(|id| mapper.tool_brief(id));
                     (title, wait.tool_kind.clone().or_else(|| brief.as_ref().map(|b| b.0.clone())), brief.map(|b| b.1).unwrap_or_default())
                 };
+                // a bot's chat offers no answer that switches to a refused mode (Claude's "leave plan mode" has one)
+                let mut wait = wait.clone();
+                if self.of_a_bot() {
+                    wait.options.retain(|o| !self.session.config().refused_bot_options.contains(&o.id));
+                }
+                let wait = &wait;
                 let (mut new, options) = cards::new_question(&self.pane_id, &self.label, wait, title.as_deref(), kind.as_deref(), &paths);
                 new.timeout_s = Some(self.card_timeout_s.load(Ordering::SeqCst));
                 match questions::store().create(new, now) {
@@ -635,6 +694,9 @@ impl AcpChat {
         }
         let Some(_gate) = self.send_gate.try_lock() else { return Err(SendError::Busy) };
         *self.pending_user.lock() = Some(text.to_string());
+        if self.of_a_bot() {
+            self.session.keep_to_asking_modes();
+        }
         match self.session.prompt_text(text) {
             Ok(_) => {
                 self.sign_in_held.lock().take();
@@ -658,7 +720,11 @@ impl AcpChat {
         if self.is_closed() {
             return Err(AcpError::SessionClosed);
         }
-        self.session.ensure_running().map(|_| ())
+        if self.of_a_bot() {
+            self.session.keep_to_asking_modes();
+        }
+        self.session.ensure_running()?;
+        self.session.leave_refused_mode()
     }
 
     /// Whether the agent refused to work until the person signs in (the sign-in card is shown).
@@ -785,6 +851,47 @@ impl AcpChat {
 
     // ---- restart, settings, agents ------------------------------------------------------------------------
 
+    fn owes_rebuild(&self) -> bool {
+        self.conversations.as_ref().and_then(|c| c.record(&self.pane_id)).is_some_and(|r| r.replay_rebuilds && !r.history_lost)
+    }
+
+    /// The chat was in a terminal: the journal does not have what was said there, so once the whole replay has arrived
+    /// (`loaded`) the chat is rebuilt from it. The message on its way stays.
+    fn rebuild_from_replay(&self, loaded: bool, now: Instant, at: &str) {
+        let held = std::mem::take(&mut *self.replay.lock());
+        let Some(conversations) = self.conversations.as_ref().filter(|_| loaded && !held.is_empty()) else { return };
+        let pending = self.pending_user.lock().take();
+        self.start_over();
+        *self.pending_user.lock() = pending;
+        {
+            let mut mapper = self.mapper.lock();
+            for event in &held {
+                let items = mapper.on_event(event, now, at);
+                self.push(items);
+            }
+        }
+        if let Some(journal) = &self.journal {
+            journal.flush();
+        }
+        // Last, so an app that dies before this rebuilds again.
+        conversations.update(&self.pane_id, |r| r.replay_rebuilds = false);
+    }
+
+    /// The bot switched to something else: the program stops and the conversation stays. A running turn is stopped first.
+    pub fn put_away(&self) {
+        // shortcut: waits up to 10 s for the agent to end its turn; one that ignores Stop keeps running until it naps.
+        for _ in 0..100 {
+            match self.session.sleep() {
+                Err(AcpError::Busy) => {
+                    let _ = self.session.cancel();
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                _ => break,
+            }
+        }
+        self.host.state_changed(&self.pane_id, &self.state());
+    }
+
     /// The chat starts over: what it shows is about to be rebuilt from a replay of the agent's own session.
     fn start_over(&self) {
         if let Some(journal) = &self.journal {
@@ -796,29 +903,6 @@ impl AcpChat {
         self.pending_user.lock().take();
     }
 
-    /// A viewer asked to read a chat that was brought back after a restart and has nothing to show yet: the
-    /// adapter starts in the background and loads the conversation (the replay fills the chat). Once per chat; a
-    /// failure is a notice in the chat, and the next message tries again.
-    fn wake_for_reader(&self) {
-        let Some(conversations) = &self.conversations else { return };
-        if self.is_closed() || !self.feed.is_empty() || self.session.held_by().is_some() {
-            return;
-        }
-        if self.session.snapshot().phase != Phase::Dormant {
-            return;
-        }
-        if !conversations.record(&self.pane_id).is_some_and(|r| r.session_id.is_some()) {
-            return;
-        }
-        if self.waking.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let session = self.session.clone();
-        std::thread::spawn(move || {
-            let _ = session.ensure_running();
-        });
-    }
-
     /// Changes a setting the agent offers (model, mode, effort) with `session/set_config_option`. The value must be
     /// one the agent lists for that option. Never typed into the chat as a command.
     pub fn set_config(&self, option_id: &str, value: &str) -> Result<(), AcpError> {
@@ -826,7 +910,7 @@ impl AcpChat {
             option.get("id").and_then(Value::as_str) == Some(option_id)
                 && option.get("options").and_then(Value::as_array).is_some_and(|list| list.iter().any(|v| v.get("value").and_then(Value::as_str) == Some(value)))
         });
-        if !offered {
+        if !offered || (option_id == "mode" && self.refused_modes().iter().any(|m| m == value)) {
             return Err(AcpError::BadOption(format!("{option_id}={value}")));
         }
         self.session.set_config_option(option_id, Value::String(value.to_string()))?;
@@ -928,6 +1012,8 @@ impl AcpChat {
             "label": self.label,
             "phase": serde_json::to_value(snapshot.phase).unwrap_or(Value::Null),
             "status": snapshot.pane_status().as_str(),
+            // brought back after a restart and not started: the chat shows "Continue"
+            "notStarted": snapshot.phase == Phase::Dormant && !self.session.has_started(),
             "turnInFlight": snapshot.turn_in_flight(),
             "stopping": snapshot.phase == Phase::Cancelling,
             "quietSecs": snapshot.quiet_secs,
@@ -938,8 +1024,8 @@ impl AcpChat {
             "title": snapshot.title,
             "usage": snapshot.usage.map(|u| json!({ "used": u.used, "size": u.size })),
             "commands": snapshot.commands.iter().map(|c| json!({ "name": c.name, "description": c.description, "hint": c.hint })).collect::<Vec<_>>(),
-            "configOptions": snapshot.config_options,
-            "modes": snapshot.modes,
+            "configOptions": without_modes(snapshot.config_options, self.refused_modes()),
+            "modes": without_modes_listed(snapshot.modes, self.refused_modes()),
             "historyLost": snapshot.history_lost.as_ref().map(|h| json!({ "reason": h.reason })),
             "permissions": permissions,
             "exit": snapshot.exit.as_ref().map(|e| json!({ "kind": serde_json::to_value(e.kind).unwrap_or(Value::Null), "code": e.code, "reason": e.reason })),
@@ -960,8 +1046,8 @@ impl PushedSource for AcpChat {
             return None;
         }
         // A reader that asks is a viewer that may have missed a card (a reloaded view, a phone that came back).
+        // Reading never starts anything: a restored chat stays stopped until the person presses Continue or sends.
         self.reconcile_cards();
-        self.wake_for_reader();
         Some(self.feed.changes_since(known))
     }
 

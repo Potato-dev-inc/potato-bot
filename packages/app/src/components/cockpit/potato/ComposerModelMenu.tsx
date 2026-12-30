@@ -5,7 +5,11 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { t } from '../../../lib/i18n';
 import { plainError } from '../../../lib/potato';
-import type { BrainKind } from '../../../lib/potato';
+import { tauriPotatoTransport, type BrainKind, type PotatoTransport } from '../../../lib/potato';
+import { brainWords, type BrainWords } from '../../../lib/potato-brains';
+import { AGENT_CHOICE_EVENT, askAgentStart, readAgentChoice, restoreAgentChoice, takeAgentStart } from '../../../lib/potato-agent-choice';
+import { loadChatAgents, requestAgentChat, stopOldAgents, type ChatAgent } from '../../../lib/potato-agent-chat';
+import { tauriClaudePlanApi, type ClaudePlanApi } from '../../../lib/potato-claude';
 import { tauriAcpChatApi, type AcpChatApi, type ModelChipData } from '../../../lib/acpChat';
 import {
   agentModelItems,
@@ -13,7 +17,8 @@ import {
   currentModelLabel,
   MODEL_CHANGED_EVENT,
   modelMenuItems,
-  pcAgentLine,
+  pcGroup,
+  pcGroupNote,
   pickModel,
   tauriBotSettingsTransport,
   type BotOptions,
@@ -27,6 +32,9 @@ export interface ComposerModelMenuProps {
   defaultBrain: BrainKind;
   defaultGoModel: string;
   transport?: BotSettingsTransport;
+  /** For the states next to each brain (the welcome's). */
+  potato?: Pick<PotatoTransport, 'state' | 'goPlanState'>;
+  claudeApi?: ClaudePlanApi;
   /** The agent's models (the chat chip's data). Tests pass a fake. */
   acpApi?: Pick<AcpChatApi, 'models' | 'saveBotModel'>;
   /** Anything that changes when the page reads the bot again (the bot itself): the choices are read again, so the button never goes stale. */
@@ -40,10 +48,19 @@ export interface ComposerModelMenuProps {
   placement?: 'up' | 'down';
 }
 
-export function ComposerModelMenu({ botId, defaultBrain, defaultGoModel, transport = tauriBotSettingsTransport, acpApi = tauriAcpChatApi, refresh, busy, onChanged, onNotify, onOpenSettings, placement = 'up' }: ComposerModelMenuProps) {
+export function ComposerModelMenu({ botId, defaultBrain, defaultGoModel, transport = tauriBotSettingsTransport, potato = tauriPotatoTransport, claudeApi = tauriClaudePlanApi, acpApi = tauriAcpChatApi, refresh, busy, onChanged, onNotify, onOpenSettings, placement = 'up' }: ComposerModelMenuProps) {
   const [opts, setOpts] = useState<BotOptions | null>(null);
   const [models, setModels] = useState<ModelChipData | null>(null);
   const [open, setOpen] = useState(false);
+  const [words, setWords] = useState<BrainWords>({});
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void brainWords(potato, claudeApi).then((w) => live && setWords(w));
+    return () => {
+      live = false;
+    };
+  }, [open, potato, claudeApi]);
   const [active, setActive] = useState(0);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -83,6 +100,25 @@ export function ComposerModelMenu({ botId, defaultBrain, defaultGoModel, transpo
     if (open) return load();
   }, [open, load]);
 
+  // Where a bot on an agent of this PC talks (a chat, or the terminal), and the chat agents to list. Reading them starts nothing.
+  const [choice, setChoice] = useState(() => readAgentChoice(botId));
+  const [chats, setChats] = useState<ChatAgent[]>([]);
+  useEffect(() => {
+    const again = () => setChoice(readAgentChoice(botId));
+    again();
+    window.addEventListener(AGENT_CHOICE_EVENT, again);
+    return () => window.removeEventListener(AGENT_CHOICE_EVENT, again);
+  }, [botId]);
+  const onChat = choice.startsWith('acp:');
+  useEffect(() => {
+    if (!open && !onChat) return;
+    let live = true;
+    loadChatAgents().then((list) => live && setChats(list)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [open, onChat]);
+
   // The agent's own models, only while the brain is an agent that is set up.
   const agentId = opts && opts.acpAgents?.find((a) => a.id === opts.acpBrain && a.setupDone)?.id;
   const acpOn = opts?.brain === 'acp';
@@ -116,15 +152,23 @@ export function ComposerModelMenu({ botId, defaultBrain, defaultGoModel, transpo
     setOpen(false);
   }, [busy]);
 
+  // The list is short and long: it opens showing the row that is ticked.
+  useEffect(() => {
+    if (open) root.current?.querySelector('[role="menuitemradio"][aria-checked="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [open, opts]);
   if (!opts) return null;
   const agentModels = agentModelItems(opts, models);
-  const items: ModelMenuItem[] = [...modelMenuItems(opts, defaultBrain, defaultGoModel), ...(agentModels?.items ?? [])];
-  const checked = (id: string) => (id.startsWith('amodel:') ? id === `amodel:${agentModels?.current}` : id === currentModelId(opts, defaultBrain, defaultGoModel));
+  const items: ModelMenuItem[] = [...modelMenuItems(opts, defaultBrain, defaultGoModel, chats), ...(agentModels?.items ?? [])].map((i) => {
+    const word = words[(i.id.startsWith('go:') ? 'go' : i.id) as BrainKind];
+    return word && !i.hint ? { ...i, hint: word } : i;
+  });
+  const checked = (id: string) => (id.startsWith('amodel:') ? id === `amodel:${agentModels?.current}` : id === currentModelId(opts, defaultBrain, defaultGoModel, choice));
   const needle = query.trim().toLowerCase();
   const shown = needle ? items.filter((i) => `${i.label}
 ${i.hint ?? ''}`.toLowerCase().includes(needle)) : items;
   const currentName = agentModels?.items.find((i) => checked(i.id))?.label;
-  const label = currentName ? `${currentModelLabel(opts, defaultBrain, defaultGoModel)} · ${currentName}` : currentModelLabel(opts, defaultBrain, defaultGoModel);
+  const brainName = currentModelLabel(opts, defaultBrain, defaultGoModel, choice, chats);
+  const label = currentName ? `${brainName} · ${currentName}` : brainName;
 
   // Closing by a pick or Esc gives the focus back to the button.
   const close = () => {
@@ -133,23 +177,41 @@ ${i.hint ?? ''}`.toLowerCase().includes(needle)) : items;
   };
 
   const choose = async (item: ModelMenuItem) => {
+    // Nothing to set up for these: the row's own words say why.
+    if (item.id === 'chatgpt' || (item.disabled && item.group === pcGroup())) return;
     if (item.disabled) {
       close();
       onOpenSettings?.();
       return;
     }
     close();
+    // The page asks first; nothing is saved or started here.
+    if (item.id.startsWith('chat:')) {
+      requestAgentChat(botId, item.id.slice(5));
+      return;
+    }
+    let asked = false;
     try {
       if (item.id.startsWith('amodel:') && agentModels) {
         if (!acpApi.saveBotModel) return;
         await acpApi.saveBotModel(botId, agentModels.agent, item.id.slice(7));
         setModels((d) => (d ? { ...d, saved: item.id.slice(7) } : d));
       } else {
+        // Asked before the save: the page may see the new brain before this call returns.
+        asked = item.id === 'agents' || (item.id === 'default' && defaultBrain === 'agents');
+        if (asked) askAgentStart(botId, opts?.brain ?? null, item.id === 'agents');
+        // An agent of this PC is asked for its version before it is saved, which takes a moment.
+        const pc = opts?.acpAgents?.find((a) => `agent:${a.id}` === item.id && a.onPc);
+        if (pc) onNotify(t('Checking {program}…', { program: pc.label }));
         setOpts(await pickModel(transport, botId, item.id));
+        if (!asked && (opts?.brain ?? defaultBrain) === 'agents') stopOldAgents(botId, null, readAgentChoice(botId) === 'tui');
+        if (pc) onNotify(t('{program} is ready.', { program: pc.label }));
       }
       window.dispatchEvent(new CustomEvent(MODEL_CHANGED_EVENT, { detail: botId }));
       onChanged();
     } catch (cause) {
+      takeAgentStart(botId); // the pick did not happen
+      if (asked) restoreAgentChoice(botId);
       onNotify(plainError(cause, t('Could not change the model.')));
       load();
     }
@@ -244,6 +306,7 @@ ${i.hint ?? ''}`.toLowerCase().includes(needle)) : items;
               <div className="ck-potato-model-group" aria-hidden="true">
                 {g.name}
               </div>
+              {g.name === pcGroup() && <p className="ck-potato-model-empty">{pcGroupNote()}</p>}
               {g.rows.map(({ item, i }) => {
                 const on = checked(item.id);
                 return (
@@ -275,14 +338,6 @@ ${i.hint ?? ''}`.toLowerCase().includes(needle)) : items;
             </div>
           ))}
           </div>
-          {opts.acpAgents
-            ?.filter((a) => a.onPc)
-            .map((a) => pcAgentLine(a.label))
-            .map((line) => (
-              <p key={line} className="ck-potato-model-empty">
-                {line}
-              </p>
-            ))}
         </div>
       )}
     </div>

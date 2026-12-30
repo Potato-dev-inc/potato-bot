@@ -4,11 +4,15 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeCompanionTransport, type CompanionView } from '../../../lib/companion';
+import { fakeCompanionTransport, type CompanionTransport, type CompanionView } from '../../../lib/companion';
 import { fakePotatoTransport, type FakePotatoTransport, type PotatoState } from '../../../lib/potato';
 import { usePotatoState } from '../../../hooks/usePotato';
-import { fakeSandboxTransport, type SandboxTransport } from '../../../lib/potato-sandbox';
+import { type SandboxTransport } from '../../../lib/potato-sandbox';
+import type { ClaudePlanApi } from '../../../lib/potato-claude';
+import { fakeBotSettingsTransport, type BotSettingsTransport } from '../../../lib/potato-botsettings';
+import type { SecretsApi } from '../../../lib/secrets';
 import { PotatoPage } from './PotatoPage';
+import { askAgentStart } from '../../../lib/potato-agent-choice';
 import { bot, buttonByText, msg, typeInto, you } from './test-helpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,6 +25,7 @@ import { bot, buttonByText, msg, typeInto, you } from './test-helpers';
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  window.localStorage.clear();
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -50,7 +55,7 @@ const companion = (over: Partial<CompanionView> = {}): CompanionView => ({
 });
 
 /** The page the way CockpitApp drives it: the state hook feeds the page. */
-function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hidden, sandbox }: { transport: FakePotatoTransport; companions: CompanionView[]; onOpenBot?: (id: string) => void; onChanged?: () => void; hidden?: boolean; sandbox?: SandboxTransport }) {
+function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hidden, sandbox, claudePlanApi, botSettings, secrets, companionTransport }: { companionTransport?: CompanionTransport; secrets?: SecretsApi; claudePlanApi?: ClaudePlanApi; botSettings?: BotSettingsTransport; transport: FakePotatoTransport; companions: CompanionView[]; onOpenBot?: (id: string) => void; onChanged?: () => void; hidden?: boolean; sandbox?: SandboxTransport }) {
   const potato = usePotatoState(transport);
   const [openId, setOpenId] = useState<string | null>(null);
   if (!potato.state) return null;
@@ -59,7 +64,7 @@ function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hi
       state={potato.state as PotatoState}
       version={potato.version}
       transport={transport}
-      companionTransport={fakeCompanionTransport({ companions })}
+      companionTransport={companionTransport ?? fakeCompanionTransport({ companions })}
       companions={companions}
       openBotId={openId}
       onOpenBot={(id) => {
@@ -75,6 +80,9 @@ function Harness({ transport, companions, onOpenBot, onChanged: onChangedSpy, hi
       onOpenSettings={() => {}}
       hidden={hidden}
       sandboxTransport={sandbox}
+      claudePlanApi={claudePlanApi}
+      botSettings={botSettings}
+      secrets={secrets}
     />
   );
 }
@@ -85,15 +93,144 @@ async function mount(transport: FakePotatoTransport, companions: CompanionView[]
 }
 
 describe('PotatoPage', () => {
-  it('first run: the computer step is there and opens the set up wizard', async () => {
-    sessionStorage.clear();
-    await act(async () => root.render(<Harness transport={fakePotatoTransport({ bots: [] })} companions={[]} sandbox={fakeSandboxTransport()} />));
+  it('first run: Use Claude saves the brain and opens the picker, without asking for a key', async () => {
+    const transport = fakePotatoTransport({ bots: [], state: { key: { set: false, last4: null } } });
+    await act(async () => root.render(<Harness transport={transport} companions={[]} claudePlanApi={{ state: async () => 'ready', signIn: async () => {} }} />));
     await act(async () => {});
-    const step = host.querySelector('[data-step="computer"]')!;
-    expect(step.textContent).toContain('Set up its computer');
-    await act(async () => buttonByText(step as HTMLElement, 'Set up')!.click());
+    expect(host.textContent).toContain('Make a helper that works for you');
+    expect(host.querySelector('[data-step="computer"]')).toBeNull();
+    await act(async () => buttonByText(host, 'Use Claude')!.click());
     await act(async () => {});
-    expect(document.querySelector('.sbx-sheet[role="dialog"]')).not.toBeNull();
+    expect(transport.calls.find((c) => c.method === 'settingsSet')!.args[0]).toMatchObject({ brain: 'anthropic_plan' });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('a used up plan shows its card in the chat, and Switch changes only that helper', async () => {
+    const transport = fakePotatoTransport({
+      bots: [bot({ talkBrain: 'anthropic_plan', lastError: 'plan_limit' })],
+      messages: { fish: [you('plan my day')] },
+      goPlan: { installed: true, source: 'opencode' },
+    });
+    const botSettings = fakeBotSettingsTransport();
+    await act(async () => root.render(<Harness transport={transport} companions={[companion()]} claudePlanApi={{ state: async () => 'ready', signIn: async () => {} }} botSettings={botSettings} />));
+    await act(async () => {});
+    await act(async () => {});
+    expect(host.textContent).toContain('Your Claude plan is used up for now');
+    await act(async () => buttonByText(host, 'Switch to OpenCode Go')!.click());
+    expect(botSettings.calls.filter((c) => c.method === 'setBrain').map((c) => c.args)).toEqual([['fish', 'go']]);
+    expect(transport.calls.some((c) => c.method === 'settingsSet')).toBe(false);
+    // As the app does: saving the switch clears the error. The card still says what changed.
+    await act(async () => transport.patchBot('fish', { talkBrain: 'go', lastError: null }));
+    expect(host.textContent).toContain('now thinks with OpenCode Go');
+    expect(buttonByText(host, 'Try again')).toBeDefined();
+    // A turn starts: the card goes, and does not come back.
+    await act(async () => transport.patchBot('fish', { typing: true }));
+    await act(async () => transport.patchBot('fish', { typing: false }));
+    expect(host.textContent).not.toContain('now thinks with');
+  });
+
+  it('the plan card goes when another brain is picked elsewhere, and is never shown for another brain', async () => {
+    const transport = fakePotatoTransport({ bots: [bot({ talkBrain: 'anthropic_plan', lastError: 'plan_limit' })], messages: { fish: [you('plan my day')] } });
+    await act(async () => root.render(<Harness transport={transport} companions={[companion()]} claudePlanApi={{ state: async () => 'ready', signIn: async () => {} }} />));
+    await act(async () => {});
+    expect(host.textContent).toContain('Your Claude plan is used up for now');
+    await act(async () => transport.patchBot('fish', { talkBrain: 'deepseek' }));
+    expect(host.textContent).not.toContain('plan is used up');
+    expect(host.textContent).toContain('The model is out of balance or too busy.');
+  });
+
+  it('first run to chat: Claude ready, pick, name, then the new helper is open and thinks with Claude', async () => {
+    const transport = fakePotatoTransport({ bots: [], state: { key: { set: false, last4: null } } });
+    const companions = fakeCompanionTransport({ companions: [] });
+    const create = vi.spyOn(companions, 'create');
+    await act(async () => root.render(<Harness transport={transport} companions={[]} companionTransport={companions} claudePlanApi={{ state: async () => 'ready', signIn: async () => {} }} />));
+    await act(async () => {});
+    await act(async () => buttonByText(host, 'Use Claude')!.click());
+    await act(async () => {});
+    expect(document.activeElement?.textContent).toBe('What should your first helper do?');
+    expect(create).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('article[data-starter="blank"] button')!.click());
+    expect(host.querySelector('.ck-potato-name-step')!.textContent).toContain('Claude (my plan)');
+    await act(async () => buttonByText(host, 'Create helper')!.click());
+    await act(async () => {});
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Plain helper', autoStart: false }));
+    expect(host.querySelector('.ck-potato-name-step')).toBeNull();
+    expect(host.querySelector('textarea')).not.toBeNull();
+    // "Finish setting up" is in the list; hidden, it stays hidden after the page is drawn anew (a restart).
+    const finishEntry = () => host.querySelector<HTMLButtonElement>('.ck-potato-finish');
+    expect(finishEntry()!.textContent).toContain('2 of 3 done');
+    await act(async () => finishEntry()!.click());
+    // The sheet loads on demand.
+    for (let i = 0; i < 100 && !document.body.textContent!.includes('Your phone (optional)'); i++) await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(document.body.textContent).toContain('Your phone (optional)');
+    await act(async () => buttonByText(document.body, 'Hide this')!.click());
+    expect(finishEntry()).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await mount(transport);
+    expect(finishEntry()).toBeNull();
+  });
+
+  it('opening a "My TUI agent" helper whose owner turned its start off leaves it off', async () => {
+    const transport = fakePotatoTransport({ bots: [bot({ brainState: 'agents' })] });
+    const companions = [companion({ autoStart: false, paneId: null })];
+    const companionTransport = fakeCompanionTransport({ companions });
+    const update = vi.spyOn(companionTransport, 'update');
+    await act(async () => root.render(<Harness transport={transport} companions={companions} companionTransport={companionTransport} />));
+    await act(async () => {});
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('picking "My TUI agent" for a helper that starts no agent wakes it once, without setting it to start by itself after a restart', async () => {
+    const transport = fakePotatoTransport({ bots: [bot({ brainState: 'agents' })] });
+    const companions = [companion({ autoStart: false, paneId: null })];
+    const companionTransport = fakeCompanionTransport({ companions });
+    const update = vi.spyOn(companionTransport, 'update');
+    const wake = vi.spyOn(companionTransport, 'wake');
+    askAgentStart('fish');
+    await act(async () => root.render(<Harness transport={transport} companions={companions} companionTransport={companionTransport} />));
+    await act(async () => {});
+    expect(update).not.toHaveBeenCalled(); // said first
+    await act(async () => buttonByText(document.body, 'Start')!.click());
+    await act(async () => {});
+    expect(update).not.toHaveBeenCalled(); // "start by itself" was never chosen
+    expect(wake).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused key: Fix key, check, then Try again sends the message once', async () => {
+    let works = false;
+    const transport = fakePotatoTransport({
+      bots: [bot({ talkBrain: 'deepseek', lastError: 'PROVIDER_AUTH' })],
+      messages: { fish: [you('plan my day')] },
+      keyCheck: () => {
+        if (!works) throw 'POTATO_KEY_CHECK: DeepSeek did not accept that key.';
+        return 'Works.';
+      },
+    });
+    const secrets: SecretsApi = { storageInfo: async () => ({ secure: true, label: 'Keychain' }), getMasked: vi.fn(), set: vi.fn(async () => {}), remove: vi.fn() };
+    await act(async () => root.render(<Harness transport={transport} companions={[companion()]} secrets={secrets} />));
+    await act(async () => {});
+    expect(host.textContent).toContain('Your AI key did not work');
+    expect(host.querySelector('#ck-potato-welcome-key')).toBeNull();
+    await act(async () => buttonByText(host, 'Fix key')!.click());
+    const field = () => host.querySelector<HTMLInputElement>('#ck-potato-welcome-key')!;
+    const submit = () => act(async () => void field().closest('form')!.requestSubmit());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), ['sk', 'test', 'key'].join('-'));
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await submit();
+    expect(host.textContent).toContain('DeepSeek did not accept that key.');
+    works = true;
+    await submit();
+    await act(async () => {});
+    expect(host.textContent).toContain('The key works.');
+    await act(async () => {
+      buttonByText(host, 'Try again')!.click();
+      buttonByText(host, 'Try again')?.click();
+    });
+    expect(transport.calls.filter((c) => c.method === 'retry').map((c) => c.args)).toEqual([['fish']]);
+    expect(transport.calls.filter((c) => c.method === 'send')).toEqual([]);
   });
 
   it('opens the first bot, with its thread next to the list', async () => {
@@ -159,7 +296,7 @@ describe('PotatoPage', () => {
   });
 
   it('switches the voice and shows the note row', async () => {
-    const transport = fakePotatoTransport({ bots: [bot()] });
+    const transport = fakePotatoTransport({ bots: [bot()], messages: { fish: [msg({ text: 'Sure.', from: { kind: 'bot', name: 'Fish' } })] } });
     await mount(transport);
     await act(async () => buttonByText(host, 'Potato')!.click());
     await act(async () => {});
@@ -171,7 +308,7 @@ describe('PotatoPage', () => {
     const transport = fakePotatoTransport({ bots: [] });
     const onOpenBot = vi.fn();
     await mount(transport, [companion()], onOpenBot);
-    expect(host.textContent).toContain('No bots yet. Make one to start chatting.');
+    expect(host.textContent).toContain('No helpers yet. Make one to start chatting.');
     await act(async () => buttonByText(host, 'Make Fish a helper')!.click());
     await act(async () => {});
     expect(transport.calls.find((c) => c.method === 'addBot')?.args).toEqual(['fish']);
@@ -233,8 +370,9 @@ describe('New bot opens the starter picker (F-2)', () => {
     const onOpenBot = vi.fn();
     await mount(transport, [companion()], onOpenBot);
     await act(async () => buttonByText(host, 'New helper')!.click());
-    expect(host.querySelectorAll('article.ck-potato-starter')).toHaveLength(10);
+    expect(host.querySelectorAll('article.ck-potato-starter')).toHaveLength(3);
     await act(async () => host.querySelector<HTMLButtonElement>('article[data-starter="blank"] button.ck-potato-starter-make')!.click());
+    await act(async () => buttonByText(host, 'Create helper')!.click());
     await act(async () => {});
     expect(transport.calls.find((c) => c.method === 'addBot')).toBeDefined();
     expect(onOpenBot).toHaveBeenCalledWith(expect.any(String));
@@ -255,7 +393,7 @@ describe('PotatoPage with ten bots', () => {
     const transport = fakePotatoTransport({ bots: [bot()] });
     await mount(transport);
     await act(async () => buttonByText(host, 'New helper')!.click());
-    await act(async () => buttonByText(host, 'Move bots…')!.click());
+    await act(async () => buttonByText(host, 'Move helpers…')!.click());
     expect(host.querySelector('.ck-starters-overlay, .ck-potato-starters-overlay')).toBeNull();
     const sheet = document.body.querySelector('.ck-potato-move');
     expect(sheet?.textContent).toContain('Bot file');

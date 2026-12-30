@@ -61,7 +61,7 @@ describe('the sub-page rows on Settings > Potato Bot', () => {
 
   it('is part of the Potato Bot page', () => {
     const ids = makePotatoRows(fake, undefined, fakeUsageTransport(usage)).map((r) => r.id);
-    expect(ids).toEqual(['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs', 'potato-pc-agents-labs']);
+    expect(ids).toEqual(['potato-bot', 'potato-models', 'potato-key', 'potato-go-key', 'potato-persona', 'potato-limit', 'potato-computer-mode', 'potato-no-sleep', 'potato-computer-autostart', 'potato-connectors', 'potato-mcp', 'potato-usage', 'potato-recently-deleted', 'potato-groups-labs', 'potato-duet-labs']);
   });
 });
 

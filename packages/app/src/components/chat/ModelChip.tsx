@@ -2,6 +2,7 @@
 // stands for a size comes from the backend (`acp_models_list`), the same table the phone uses. A pick changes the live session and,
 // when the chat belongs to a bot, is saved as that bot's model for new chats. A saved model the agent no longer offers is said
 // plainly, never swapped.
+import { t } from '../../lib/i18n';
 import { useEffect, useState } from 'react';
 import { errorSentence, type AcpChatApi, type ModelChipData, type ModelSize } from '../../lib/acpChat';
 
@@ -38,8 +39,8 @@ export function ModelChip({ paneId, agent, optionId, current, botId, disabled, a
     <div className="ck-acp-model" data-testid="acp-model-chip">
       <select
         className="ck-acp-chip"
-        aria-label="Model size"
-        title="Model size"
+        aria-label={t('Model size')}
+        title={t('Model size')}
         value={size === 'other' ? current : size}
         disabled={disabled}
         onChange={(e) => {
@@ -49,20 +50,20 @@ export function ModelChip({ paneId, agent, optionId, current, botId, disabled, a
       >
         {size === 'other' && (
           <option value={current} disabled>
-            Other
+            {t('Other')}
           </option>
         )}
         {SIZES.map((s) => (
           <option key={s} value={s} disabled={!bySize(s)}>
-            {SIZE_WORDS[s]}
+            {t(SIZE_WORDS[s])}
           </option>
         ))}
       </select>
       <button type="button" className="ck-acp-chip" aria-expanded={advanced} onClick={() => setAdvanced((v) => !v)}>
-        Advanced
+        {t('Advanced')}
       </button>
       {advanced && (
-        <select className="ck-acp-chip" aria-label="Exact model" title="Exact model" value={current} disabled={disabled} onChange={(e) => pick(e.target.value)}>
+        <select className="ck-acp-chip" aria-label={t('Exact model')} title={t('Exact model')} value={current} disabled={disabled} onChange={(e) => pick(e.target.value)}>
           {models.map((m) => (
             <option key={m.value} value={m.value}>
               {m.name}

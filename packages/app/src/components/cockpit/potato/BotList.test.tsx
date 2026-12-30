@@ -61,7 +61,7 @@ function rightClick(el: Element) {
 describe('BotList', () => {
   it('says there are no bots yet and offers New bot', () => {
     act(() => root.render(<BotList {...props()} />));
-    expect(host.textContent).toContain('No bots yet. Make one to start chatting.');
+    expect(host.textContent).toContain('No helpers yet. Make one to start chatting.');
     expect(button('New helper')).toBeDefined();
   });
 

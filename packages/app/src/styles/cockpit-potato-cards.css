@@ -50,6 +50,14 @@
   border-radius: 10px;
   background: var(--fill);
 }
+/* A title is on its own line, its words under it. */
+.cockpit .ck-potato-state-text b {
+  display: block;
+}
+/* The plan card: its words on their own line, the buttons wrap under them. */
+.cockpit .ck-potato-state.ck-potato-planstop .ck-potato-state-text {
+  flex-basis: 100%;
+}
 .cockpit .ck-potato-state-text {
   flex: 1;
   min-width: 0;
@@ -282,3 +290,5 @@
 .cockpit .ck-potato-duet .ck-potato-card-facts > * + * {
   border-top: 1px solid var(--sep);
 }
+
+.cockpit .ck-potato-keyfix { flex-basis: 100%; min-width: 0; }

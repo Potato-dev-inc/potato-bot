@@ -15,6 +15,8 @@ use serde::Serialize;
 pub const CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// Shown after the model of a reply that the person's plan paid for.
 pub const PLAN_NOTE: &str = "on your Claude plan";
+pub const LIMIT_NOTE: &str = "Your Claude plan is used up for now.";
+pub const SIGNED_OUT_NOTE: &str = "Claude is signed out on this PC. Sign in again to go on.";
 pub const MODEL_PREFIX: &str = "claude-";
 pub const SONNET: &str = "claude-sonnet-5-5";
 pub const HAIKU: &str = "claude-haiku-5-5";
@@ -29,13 +31,27 @@ pub const PRICES: &[(&str, u64, u64, u64)] = &[
     ("claude-opus", 500, 5_000, 25_000),
 ];
 
-/// The person's own program on this PC, when there is one.
-/// On Windows only a real `claude.exe` counts: a `.cmd` shim would need a shell to start, so it is treated as not installed.
+/// The person's own program on this PC. On Windows only a real `claude.exe` counts, on PATH or where an npm
+/// `claude.cmd` points: the shim itself would need a shell to start, so it is never run.
 pub fn program() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os(super::wire_names::PLAN_BIN_ENV) {
+        return Some(PathBuf::from(path)).filter(|p| p.is_file()); // debug builds only: a test's stand-in (no file: not installed)
+    }
     if !cfg!(windows) {
         return crate::env_probe::find_on_path("claude");
     }
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join("claude.exe")).find(|p| p.is_file())
+    program_in(&std::env::var_os("PATH")?)
+}
+
+fn program_in(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let on_path = std::env::split_paths(path).map(|dir| dir.join("claude.exe")).find(|p| p.is_file());
+    #[cfg(windows)]
+    let on_path = on_path.or_else(|| {
+        let shims = std::env::split_paths(path).filter_map(|dir| crate::shell_env::native_exe_from_shim(&dir.join("claude.cmd")));
+        shims.into_iter().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("claude.exe")))
+    });
+    on_path
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,7 +116,6 @@ pub fn start_sign_in() -> Result<(), String> {
 }
 
 static SIGN_IN_OPEN: AtomicBool = AtomicBool::new(false);
-
 fn open_sign_in() -> Result<(), String> {
     let program: PathBuf = program().ok_or_else(|| "The Claude program is not installed on this PC.".to_string())?;
     let mut command = crate::proc_util::hidden_command(&program);
@@ -129,9 +144,29 @@ mod tests {
     #[test]
     fn signed_in_only_when_the_program_says_so() {
         assert!(parse_status(r#"{"loggedIn": true, "authMethod": "claude.ai"}"#));
-        assert!(!parse_status(r#"{"loggedIn": false}"#));
+        // what a signed-out program really prints: several lines (and it exits with 1)
+        assert!(!parse_status("{\n  \"loggedIn\": false,\n  \"authMethod\": \"none\",\n  \"apiProvider\": \"firstParty\"\n}\n"));
         assert!(!parse_status("Not logged in"));
         assert!(!parse_status(""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_npm_install_counts_only_when_its_shim_leads_to_a_real_program() {
+        let root = std::env::temp_dir().join(format!("pm-potato-npm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("node_modules").join("pkg").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let shim = |target: &str| std::fs::write(root.join("claude.cmd"), format!("@ECHO off\r\n\"%dp0%\\{target}\"   %*\r\n")).unwrap();
+        let path = root.as_os_str();
+        // a shim that only starts a script (or names a program that is not there) stays missing
+        shim("node_modules\\pkg\\cli.js");
+        assert_eq!(program_in(path), None);
+        shim("node_modules\\pkg\\bin\\claude.exe");
+        assert_eq!(program_in(path), None);
+        std::fs::write(bin.join("claude.exe"), "x").unwrap();
+        assert_eq!(program_in(path), Some(bin.join("claude.exe")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

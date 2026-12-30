@@ -2,7 +2,7 @@
 // from ChatGPT or Claude. The engine does the reading, the cleaning and the writing (`potato/service/portable.rs`); this file
 // is the calls, the plain words, the ChatGPT/Claude reader, and the steps that make a new bot first and then fill it.
 import { invoke } from '@tauri-apps/api/core';
-import type { AvatarId, CompanionPersona, CompanionTransport } from './companion';
+import { helperAgentType, type AvatarId, type CompanionPersona, type CompanionTransport } from './companion';
 import { localized, t } from './i18n';
 import type { PotatoTransport } from './potato';
 
@@ -120,7 +120,7 @@ export function fakePortableTransport(seed: Partial<{ preview: PortablePreview; 
 // ---- words ------------------------------------------------------------------------------------------------------------
 
 export const PORTABLE_COPY = localized({
-  moveTitle: 'Move bots',
+  moveTitle: 'Move helpers',
   moveIntro: 'Bring a bot in from a file, from ChatGPT or Claude, or from a backup. Nothing is made until you have seen what is in it.',
   tabFile: 'Bot file',
   tabChat: 'ChatGPT or Claude',
@@ -137,7 +137,6 @@ export const PORTABLE_COPY = localized({
   makeBot: 'Make this bot',
   making: 'Making…',
   made: (name: string) => t('{name} is ready.', { name }),
-  noAgent: 'No agent is ready yet. Set one up first.',
   exportBot: 'Export bot',
   exporting: 'Exporting…',
   exportMemory: 'Include what it remembers',
@@ -318,14 +317,12 @@ export function companionName(name: string): string {
   return (name.replace(/\p{C}/gu, ' ').trim().slice(0, COMPANION_NAME_MAX).trim() || 'Imported bot');
 }
 
-/** Makes the companion and the bot (the first ready agent runs it, the default folder), and returns the bot's id. */
+/** Makes the companion and the bot (in the default folder, no coding agent started), and returns the bot's id. */
 export async function makeEmptyBot(t: Pick<PortableMakers, 'companions' | 'potato'>, spec: { name: string; avatar?: string; persona?: string }): Promise<string> {
-  const agents = await t.companions.agents();
-  const agentType = agents.find((a) => a.ok)?.id;
-  if (!agentType) throw new Error(PORTABLE_COPY.noAgent);
+  const agentType = helperAgentType(await t.companions.agents());
   const avatar = AVATARS.find((a) => a === spec.avatar) ?? 'bit';
   const persona = PERSONAS.find((p) => p === spec.persona) ?? 'plain';
-  const view = await t.companions.create({ name: companionName(spec.name), avatar, persona, agentType, folder: '', autoStart: true, memoryReview: true, napAt: { h: 4, m: 0 }, checkins: [] });
+  const view = await t.companions.create({ name: companionName(spec.name), avatar, persona, agentType, folder: '', autoStart: false, memoryReview: true, napAt: { h: 4, m: 0 }, checkins: [] });
   await t.potato.addBot(view.id);
   return view.id;
 }

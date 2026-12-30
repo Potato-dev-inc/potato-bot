@@ -95,6 +95,9 @@ pub struct StepInfo {
     pub tail: Option<String>,
     pub error: Option<String>,
     pub exit: Option<i64>,
+    /// A retry only: which try this is and how many there can be. An older brain sends neither.
+    pub attempt: Option<u64>,
+    pub attempts: Option<u64>,
 }
 
 /// How long a reply took and which model gave it. Every field is optional: an older brain sends none of them.
@@ -112,7 +115,7 @@ pub struct ReplyTiming {
 pub enum Event {
     Hello { protocol: u64, version: String, provider: String, packs: Vec<String>, surfaces: Vec<String> },
     Typing { conversation_id: String, on: bool },
-    Reply { conversation_id: String, in_reply_to: String, segments: Vec<String>, kaomoji: Option<String>, tone: Option<String>, note: bool },
+    Reply { conversation_id: String, in_reply_to: String, segments: Vec<String>, kaomoji: Option<String>, tone: Option<String>, note: bool, status: bool },
     Mood { mood: String, intensity: u64, energy: u64, hunger: u64 },
     Usage { model: String, prompt_tokens: u64, completion_tokens: u64, cache_hit_tokens: u64, cache_miss_tokens: u64, timing: ReplyTiming },
     HelperRequest { request_id: String, conversation_id: String, task: String, project: Option<String> },
@@ -190,6 +193,7 @@ pub fn parse_event(value: &Value) -> Option<Event> {
                 tone: text(value, "tone", 24),
                 // A mid-turn note (message_user): the turn is still running, so it does not end it.
                 note: value.get("note").and_then(Value::as_bool).unwrap_or(false),
+                status: value.get("status").and_then(Value::as_bool).unwrap_or(false),
             }
         }
         "mood" => {
@@ -261,6 +265,8 @@ pub fn parse_event(value: &Value) -> Option<Event> {
                 tail: text(value, "tail", 1200).filter(|s| !s.trim().is_empty()),
                 error: text(value, "error", 240).filter(|s| !s.trim().is_empty()),
                 exit: value.get("exit").and_then(Value::as_i64),
+                attempt: value.get("attempt").and_then(Value::as_u64),
+                attempts: value.get("attempts").and_then(Value::as_u64),
             },
         },
         "partial" => Event::Partial { conversation_id: text(value, "conversationId", 200)?, text: text(value, "text", 4000).unwrap_or_default() },

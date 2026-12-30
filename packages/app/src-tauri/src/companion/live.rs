@@ -312,6 +312,10 @@ impl Host for LiveHost {
         agents::agent_ok(agent_type, folder).map_err(str::to_string)
     }
 
+    fn agent_known(&self, agent_type: &str) -> Result<(), String> {
+        agents::agent_known(agent_type).map_err(str::to_string)
+    }
+
     fn agent_label(&self, agent_type: &str) -> String {
         crate::tui::descriptor_for(agent_type).map(|d| d.label).unwrap_or_else(|| agent_type.to_string())
     }

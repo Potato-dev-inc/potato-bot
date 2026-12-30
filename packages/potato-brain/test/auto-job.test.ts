@@ -89,6 +89,11 @@ test("no job tool, a job turn, or a non-owner turn keep the old line", async () 
 });
 
 test("the goal is the person's words, cut to the job limit", () => {
-  assert.match(promotedJobGoal("  fix   the\nbug "), /Finish the work in progress in this chat\. The person last said: fix the bug$/);
+  assert.equal(promotedJobGoal("  fix   the\nbug "), "fix the bug");
   assert.ok(promotedJobGoal("x".repeat(5000)).length <= JOB_GOAL_MAX);
+  // only the person's own words: no attached-file text, no retry note from the app
+  const asked = 'continue\n\n(Note from the app: it already ran 2 steps (check).)\n\nbook a table\n\n[Attached file: a.txt (8 B), saved at attachments/a.txt] Its text is quoted below.\n\na.txt:\nSECRET';
+  assert.equal(promotedJobGoal(asked), "book a table");
+  assert.equal(promotedJobGoal("continue"), "Finish the work in progress in this chat.");
+  for (const word of ["Continue", "CONTINUE", "繼續"]) assert.equal(promotedJobGoal(word), "Finish the work in progress in this chat.");
 });

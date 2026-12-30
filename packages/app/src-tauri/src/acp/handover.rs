@@ -227,10 +227,10 @@ impl Conversations {
         self.0.writers.swap(&id, &holder, Writer::Chat).ok()?;
         let session = self.live_session(&id).ok()?;
         session.release_hold();
-        session.replay_on_next_start();
-        // The chat of this conversation starts its history over from the replay (it holds what was said before).
-        super::chat::history_will_be_replayed(&id);
+        // The chat rebuilds from the replay once one has fully arrived; until then it keeps what it shows.
+        session.owe_replay();
         self.update(&id, |r| {
+            r.replay_rebuilds = true;
             r.last_known_state = LastState::Live;
             r.terminal_pane = None;
             r.push_notice(NoticeKind::TerminalEnded, "The terminal was closed. The chat has the conversation again.", super::conversations::now_ms());
@@ -242,9 +242,9 @@ impl Conversations {
     fn take_back(&self, id: &str) -> Result<BackInChat, HandOverError> {
         let session = self.live_session(id)?;
         session.release_hold();
-        session.replay_on_next_start();
-        super::chat::history_will_be_replayed(id);
+        session.owe_replay();
         self.update(id, |r| {
+            r.replay_rebuilds = true;
             r.last_known_state = LastState::Live;
             r.terminal_pane = None;
         });

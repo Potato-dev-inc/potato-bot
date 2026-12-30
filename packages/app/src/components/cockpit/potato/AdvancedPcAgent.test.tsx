@@ -71,15 +71,15 @@ describe('an agent on this PC, small things', () => {
     expect(toggle()).toBeNull();
   });
 
-  it('says on the card that the Labs switch is off, in both languages', async () => {
-    const why = 'Agy runs on this computer, and that is switched off. Turn on Agents on this PC in Settings > Labs, or pick another model.';
+  it('says on the card why an agent on this PC is not used, in both languages', async () => {
+    const why = 'Agy is off until the app restarts, because it used a tool that should have been refused.';
     const card = () => <BrainStateCard name="Fish" state="needs_agent" lastError={null} limitCents={0} onStart={async () => {}} blocked={why} />;
     await act(async () => root.render(card()));
-    expect(host.textContent).toContain('Settings > Labs');
+    expect(host.textContent).toContain('off until the app restarts');
     expect(host.textContent).not.toContain('not ready yet');
     setLocalePref('zh-TW');
     await act(async () => root.render(<div key="zh">{card()}</div>));
-    expect(host.textContent).toContain('「實驗室」');
+    expect(host.textContent).not.toContain('off until the app restarts');
     setLocalePref('en');
   });
 

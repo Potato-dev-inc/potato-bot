@@ -270,7 +270,7 @@ export class AnthropicProvider implements Provider {
           keepThinking = false;
           continue;
         }
-        const again = (err.status !== undefined ? err.status >= 500 : err.reason === "unreadable reply" || err.reason === "model stalled") && !retried;
+        const again = (err.status !== undefined ? err.status >= 500 : err.reason === "unreadable reply") && !retried;
         if (!again) throw err;
         retried = true;
         await pause(this.retryDelayMs, req.signal);

@@ -28,6 +28,8 @@ struct FakeHands {
     go_key_answer: Mutex<std::result::Result<(), String>>,
     go_checked: Mutex<Vec<String>>,
     polls: Mutex<u32>,
+    /// Runs while a key check is on the wire.
+    on_check: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// The pane the run's record names when it ends.
     pane_at_end: Mutex<Option<String>>,
     /// Whether `start` already knows the pane.
@@ -58,6 +60,9 @@ impl Hands for FakeHands {
         self.run.lock().clone()
     }
     fn check_key(&self, _key: &str) -> std::result::Result<(), String> {
+        if let Some(run) = self.on_check.lock().as_ref() {
+            run();
+        }
         self.key.lock().clone()
     }
     fn check_go_key(&self, key: &str) -> std::result::Result<(), String> {
@@ -118,7 +123,7 @@ fn world(name: &str) -> World {
         key: Mutex::new(Ok(())),
         go_key_answer: Mutex::new(Ok(())),
         go_checked: Mutex::new(Vec::new()),
-        polls: Mutex::new(0),
+        polls: Mutex::new(0), on_check: Mutex::new(None),
         pane_at_end: Mutex::new(None),
         pane_at_start: Mutex::new(true),
     });
@@ -234,7 +239,7 @@ fn world_hands_for(rig: &Rig) -> Arc<FakeHands> {
         key: Mutex::new(Ok(())),
         go_key_answer: Mutex::new(Ok(())),
         go_checked: Mutex::new(Vec::new()),
-        polls: Mutex::new(0),
+        polls: Mutex::new(0), on_check: Mutex::new(None),
         pane_at_end: Mutex::new(None),
         pane_at_start: Mutex::new(true),
     });
@@ -639,6 +644,49 @@ fn check_go_key_asks_the_plan_with_the_saved_key_and_gives_one_plain_sentence() 
 }
 
 #[test]
+fn the_go_check_uses_the_sign_in_on_this_computer_and_a_pasted_key_wins() {
+    let w = world("h-gosignin");
+    let state = || w.rig.svc.go_plan_state();
+    assert_eq!((state().installed, state().source, state().checked_ok), (false, None, false));
+    w.rig.host.secrets.lock().insert("__go_app".into(), String::new());
+    w.rig.host.secrets.lock().insert("__go_signin".into(), "oc-fake-signin-0000".into());
+    assert_eq!((state().installed, state().source), (true, Some("opencode")));
+    assert_eq!(w.rig.svc.check_go_key().unwrap(), "Works.");
+    assert!(!state().checked_ok, "only a pasted key is remembered");
+    w.rig.host.secrets.lock().insert(super::service::SECRET_GO.to_string(), "oc-fake-pasted-1111".into());
+    assert_eq!(w.rig.svc.check_go_key().unwrap(), "Works.");
+    assert_eq!(*w.hands.go_checked.lock(), vec!["oc-fake-signin-0000".to_string(), "oc-fake-pasted-1111".to_string()]);
+    assert_eq!((state().source, state().checked_ok), (Some("pasted"), true));
+    let json = serde_json::to_string(&state()).unwrap();
+    assert!(!json.contains("1111") && json.contains("\"checkedOk\":true"), "{json}");
+    // no internet says nothing about the key; a refusal does
+    *w.hands.go_key_answer.lock() = Err("Could not reach the plan. Check your internet.".into());
+    w.rig.svc.check_go_key().unwrap_err();
+    assert!(state().checked_ok);
+    *w.hands.go_key_answer.lock() = Err("The plan did not accept that key.".into());
+    w.rig.svc.check_go_key().unwrap_err();
+    assert!(!state().checked_ok);
+}
+
+#[test]
+fn a_checked_key_is_remembered_until_it_changes_or_the_provider_refuses_it() {
+    let w = world("h-checked");
+    let checked = || w.rig.svc.state().unwrap().key.checked_ok;
+    assert!(!checked());
+    w.rig.svc.check_key().unwrap();
+    assert!(checked());
+    let saved = std::fs::read_to_string(w.rig.root.join("key-checks.json")).unwrap();
+    assert!(!saved.contains(super::service_tests::KEY), "{saved}");
+    // saved again or removed (the secret commands call this)
+    w.rig.svc.forget_key_check(super::service::SECRET_DEEPSEEK);
+    assert!(!checked());
+    w.rig.svc.check_key().unwrap();
+    let sent = w.rig.svc.send("nimbus", "hi").unwrap();
+    w.rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":"app:dm:nimbus","inReplyTo":sent.id})]);
+    assert!(!checked(), "the running brain was refused");
+}
+
+#[test]
 fn the_state_the_page_reads_never_holds_the_key_only_the_last_four() {
     let w = world("h-mask");
     let state = serde_json::to_string(&w.rig.svc.state().unwrap()).unwrap();
@@ -649,7 +697,7 @@ fn the_state_the_page_reads_never_holds_the_key_only_the_last_four() {
     let mut names: Vec<&str> = settings.as_object().unwrap().keys().map(String::as_str).collect();
     names.sort_unstable();
     // `voice` holds the voice's name, the speed and the bot ids that read aloud: no key.
-    assert_eq!(names, vec!["anthropicModel", "brain", "custom", "dailyLimitCents", "dailyLimitOff", "defaultPersona", "fallbacks", "goModel", "sandboxActionsPerDay", "v", "voice"], "no field of the settings can hold a key");
+    assert_eq!(names, vec!["anthropicModel", "brain", "custom", "dailyLimitCents", "dailyLimitOff", "defaultPersona", "fallbacks", "finishHidden", "goModel", "sandboxActionsPerDay", "v", "voice"], "no field of the settings can hold a key");
 }
 
 #[test]
@@ -675,4 +723,26 @@ fn an_open_card_stays_answerable_after_many_later_rows() {
     }
     assert_eq!(w.rig.svc.state().unwrap().bots[0].open_cards, 1, "still counted as needing you");
     w.rig.svc.helper_decline("nimbus", "h-1").unwrap();
+}
+
+#[test]
+fn a_refusal_about_a_replaced_key_leaves_the_new_keys_mark() {
+    let w = world("h-oldkey");
+    let checked = || w.rig.svc.state().unwrap().key.checked_ok;
+    let fresh = concat!("sk-", "fake-replacement-key");
+    // from a brain that was started with the old key
+    let sent = w.rig.svc.send("nimbus", "hi").unwrap();
+    w.rig.host.secrets.lock().insert(super::service::SECRET_DEEPSEEK.into(), fresh.into());
+    w.rig.svc.forget_key_check(super::service::SECRET_DEEPSEEK);
+    w.rig.svc.check_key().unwrap();
+    w.rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":"app:dm:nimbus","inReplyTo":sent.id})]);
+    assert!(checked(), "the old brain's refusal is about the old key");
+    // from a check that was on the wire while the key changed
+    let host = w.rig.host.clone();
+    *w.hands.key.lock() = Err("DeepSeek did not accept that key.".into());
+    *w.hands.on_check.lock() = Some(Box::new(move || {
+        host.secrets.lock().insert(super::service::SECRET_DEEPSEEK.into(), "another".into());
+    }));
+    w.rig.svc.check_key().unwrap_err();
+    assert!(checked(), "a refused key that is gone says nothing about its replacement");
 }

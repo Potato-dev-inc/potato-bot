@@ -1,33 +1,36 @@
 // "Model" on the Advanced tab: which talk brain this bot uses. "Use the default" follows the Settings choice. The
-// engine starts the bot on the new brain from its next message. "My TUI agent" also picks the agent and how it runs:
-// the companion's own terminal or a Chat (ACP) session it starts in its own folder. A bot never borrows a pane from
+// engine starts the bot on the new brain from its next message. "Agents on this PC" is a chat with one of them (ACP,
+// started in the bot's own folder, after the page asks), Agy's locked brain, or a terminal. A bot never borrows a pane from
 // the main work area: its agent and provider belong to the bot. The chat box has the same picker (ComposerModelMenu).
 import { useEffect, useState } from 'react';
 import { t } from '../../../lib/i18n';
 import type { CompanionAgentOption, CompanionTransport, CompanionView } from '../../../lib/companion';
-import { chatCapable, tauriAcpChatApi, type AcpLaneAgent } from '../../../lib/acpChat';
-import { isTauri } from '../../../lib/cockpit-api';
+import { loadChatAgents, requestAgentChat, type ChatAgent, stopOldAgents } from '../../../lib/potato-agent-chat';
 import { sendPaneMessage } from '../../../lib/paneOutbox';
 import type { BrainKind } from '../../../lib/potato';
 import { plainError } from '../../../lib/potato';
-import { ADVANCED_COPY, brainChoices, brainFromValue, brainValue, pcAgentWarning, type AcpAgentChoice, type BotProvider } from '../../../lib/potato-botsettings';
+import { ADVANCED_COPY, brainChoices, brainFromValue, brainValue, pcAgentWarning, pcGroup, pcGroupNote, inComputerAgents, pcStateHint, type AcpAgentChoice, type BotProvider } from '../../../lib/potato-botsettings';
 import { GO_DEFAULT_MODEL, GO_MODELS, GO_REGION_HINT, goModelLabel } from '../../../lib/potato-go-models';
 import { ApiKeyField } from '../../settings/ApiKeyField';
 import { ClaudeBrain } from './ClaudeBrain';
 import {
+  AGENT_CHOICE_EVENT,
   SANDBOX_NOTICE,
   acpPaneOf,
   announceAgentChoice,
   readAcpPane,
   readAgentChoice,
-  writeAcpPane,
   writeAgentChoice,
+  acceptStart,
 } from '../../../lib/potato-agent-choice';
 import type { AgentsTransport } from '../../../lib/potato-agents';
 import { AdvancedAgents } from './AdvancedAgents';
 import { AdvancedSection } from './AdvancedSection';
+import { StartAgentSheet } from './StartAgentSheet';
 
 export interface AdvancedModelProps {
+  /** The bot's computer is turned on. */
+  computerOn?: boolean;
   brain: BrainKind | null;
   defaultBrain: BrainKind;
   onChange: (brain: BrainKind | null) => void;
@@ -51,7 +54,7 @@ export interface AdvancedModelProps {
   onAcpSetup?: (agent: string) => Promise<void>;
   /** The bot these choices belong to. */
   botId: string;
-  /** The bot's companion: its pane and the TUI agent it runs on ("My TUI agent"). */
+  /** The bot's companion: its pane and the terminal agent it runs on. */
   companion?: CompanionView | null;
   companionTransport?: CompanionTransport;
   onChanged?: () => void;
@@ -60,7 +63,7 @@ export interface AdvancedModelProps {
   agentsTransport?: AgentsTransport;
 }
 
-export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProviderChange, goModel, defaultGoModel, onGoModelChange, anthropicModel, defaultClaudeModel, onClaudeModelChange, acpAgents: brainAgents = [], acpBrain = null, onAcpChange, onAcpSetup, botId, companion, companionTransport, onChanged, onNotify, agentsTransport }: AdvancedModelProps) {
+export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProviderChange, goModel, defaultGoModel, onGoModelChange, anthropicModel, defaultClaudeModel, onClaudeModelChange, acpAgents: brainAgents = [], acpBrain = null, onAcpChange, onAcpSetup, botId, companion, companionTransport, onChanged, onNotify, agentsTransport, computerOn = false }: AdvancedModelProps) {
   const usingAgents = (brain ?? defaultBrain) === 'agents';
   const usingCustom = (brain ?? defaultBrain) === 'custom';
   const usingGo = (brain ?? defaultBrain) === 'go';
@@ -97,15 +100,15 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
     });
   };
   const [agents, setAgents] = useState<CompanionAgentOption[] | null>(null);
-  const [acpAgents, setAcpAgents] = useState<AcpLaneAgent[]>([]);
+  const [chats, setChats] = useState<ChatAgent[]>([]);
   const [listFailed, setListFailed] = useState(false);
   const [choice, setChoice] = useState<string>(() => readAgentChoice(botId));
   const acpAgentId = acpPaneOf(choice);
   const [acpPane, setAcpPane] = useState<string | null>(() => (acpAgentId ? readAcpPane(botId, acpAgentId) : null));
   const [busy, setBusy] = useState(false);
-  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [told, setTold] = useState(false);
+  const [asking, setAsking] = useState<string | null>(null);
   const tellAboutSandbox = async () => {
     const target = companion?.paneId;
     if (!target) return;
@@ -129,16 +132,25 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
     };
   }, [usingAgents, companionTransport]);
   useEffect(() => {
-    if (!usingAgents || !isTauri()) return;
     let live = true;
-    tauriAcpChatApi
-      .laneGet()
-      .then((view) => live && setAcpAgents(chatCapable(view)))
-      .catch(() => live && (setAcpAgents([]), setListFailed(true)));
+    loadChatAgents()
+      .then((list) => live && setChats(list))
+      .catch(() => {});
     return () => {
       live = false;
     };
-  }, [usingAgents]);
+  }, []);
+  // The message box's menu, or the sheet that started a chat, changed the choice.
+  useEffect(() => {
+    const again = () => {
+      const next = readAgentChoice(botId);
+      setChoice(next);
+      const agent = acpPaneOf(next);
+      setAcpPane(agent ? readAcpPane(botId, agent) : null);
+    };
+    window.addEventListener(AGENT_CHOICE_EVENT, again);
+    return () => window.removeEventListener(AGENT_CHOICE_EVENT, again);
+  }, [botId]);
   const announce = (value: string) => {
     setChoice(value);
     writeAgentChoice(botId, value);
@@ -157,64 +169,85 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
       setBusy(false);
     }
   };
-  const startAcp = async (agentId: string) => {
-    if (!companion?.folder) {
-      setError(t('This bot has no home folder to start a chat in.'));
-      return;
-    }
-    if (starting) return;
-    setStarting(true);
-    setError(null);
-    try {
-      const started = await tauriAcpChatApi.start(agentId, companion.folder, true, botId);
-      writeAcpPane(botId, agentId, started.pane_id);
-      setAcpPane(started.pane_id);
-      announceAgentChoice(botId);
-      onChanged?.();
-    } catch (cause) {
-      setError(plainError(cause, t('Could not start the chat.')));
-    } finally {
-      setStarting(false);
-    }
-  };
   const pick = async (value: string) => {
-    if (value.startsWith('acp:')) {
-      const id = value.slice(4);
-      announce(value);
-      setAcpPane(readAcpPane(botId, id));
-      await startAcp(id);
+    // Nothing of it runs yet, so choosing one here would start a program: ask first, and Cancel changes nothing.
+    if (companion && !companion.autoStart && !companion.paneId) {
+      setAsking(value);
       return;
     }
     announce('tui');
-    if (value.startsWith('tui:') && companion && value.slice(4) !== companion.agentType) {
-      await move(value.slice(4));
+    if (companion && value !== companion.agentType) await move(value);
+  };
+  const startAsked = async (agentType: string) => {
+    setAsking(null);
+    if (!companion || !companionTransport) return;
+    announce('tui');
+    acceptStart(botId);
+    try {
+      await companionTransport.update(companion.id, { agentType });
+      await companionTransport.wake(companion.id);
+      stopOldAgents(botId, 'tui');
+      onChanged?.();
+    } catch (cause) {
+      setError(plainError(cause, t('Could not start its agent.')));
     }
   };
-  const needed = acpAgentId ? acpAgents.find((a) => a.id === acpAgentId)?.label ?? acpAgentId : null;
-  const current = acpAgentId ? choice : `tui:${companion?.agentType ?? ''}`;
+  const brainRows = (values: string[]) =>
+    values.map((value) => {
+      const option = brainChoices(defaultBrain).find((o) => o.value === value)!;
+      return (
+        <option key={value} value={value}>
+          {option.label}
+        </option>
+      );
+    });
+  const needed = acpAgentId ? chats.find((a) => a.id === acpAgentId)?.label ?? acpAgentId : null;
+  // The same split as the message box's menu: an agent that is a locked brain here is never also a chat agent.
+  const inComputer = inComputerAgents(brainAgents, computerOn, (brain ?? defaultBrain) === 'acp' ? acpBrain : null);
+  const locked = brainAgents.filter((a) => a.onPc);
+  const chatRows = chats.filter((c) => !locked.some((a) => a.id === c.id));
+  const onChat = usingAgents && !!acpAgentId;
   return (
     <AdvancedSection title={ADVANCED_COPY.model} line={ADVANCED_COPY.modelLine} id="ck-adv-model">
       <select
         className="ck-potato-adv-input"
         aria-labelledby="ck-adv-model"
-        value={acpAgent ? `acp:${acpAgent.id}` : brainValue(brain)}
+        value={acpAgent ? `acp:${acpAgent.id}` : onChat && brain !== null ? `chat:${acpAgentId}` : brainValue(brain)}
         onChange={(event) => {
           const value = event.target.value;
-          if (value.startsWith('acp:')) onAcpChange?.(value.slice(4));
+          if (value.startsWith('chat:')) requestAgentChat(botId, value.slice(5));
+          else if (value.startsWith('acp:')) onAcpChange?.(value.slice(4));
           else onChange(brainFromValue(value));
         }}
       >
-        {brainChoices(defaultBrain).map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-        {brainAgents.map((agent) => (
+        {brainRows(['default', 'deepseek', 'custom'])}
+        {inComputer.map((agent) => (
           <option key={`brain-${agent.id}`} value={`acp:${agent.id}`}>
-            {agent.label}
+            {t('{agent} in its computer', { agent: agent.label })}
           </option>
         ))}
+        {brainRows(['anthropic', 'anthropic_plan'])}
+        <option value="chatgpt" disabled>
+          {`ChatGPT (${t('Not yet')})`}
+        </option>
+        <optgroup label={pcGroup()}>
+          {chatRows.map((agent) => (
+            <option key={`chat-${agent.id}`} value={`chat:${agent.id}`} disabled={agent.missing && !agent.getUrl}>
+              {agent.label}
+              {agent.missing ? ` (${t('Not found on this PC')})` : agent.install ? ` (${t('Chat add-on not installed yet')})` : ''}
+            </option>
+          ))}
+          {locked.map((agent) => (
+            <option key={`brain-${agent.id}`} value={`acp:${agent.id}`} disabled={!agent.setupDone}>
+              {agent.label}
+              {agent.setupDone ? '' : ` (${pcStateHint(agent)})`}
+            </option>
+          ))}
+          <option value="agents">{t('Open in a terminal')}</option>
+        </optgroup>
+        {brainRows(['go'])}
       </select>
+      <p className="ck-sub">{pcGroupNote()}</p>
       {acpAgent?.onPc && (
         <div className="ck-potato-adv-provider">
           {pcAgentWarning(acpAgent.label).map((line) => (
@@ -242,6 +275,9 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
           )}
         </div>
       )}
+      {asking && (
+        <StartAgentSheet terminal program={agents?.find((a) => a.id === asking)?.label ?? companion?.agentLabel ?? asking} agentId={asking} onStart={() => void startAsked(asking)} onCancel={() => setAsking(null)} />
+      )}
       {claudeKind && <ClaudeBrain kind={claudeKind} model={anthropicModel ?? null} defaultModel={defaultClaudeModel ?? ''} onModelChange={(model) => onClaudeModelChange?.(model)} onKeySaved={onChanged} />}
       {usingGo && (
         <div className="ck-potato-adv-provider">
@@ -257,7 +293,7 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
               ))}
             </select>
           </label>
-          <p className="ck-sub">{t('Only this bot. The Go key is one for all bots, in Settings.')}</p>
+          <p className="ck-sub">{t('Only this helper. The Go key is one for all helpers, in Settings.')}</p>
           <p className="ck-sub">{GO_REGION_HINT()}</p>
         </div>
       )}
@@ -297,47 +333,36 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
           />
         </div>
       )}
-      {usingAgents && <AdvancedAgents botId={botId} transport={agentsTransport} />}
+      {usingAgents && !acpAgentId && <AdvancedAgents botId={botId} transport={agentsTransport} />}
       {usingAgents && (
         <div className="ck-potato-adv-agent">
-          <label className="ck-sub" htmlFor="ck-adv-agent">
-            {t('Agent and how it runs')}
-          </label>
-          {companion ? (
-            <select id="ck-adv-agent" className="ck-potato-adv-input" value={current} disabled={busy || starting} onChange={(event) => void pick(event.target.value)}>
-              <optgroup label={t('Terminal (TUI)')}>
-                {agents === null ? (
-                  <option value={`tui:${companion.agentType}`}>{t('{name} (looking for agents...)', { name: companion.agentLabel })}</option>
-                ) : (
-                  <>
-                    {!agents.some((a) => a.id === companion.agentType) && <option value={`tui:${companion.agentType}`}>{companion.agentLabel}</option>}
-                    {agents.map((agent) => (
-                      <option key={agent.id} value={`tui:${agent.id}`} disabled={!agent.ok}>
-                        {agent.label}
-                        {agent.ok ? '' : ` (${agent.reason ?? t('not available')})`}
-                      </option>
-                    ))}
-                  </>
-                )}
-              </optgroup>
-              {acpAgents.length > 0 && (
-                <optgroup label={t('Chat (ACP)')}>
-                  {acpAgents.map((agent) => (
-                    <option key={`acp-${agent.id}`} value={`acp:${agent.id}`} disabled={agent.disabled}>
-                      {agent.label}
-                      {agent.disabled && agent.disabled_note ? ` (${agent.disabled_note})` : ''}
-                    </option>
-                  ))}
-                </optgroup>
+          {!acpAgentId && (
+            <>
+              <label className="ck-sub" htmlFor="ck-adv-agent">
+                {t('Agent in the terminal')}
+              </label>
+              {companion ? (
+                <select id="ck-adv-agent" className="ck-potato-adv-input" value={companion.agentType} disabled={busy} onChange={(event) => void pick(event.target.value)}>
+                  {agents === null ? (
+                    <option value={companion.agentType}>{t('{name} (looking for agents...)', { name: companion.agentLabel })}</option>
+                  ) : (
+                    <>
+                      {!agents.some((a) => a.id === companion.agentType) && <option value={companion.agentType}>{companion.agentLabel}</option>}
+                      {agents.map((agent) => (
+                        <option key={agent.id} value={agent.id} disabled={!agent.ok}>
+                          {agent.label}
+                          {agent.ok ? '' : ` (${agent.reason ?? t('not available')})`}
+                        </option>
+                      ))}
+                    </>
+                  )}
+                </select>
+              ) : (
+                <p className="ck-sub">{t('Make the companion first, then pick the agent it runs on.')}</p>
               )}
-            </select>
-          ) : (
-            <p className="ck-sub">{t('Make the companion first, then pick the agent it runs on.')}</p>
+            </>
           )}
-          {current.endsWith(':codex') && <p className="ck-sub">{t("Codex asks before it uses the bot's computer. Unattended work waits for your answer.")}</p>}
-          <p className="ck-sub">
-            {t("Terminal keeps the agent's own screen. Chat (ACP) starts a chat session in the bot's own folder, with the agent's model, mode and effort chips.")}
-          </p>
+          {(acpAgentId ?? companion?.agentType) === 'codex' && <p className="ck-sub">{t("Codex asks before it uses the bot's computer. Unattended work waits for your answer.")}</p>}
           {listFailed && (
             <p className="ck-sub" role="alert">
               {t('Could not look for every agent. The list may be short; close and open this tab to try again.')}
@@ -345,15 +370,18 @@ export function AdvancedModel({ brain, defaultBrain, onChange, custom, onProvide
           )}
           {acpAgentId && !acpPane && (
             <div className="ck-potato-adv-agentstart">
-              <p className="ck-sub" role={error ? 'alert' : undefined}>
-                {error ?? t('Start {name} as a chat session.', { name: needed ?? '' })}
-              </p>
-              <button type="button" className="ck-btn ck-btn--secondary" disabled={starting} onClick={() => void startAcp(acpAgentId)}>
-                {starting ? t('Starting…') : t('Start chat')}
+              <p className="ck-sub">{t('Start {name} as a chat session.', { name: needed ?? '' })}</p>
+              <button type="button" className="ck-btn ck-btn--secondary" onClick={() => requestAgentChat(botId, acpAgentId)}>
+                {t('Start chat')}
               </button>
             </div>
           )}
-          {acpPane && <p className="ck-sub">{t('The chat is running in pane {pane}.', { pane: acpPane })}</p>}
+          {error && (
+            <p className="ck-sub" role="alert">
+              {error}
+            </p>
+          )}
+          {acpPane && <p className="ck-sub">{t('Talk to {name} in the chat of this helper.', { name: needed ?? '' })}</p>}
           {companion?.paneId && (
             <div className="ck-potato-adv-agentstart">
               <button type="button" className="ck-btn ck-btn--plain" onClick={() => void tellAboutSandbox()}>

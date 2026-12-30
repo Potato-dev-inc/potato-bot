@@ -1,7 +1,7 @@
 {
   "id": "blank",
-  "name": "Blank",
+  "name": "Plain helper",
   "avatar": "mochi",
-  "doing": "A plain helper. You tell it what to do.",
+  "doing": "Just chat. You tell it what to do.",
   "needsComputer": false
 }

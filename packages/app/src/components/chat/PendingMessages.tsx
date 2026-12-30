@@ -1,6 +1,7 @@
 // Messages the person wrote that the agent has not shown in the conversation yet: waiting, being sent, just sent,
 // or failed. They sit at the bottom of the chat as bubbles; the real message replaces the bubble once the agent's
 // session (or the screen) shows it.
+import { t } from '../../lib/i18n';
 import { useState } from 'react';
 import type { OutboxMessage } from '../../lib/paneOutbox';
 
@@ -40,12 +41,12 @@ function Bubble({ message, onCancel, onHide, onSendNow }: { message: OutboxMessa
         <div className="ck-chat-pending-meta">
           {state === 'queued' && (
             <>
-              <span data-testid="chat-pending-waiting">{onSendNow && message.waitingFor?.startsWith(WAITING_FOR_TURN) ? WAITING_FOR_TURN_WORDS : (message.waitingFor ?? 'Waiting…')}</span>
+              <span data-testid="chat-pending-waiting">{onSendNow && message.waitingFor?.startsWith(WAITING_FOR_TURN) ? t(WAITING_FOR_TURN_WORDS) : t(message.waitingFor ?? 'Waiting…')}</span>
               {onSendNow && message.waitingFor?.startsWith(WAITING_FOR_TURN) && (
                 <>
                   <span aria-hidden="true">·</span>
                   <button type="button" className="ck-chat-link" data-testid="chat-pending-send-now" onClick={onSendNow}>
-                    Send now
+                    {t('Send now')}
                   </button>
                   <span aria-hidden="true">·</span>
                 </>
@@ -57,28 +58,28 @@ function Bubble({ message, onCancel, onHide, onSendNow }: { message: OutboxMessa
                   void onCancel(message.id).then(setNote);
                 }}
               >
-                Cancel
+                {t('Cancel')}
               </button>
             </>
           )}
-          {state === 'sending' && <span>Sending…</span>}
-          {state === 'sent' && <span>Sent</span>}
+          {state === 'sending' && <span>{t('Sending…')}</span>}
+          {state === 'sent' && <span>{t('Sent')}</span>}
           {state === 'failed' && (
             <>
               <span role="alert" data-testid="chat-pending-error">
-                {message.error ?? 'Could not send the message.'}
+                {message.error ?? t('Could not send the message.')}
               </span>
               <button
                 type="button"
                 className="ck-chat-link"
                 onClick={() => {
-                  void copy(message.text).then((ok) => setNote(ok ? 'Copied.' : 'Could not copy.'));
+                  void copy(message.text).then((ok) => setNote(ok ? t('Copied.') : t('Could not copy.')));
                 }}
               >
-                Copy text
+                {t('Copy text')}
               </button>
               <button type="button" className="ck-chat-link" onClick={() => onHide(message.id)}>
-                Hide
+                {t('Hide')}
               </button>
             </>
           )}

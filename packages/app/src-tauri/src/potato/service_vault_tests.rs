@@ -75,6 +75,13 @@ fn all_text(dir: &Path, out: &mut String) {
     }
 }
 
+/// Whether `secret` is in `text`. A short code sits by chance inside timestamps and ids, so it counts only as a value of its
+/// own: no letter or digit right before or after it.
+fn holds(text: &str, secret: &str) -> bool {
+    let joined = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    text.match_indices(secret).any(|(at, _)| secret.len() >= 5 || !(joined(text[..at].chars().next_back()) || joined(text[at + secret.len()..].chars().next())))
+}
+
 /// Nowhere the bot, the thread, the log or a file under the app's data (except `vault.json`, which holds metadata) holds a secret.
 fn assert_no_secret_anywhere(rig: &Rig, secrets: &[&str]) {
     let sent = rig.inbox(0).0.iter().map(Value::to_string).collect::<String>();
@@ -83,12 +90,22 @@ fn assert_no_secret_anywhere(rig: &Rig, secrets: &[&str]) {
     let mut files = String::new();
     all_text(&rig.root, &mut files);
     for secret in secrets {
-        assert!(!sent.contains(secret), "sent to the brain: {secret}");
-        // a 3-digit code can sit inside a timestamp, so the thread is searched for the longer secrets only
-        assert!(secret.len() < 5 || !thread.contains(secret), "in the thread: {secret}");
-        assert!(!log.contains(secret), "in the log: {secret}");
-        assert!(!files.contains(secret), "in a file: {secret}");
+        assert!(!holds(&sent, secret), "sent to the brain: {secret}");
+        assert!(!holds(&thread, secret), "in the thread: {secret}");
+        assert!(!holds(&log, secret), "in the log: {secret}");
+        assert!(!holds(&files, secret), "in a file: {secret}");
     }
+}
+
+#[test]
+fn a_short_code_is_found_as_a_value_and_not_inside_a_longer_one() {
+    for text in ["737", "cvc=737", r#"{"cvc":"737"}"#, "code 737.", "a1737 then 737"] {
+        assert!(holds(text, "737"), "{text}");
+    }
+    for text in [r#"{"at":1798737000}"#, "m-5e8737989986", "7370"] {
+        assert!(!holds(text, "737"), "{text}");
+    }
+    assert!(holds("x4242 4242y", "4242 4242"), "a long secret is found anywhere");
 }
 
 // ---- saved logins -------------------------------------------------------------------------------------------------

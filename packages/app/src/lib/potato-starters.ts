@@ -4,7 +4,7 @@
 // `makeStarterBot` uses the existing calls only: companion create, bot add, instructions save, tools set, routine create.
 import { z } from 'zod';
 import { localized, t } from './i18n';
-import type { AvatarId, CompanionPersona, CompanionTransport, CompanionView } from './companion';
+import { helperAgentType, type AvatarId, CompanionPersona, CompanionTransport, CompanionView } from './companion';
 import type { PotatoTransport } from './potato';
 import { INSTRUCTIONS_MAX, type BotSettingsTransport, type ToolSwitches } from './potato-botsettings';
 import type { RoutineInput, RoutinesTransport } from './potato-routines';
@@ -42,6 +42,8 @@ export const starterSchema = z
     // Optional life areas: a notes page and a phone watch. Never `orders`: a watch from a starter always asks first.
     notes: z.object({ title: z.string().min(1).max(60) }).strict().optional(),
     watch: z.object({ appName: z.string().min(1).max(60) }).strict().optional(),
+    // What has to be set up before it can do its job. Absent: it works right away.
+    needs: z.enum(['computer', 'labs', 'folder']).optional(),
     needsComputer: z.boolean(),
   })
   .strict();
@@ -65,7 +67,7 @@ export const STARTER_COPY = localized({
   intro: 'Pick one. You can change it later.',
   needsComputer: "Needs the helper's computer",
   setByHand: 'Set up by hand',
-  blankName: 'Blank',
+  firstTitle: 'What should your first helper do?',
 });
 
 const DEFAULT_TOOLS: ToolSwitches = { helpers: true, computer: true, web: true };
@@ -117,13 +119,11 @@ export function starterRoutine(starter: StarterTemplate): RoutineInput | null {
 }
 
 /**
- * Makes the bot a template describes and returns its id. Blank makes a plain bot only. The first ready agent runs it
- * (the same default the setup sheet picks), and the folder is the default one.
+ * Makes the bot a template describes and returns its id. Blank makes a plain bot only, in the default folder. It starts
+ * no coding agent (`helperAgentType`).
  */
 export async function makeStarterBot(starter: StarterTemplate, transports: StarterTransports, onStep?: (label: string, n: number, total: number) => void, flags: StarterFlags = {}): Promise<string> {
-  const agents = await transports.companions.agents();
-  const agentType = agents.find((a) => a.ok)?.id;
-  if (!agentType) throw new Error('No agent is ready yet. Set one up first.');
+  const agentType = helperAgentType(await transports.companions.agents());
   const routine = starterRoutine(starter);
   const makes = starterMakes(starter, transports, flags);
   const total = 2 + (starter.instructions ? 1 : 0) + (starter.tools ? 1 : 0) + (routine ? 1 : 0) + (makes.notes ? 1 : 0) + (makes.watch ? 1 : 0);
@@ -136,7 +136,8 @@ export async function makeStarterBot(starter: StarterTemplate, transports: Start
     persona: PERSONA,
     agentType,
     folder: '',
-    autoStart: true,
+    // No hidden coding agent: chat and routines use the talk brain. "My TUI agent" turns it on (PotatoPage).
+    autoStart: false,
     memoryReview: true,
     napAt: NAP,
     checkins: [],

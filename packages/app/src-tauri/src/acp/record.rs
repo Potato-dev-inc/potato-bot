@@ -79,6 +79,12 @@ pub struct ConversationRecord {
     pub bot_id: Option<String>,
     pub created_ms: u64,
     pub updated_ms: u64,
+    /// It was in a terminal when the app closed: the next replay of its history replaces what the chat shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay_rebuilds: bool,
+    /// A session was once lost: the agent's history no longer has everything the chat shows, so no replay replaces it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_lost: bool,
 }
 
 impl ConversationRecord {
@@ -179,7 +185,7 @@ mod tests {
             last_known_state: LastState::Live,
             terminal_pane: None,
             notices: Vec::new(),
-            bot_id: None,
+            bot_id: None, replay_rebuilds: false, history_lost: false,
             created_ms: 1,
             updated_ms: 1,
         }
@@ -254,7 +260,7 @@ mod journal_sweep_tests {
     fn rec(id: &str, state: LastState) -> ConversationRecord {
         ConversationRecord {
             id: id.into(), agent: "codex".into(), session_id: None, cwd: "D:/w".into(), lane: RunLane::Acp,
-            last_known_state: state, terminal_pane: None, notices: Vec::new(), bot_id: None, created_ms: 1, updated_ms: 1,
+            last_known_state: state, terminal_pane: None, notices: Vec::new(), bot_id: None, replay_rebuilds: false, history_lost: false, created_ms: 1, updated_ms: 1,
         }
     }
 

@@ -520,3 +520,23 @@ fn a_changed_missing_or_extra_server_file_stops_it_before_the_next_prompt() {
         rig.svc.stop_all(Duration::from_secs(5));
     }
 }
+
+/// A message sent right after an answer, before "typing off" arrived, still goes to a run made with what the settings give now.
+#[test]
+fn a_message_right_after_an_answer_does_not_reach_a_run_with_older_tools() {
+    let (rig, pc) = pc_rig("tools-quick", "modes=default");
+    let _fake = computer(&rig);
+    say(&rig, "hi");
+    wait_for(&rig, "the turn to be over", || !rig.svc.state().unwrap().bots[0].typing);
+    // the gap: the next turn's answer is in, its "typing off" is not
+    rig.post(vec![json!({"v":1,"type":"typing","conversationId":"app:dm:nimbus","on":true})]);
+    rig.post(vec![json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":"m-1","segments":["ok"]})]);
+    let mut tools = super::bot_settings::load(rig.svc.root(), "nimbus").unwrap().tools;
+    tools.computer = false;
+    rig.svc.set_tools("nimbus", tools).unwrap();
+    let before = pc.starts.load(std::sync::atomic::Ordering::SeqCst);
+    say(&rig, "now");
+    assert_eq!(pc.starts.load(std::sync::atomic::Ordering::SeqCst), before + 1, "replaced before the message");
+    assert!(!lock_dir(&rig).join("config/mcp_config.json").exists(), "the computer is off for this bot");
+    rig.svc.stop_all(Duration::from_secs(5));
+}

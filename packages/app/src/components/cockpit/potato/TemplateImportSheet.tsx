@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { plainError } from '../../../lib/potato';
 import { t } from '../../../lib/i18n';
 import { changeKey, flagWords, isLocked, isRebound, knownAppName, TEMPLATE_COPY, type TemplatesTransport, type TplChanges, type TplOpened, type TplOpenedLocked, type TplPreview } from '../../../lib/potato-templates';
+import { helperAgentType } from '../../../lib/companion';
 import type { StarterTransports } from '../../../lib/potato-starters';
 import { lineDiff } from '../../chat/chatDiff';
 import { useSheetKeys } from '../Sheet';
@@ -152,9 +153,7 @@ export function TemplateImportSheet({ templates, transports, thinkerBotId, onMad
     if (!opened || !shown || !seen) return;
     // A NEW helper is made first and removed again if the install fails, so a refused template leaves nothing behind.
     const agents = await transports.companions.agents();
-    const agentType = agents.find((a) => a.ok)?.id;
-    if (!agentType) throw new Error('No agent is ready yet. Set one up first.');
-    const view = await transports.companions.create({ name: shown.name, avatar: 'mochi', persona: 'plain', agentType, folder: '', autoStart: false, memoryReview: true, napAt: { h: 4, m: 0 }, checkins: [] });
+    const view = await transports.companions.create({ name: shown.name, avatar: 'mochi', persona: 'plain', agentType: helperAgentType(agents), folder: '', autoStart: false, memoryReview: true, napAt: { h: 4, m: 0 }, checkins: [] });
     try {
       await transports.potato.addBot(view.id);
       await templates.install(opened.incoming, useAdapted, seen, yes, view.id);

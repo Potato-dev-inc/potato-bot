@@ -148,6 +148,11 @@ impl Keeper {
         }
     }
 
+    /// The agent cannot start at all: stopped until the person wakes it or tries again.
+    pub fn give_up(&mut self) {
+        self.phase = Phase::Stopped;
+    }
+
     /// Switch off (sleep or archive). The next step closes a pane that is still there.
     pub fn sleep(&mut self) {
         self.want = false;

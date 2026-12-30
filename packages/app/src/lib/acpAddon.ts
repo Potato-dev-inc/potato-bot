@@ -23,7 +23,6 @@ export interface AddonStatus {
 }
 
 export interface AddonList {
-  labsEnabled: boolean;
   addons: AddonStatus[];
 }
 
@@ -39,7 +38,6 @@ const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNA
 const noopUnlisten: UnlistenFn = () => {};
 
 interface ListWire {
-  labs_enabled?: boolean;
   addons?: unknown;
 }
 
@@ -66,7 +64,7 @@ export function parseStatus(raw: unknown): AddonStatus | null {
 
 export function parseList(wire: ListWire | null | undefined): AddonList {
   const addons = Array.isArray(wire?.addons) ? wire!.addons.map(parseStatus).filter((s): s is AddonStatus => s !== null) : [];
-  return { labsEnabled: wire?.labs_enabled === true, addons };
+  return { addons };
 }
 
 const wireStatus = (raw: unknown): AddonStatus => {
@@ -77,11 +75,11 @@ const wireStatus = (raw: unknown): AddonStatus => {
 
 export const tauriAcpAddonApi: AcpAddonApi = {
   list: async () => {
-    if (!isTauri()) return { labsEnabled: false, addons: [] };
+    if (!isTauri()) return { addons: [] };
     try {
       return parseList(await invoke<ListWire>('acp_addon_status'));
     } catch {
-      return { labsEnabled: false, addons: [] }; // an older build without the command
+      return { addons: [] }; // an older build without the command
     }
   },
   install: async (agentId) => {

@@ -1684,3 +1684,18 @@ fn reply_waits_for_the_owners_words_like_other() {
     t.rig.svc.live_act("nimbus", &live_id(&t), "reply").unwrap();
     assert!(t.last_note().starts_with("Type what Nimbus should do about the School notifications."), "{}", t.last_note());
 }
+
+#[test]
+fn a_wake_that_fails_does_not_show_the_last_plan_error_again() {
+    let _labs = super::life::labs_lock(false);
+    let t = w("stale_plan");
+    t.rig.host.secrets.lock().insert("__plan_program".into(), "C:\\bin\\plan.exe".into());
+    t.rig.svc.set_settings(crate::potato::store::Settings { brain: crate::potato::store::BrainKind::AnthropicPlan, ..Default::default() }).unwrap();
+    let sent = t.rig.svc.send("nimbus", "hi again").unwrap();
+    t.rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":DM,"inReplyTo":sent.id})]);
+    t.rig.svc.set_settings(Default::default()).unwrap();
+    t.rig.svc.tick();
+    let item = t.wake("n-1");
+    t.rig.post(vec![json!({"v":1,"type":"error","code":"PROVIDER_AUTH","conversationId":WAKE,"inReplyTo":item["id"]})]);
+    assert_eq!(t.rig.svc.state().unwrap().bots[0].last_error.as_deref(), Some("PROVIDER_AUTH"));
+}

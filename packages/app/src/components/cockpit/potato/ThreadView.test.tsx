@@ -80,7 +80,7 @@ describe('ThreadView', () => {
   });
 
   it('shows the header: name, brain, mood text, voice switch and Stop while it runs', () => {
-    const { props } = setup({ bot: bot({ mood: { mood: 'genki', intensity: 3, energy: 60, hunger: 5 } }) });
+    const { props } = setup({ bot: bot({ mood: { mood: 'genki', intensity: 3, energy: 60, hunger: 5 } }), messages: [msg({ text: 'Sure.', from: { kind: 'bot', name: 'Fish' } })] });
     act(() => root.render(<ThreadView {...props} />));
     expect(host.querySelector('h1')?.textContent).toBe('Fish');
     expect(host.textContent).toContain('DeepSeek · Running');
@@ -98,7 +98,7 @@ describe('ThreadView', () => {
   });
 
   it('switching the voice asks the app for the other pack', async () => {
-    const { props, transport } = setup();
+    const { props, transport } = setup({ messages: [msg({ text: 'Sure.', from: { kind: 'bot', name: 'Fish' } })] });
     await act(async () => root.render(<ThreadView {...props} />));
     await act(async () => buttonByText(host, 'Potato')!.click());
     expect(transport.calls.find((c) => c.method === 'setPersona')?.args).toEqual(['fish', 'potato']);
@@ -203,7 +203,7 @@ describe('ThreadView', () => {
     const onOpenCompanion = vi.fn();
     const { props } = setup({ bot: bot({ brainState: 'agents', mood: { mood: 'genki', intensity: 1, energy: 1, hunger: 1 } }), settings: { ...SETTINGS, brain: 'agents' }, onOpenCompanion });
     await act(async () => root.render(<ThreadView {...props} />));
-    expect(host.textContent).toContain('Mood and personas need the DeepSeek or OpenCode Go brain.');
+    expect(host.textContent).toContain('Mood and personas need DeepSeek or OpenCode Go.');
     expect(host.querySelector('[role="tab"]')).toBeNull();
     expect(host.querySelector('textarea')).toBeNull();
     expect(host.textContent).not.toContain('energy');

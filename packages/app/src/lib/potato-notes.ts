@@ -9,6 +9,7 @@ const WAIT_NOTE = 'Routine: Wait finished';
 export const STOPPED_TAIL = '(Stopped before it finished.)';
 const CUT_TAIL = '(The answer was cut. Ask me to go on.)';
 const ASKED = 'I asked. I will pick this up when you answer.'; // `life-tools.ts`
+const RESTORED = 'Restored from a copy.'; // `service/portable.rs`
 const STEPS_TAIL = /^(.+\.) (?:1 step was finished|(\d+) steps were finished)\.$/s;
 const UNIT = /^(\d+) (hour|hours|minutes)$/;
 
@@ -63,7 +64,7 @@ function riskWhy(text: string): string | null {
 
 /** A bot's reply: only the lines the app writes (it asked with a card; it was cut off) are swapped; the bot's own words never are. */
 export function replyText(text: string): string {
-  if (text === ASKED) return t(ASKED);
+  if (text === ASKED || text === RESTORED) return t(text);
   if (text && getLocale() !== 'en' && patterns().some((p) => p.key in ZH_TW_PC_AGENT_LINES && p.pattern.test(text))) return whole(text);
   const tail = [STOPPED_TAIL, CUT_TAIL].find((x) => text.endsWith(`\n\n${x}`));
   if (!tail || getLocale() === 'en') return text;

@@ -46,6 +46,38 @@
   font-size: 13px;
 }
 
+.cockpit .ck-potato-starters-group {
+  margin: 12px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cockpit .ck-potato-starters-more {
+  margin-top: 12px;
+}
+
+.cockpit .ck-potato-name-step {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.cockpit .ck-potato-name-step input {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sep);
+  background: var(--fill);
+  color: var(--label);
+  font: inherit;
+}
+
+.cockpit .ck-potato-name-actions {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
 .cockpit .ck-potato-starters-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));

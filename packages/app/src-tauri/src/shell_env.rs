@@ -129,7 +129,7 @@ fn is_native(path: &std::path::Path) -> bool {
 /// npm / pnpm / cmd-shim templates (`%dp0%`, `%~dp0`, `$basedir`, `$PSScriptRoot`) and absolute
 /// targets, so a store path or a custom global prefix works as well as the default one.
 #[cfg(windows)]
-fn native_exe_from_shim(shim: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn native_exe_from_shim(shim: &std::path::Path) -> Option<PathBuf> {
     let dir = shim.parent()?;
     let text = std::fs::read_to_string(shim).ok()?;
     let mut fallback = None;

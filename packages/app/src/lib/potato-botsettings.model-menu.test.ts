@@ -11,7 +11,9 @@ describe('modelMenuItems', () => {
     const t = fakeBotSettingsTransport({ options: { acpAgents: [claude, { id: 'codex', label: 'Codex', setupDone: false }] } });
     const items = modelMenuItems(await t.options('b'), 'deepseek');
     const ids = items.map((i) => i.id);
-    expect(ids.slice(0, 4)).toEqual(['default', 'deepseek', 'custom', 'agents']);
+    // the terminal row is last in its own group, not among the brains
+    expect(ids.slice(0, 3)).toEqual(['default', 'deepseek', 'custom']);
+    expect(ids).toContain('agents');
     expect(ids).toContain('agent:claude');
     expect(GO_MODELS.every((m) => ids.includes(`go:${m.id}`))).toBe(true);
     expect(items.find((i) => i.id === 'custom')).toMatchObject({ disabled: true, hint: 'Set it up in Advanced' });

@@ -27,6 +27,10 @@ export interface ThreadHeaderProps {
   brain: PotatoSettings['brain'];
   /** "Through my agents": no mood, voice or Stop / Start of its own. */
   through: boolean;
+  /** No answer yet: "Thinks with ..." and no tone buttons. */
+  unanswered?: boolean;
+  /** The agent whose chat on this PC is this helper's thread. */
+  chatsWith?: string;
   onPersona: (next: TalkPersona) => void;
   onStop: () => void;
   onStart: () => void;
@@ -34,7 +38,7 @@ export interface ThreadHeaderProps {
   panel?: { open: boolean; onToggle: () => void; onOpenSettings?: () => void; onMenu?: () => void; menuOpen?: boolean };
 }
 
-export function ThreadHeader({ bot, brain, through, onPersona, onStop, onStart, panel }: ThreadHeaderProps) {
+export function ThreadHeader({ bot, brain, through, unanswered = false, chatsWith, onPersona, onStop, onStart, panel }: ThreadHeaderProps) {
   const action = through ? null : runButton(bot.brainState);
   const duet = useDuet();
   const status = listStatus(bot);
@@ -100,7 +104,7 @@ export function ThreadHeader({ bot, brain, through, onPersona, onStop, onStart, 
             )}
           </h1>
           <p className="ck-sub ck-potato-brain">
-            {bot.pcAgent ? t('{agent} on this PC', { agent: bot.pcAgent }) : brainLabel(brain)} · {duet && status ? <RingWord tone={status} word={status === 'working' || status === 'needs' ? LIST_COPY.status[status] : brainStateWord(bot.brainState) || LIST_COPY.status[status]} /> : brainStateWord(bot.brainState)}
+            {chatsWith ? t('Chats with {agent} on this PC', { agent: chatsWith }) : bot.pcAgent ? t('{agent} on this PC', { agent: bot.pcAgent }) : unanswered && bot.brainState === 'needs_key' ? t('Nothing to think with yet') : unanswered ? t('Thinks with {x}', { x: brainLabel(brain) }) : brainLabel(brain)}{unanswered && bot.brainState === 'needs_key' && !bot.pcAgent ? null : <> · {duet && status ? <RingWord tone={status} word={status === 'working' || status === 'needs' ? LIST_COPY.status[status] : brainStateWord(bot.brainState) || LIST_COPY.status[status]} /> : brainStateWord(bot.brainState)}</>}
           </p>
         </div>
         {!duet && today}
@@ -110,23 +114,23 @@ export function ThreadHeader({ bot, brain, through, onPersona, onStop, onStart, 
       {!through && (
         <div className="ck-potato-head-extra">
           {/* The Professional pack has no mood, so the chip is not shown for it. */}
-          {bot.talkPersona !== 'pro' && <MoodChip mood={bot.mood} />}
-          <PersonaSwitch value={bot.talkPersona} onChange={onPersona} />
+          {!unanswered && bot.talkPersona !== 'pro' && <MoodChip mood={bot.mood} />}
+          {!unanswered && <PersonaSwitch value={bot.talkPersona} onChange={onPersona} />}
           {/* The New look keeps Stop in the "..." menu where the head is narrow. */}
           {action === 'stop' && duet && (
-            <button type="button" className="ck-btn ck-btn--secondary ck-potato-head-stop" title={t("Stop {name}'s brain", { name: bot.name })} aria-label={t('Stop {name}', { name: bot.name })} onClick={onStop}>
+            <button type="button" className="ck-btn ck-btn--secondary ck-potato-head-stop" title={t('Stop {name}', { name: bot.name })} aria-label={t('Stop {name}', { name: bot.name })} onClick={onStop}>
               {t('Stop')}
             </button>
           )}
         </div>
       )}
       {action === 'stop' && !duet && (
-        <button type="button" className="ck-btn ck-btn--secondary" title={t("Stop {name}'s brain", { name: bot.name })} aria-label={t('Stop {name}', { name: bot.name })} onClick={onStop}>
+        <button type="button" className="ck-btn ck-btn--secondary" title={t('Stop {name}', { name: bot.name })} aria-label={t('Stop {name}', { name: bot.name })} onClick={onStop}>
           {t('Stop')}
         </button>
       )}
       {action === 'start' && (
-        <button type="button" className="ck-btn ck-btn--secondary" title={t("Start {name}'s brain", { name: bot.name })} aria-label={t('Start {name}', { name: bot.name })} onClick={onStart}>
+        <button type="button" className="ck-btn ck-btn--secondary" title={t('Start {name}', { name: bot.name })} aria-label={t('Start {name}', { name: bot.name })} onClick={onStart}>
           {t('Start')}
         </button>
       )}

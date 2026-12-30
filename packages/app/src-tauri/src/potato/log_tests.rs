@@ -30,7 +30,7 @@ fn a_node_crash_gives_its_error_line_not_the_stack() {
     assert_eq!(last_reason(&lines).unwrap(), "Error: EISDIR: illegal operation on a directory, lstat 'C:'");
     assert_eq!(
         stopped_note("Mochi", &lines),
-        "Mochi's brain stopped: Error: EISDIR: illegal operation on a directory, lstat 'C:'. Press Start again."
+        "Mochi stopped: Error: EISDIR: illegal operation on a directory, lstat 'C:'. Press Start again."
     );
 }
 
@@ -65,7 +65,7 @@ fn an_error_older_than_the_last_start_is_not_blamed() {
 #[test]
 fn an_empty_ring_keeps_the_plain_sentence() {
     assert_eq!(last_reason(&[]), None);
-    assert_eq!(stopped_note("Mochi", &[]), "Mochi's brain stopped. Press Start again.");
+    assert_eq!(stopped_note("Mochi", &[]), "Mochi stopped. Press Start again.");
 }
 
 #[test]

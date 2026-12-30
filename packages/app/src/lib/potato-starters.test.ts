@@ -36,7 +36,7 @@ function transports() {
 describe('starter template files', () => {
   it('has ten files, one per card, in the order the picker shows, Blank last', () => {
     expect(loadStarterFiles()).toHaveLength(10);
-    expect(STARTERS.map((s) => s.name)).toEqual(['Inbox helper', 'Research buddy', 'Daily planner', 'Website tester', 'Code watcher', 'Shop helper', 'School helper', 'Money helper', 'Friends helper', 'Blank']);
+    expect(STARTERS.map((s) => s.name)).toEqual(['Inbox helper', 'Research buddy', 'Daily planner', 'Website tester', 'Code watcher', 'Shop helper', 'School helper', 'Money helper', 'Friends helper', 'Plain helper']);
   });
 
   it.each(loadStarterFiles().map((f) => [f.path, f.data] as const))('%s validates against the schema', (_path, data) => {
@@ -66,6 +66,12 @@ describe('starter template files', () => {
     for (const s of STARTERS) {
       expect(s.needsComputer, s.id).toBe(!!(s.tools && (s.tools.computer || s.tools.web)));
     }
+    // `needs` says why a card is not "Ready now": it must agree with what the card asks for.
+    for (const s of STARTERS) {
+      if (s.needsComputer) expect(s.needs, s.id).toBe('computer');
+      if (s.notes || s.watch) expect(s.needs, s.id).toBe('labs');
+    }
+    expect(STARTERS.filter((s) => !s.needs).map((s) => s.id)).toEqual(['inbox-helper', 'daily-planner', 'blank']);
     expect(STARTERS.filter((s) => s.needsComputer).map((s) => s.id).sort()).toEqual(['research-buddy', 'website-tester']);
   });
 
@@ -104,19 +110,19 @@ describe('makeStarterBot', () => {
     const { t, set } = transports();
     const blank = STARTERS.find((s) => s.id === 'blank') as StarterTemplate;
     await makeStarterBot(blank, t);
-    expect(set.companions.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Blank' }));
+    expect(set.companions.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Plain helper' }));
     expect(set.potato.addBot).toHaveBeenCalledTimes(1);
     expect(set.settings.saveInstructions).not.toHaveBeenCalled();
     expect(set.settings.setTools).not.toHaveBeenCalled();
     expect(set.routines.create).not.toHaveBeenCalled();
   });
 
-  it('fails in plain words when no agent is ready, and makes nothing', async () => {
+  it('makes a helper with no coding agent ready: it is only filed under one, and starts none', async () => {
     const companions = fakeCompanionTransport({ agents: [{ id: 'claude', label: 'Claude', ok: false, reason: 'off' }] });
     const create = vi.spyOn(companions, 'create');
-    const t: StarterTransports = { companions, potato: fakePotatoTransport({ bots: [] }), settings: fakeBotSettingsTransport(), routines: fakeRoutinesTransport() };
-    await expect(makeStarterBot(STARTERS[0], t)).rejects.toThrow('No agent is ready yet.');
-    expect(create).not.toHaveBeenCalled();
+    const t = { companions, potato: fakePotatoTransport({ bots: [] }), settings: fakeBotSettingsTransport(), routines: fakeRoutinesTransport() };
+    await makeStarterBot(STARTERS[0], t);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ agentType: 'claude', autoStart: false }));
   });
 });
 

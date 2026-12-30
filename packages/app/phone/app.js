@@ -290,7 +290,7 @@ export function mountPhoneApp(root, deps) {
     try { data = await res.json(); } catch { /* no body */ }
     if (res.ok) return data;
     if (res.status === 401 && !opts.noAuth) authLost(sent, data && data.message);
-    throw new ApiError(res.status, data && data.error, (data && data.message) || t(res.status === 429 ? 'err.rate' : 'err.generic'));
+    throw new ApiError(res.status, data && data.error, (data && data.error === 'open_on_pc' ? t('err.open_on_pc') : data && data.message) || t(res.status === 429 ? 'err.rate' : 'err.generic'));
   }
   // A list preview is one plain line: no **bold**, `code`, headings or bullets from the reply's markdown.
   const plainLine = (s) => String(s || '').replace(/```/g, '').replace(/(\*\*|`)/g, '').replace(/^\s*(#{1,6}\s+|[-*]\s+|\d+\.\s+)/gm, '').replace(/\s*\n+\s*/g, ' ').trim();
@@ -1579,19 +1579,20 @@ export function mountPhoneApp(root, deps) {
   // shortcut: matches the PC's stateText words; the other problems (key, Node, limit) need a fix on the PC, so no button.
   function problemCard(data) {
     const bot = data.bot || {};
-    if (bot.state !== 'problem' || data.typing || bot.typing) return null;
+    const yours = bot.stateText === 'You stopped this';
+    if ((bot.state !== 'problem' && !yours) || data.typing || bot.typing) return null;
     const stopped = bot.stateText === 'Stopped';
-    if (!stopped && bot.stateText !== 'Had an error') return null;
+    if (!stopped && !yours && bot.stateText !== 'Had an error') return null;
     const last = [...(data.messages || [])].reverse().find((m) => m.from && m.from.kind === 'you' && m.text);
-    const text = stopped ? 'continue' : last && last.text;
-    const box = h('section', { class: 'card-problem', role: 'status', 'data-variant': 'problem' }, h('div', { class: 'card-note', text: t(stopped ? 'chat.stopped' : 'chat.error') }));
-    // Retrying sends your last message again: say which one, so it is not a surprise (and not a silent double send).
-    if (text && !stopped) box.append(h('p', { class: 'card-sub retry-quote', text: t('chat.retry_sub', { text: String(text).replace(/\s+/g, ' ').slice(0, 90) }) }));
+    const text = stopped || yours || (last && last.text);
+    const box = h('section', { class: 'card-problem', role: 'status', 'data-variant': 'problem' }, h('div', { class: 'card-note', text: t(yours ? 'chat.you_stopped' : stopped ? 'chat.stopped' : 'chat.error') }));
+    // Say which message it is about. The PC decides what is sent: the same line, or "continue" when steps may have run.
+    if (text && !stopped && !yours) box.append(h('p', { class: 'card-sub retry-quote', text: t('chat.retry_sub', { text: String(text).replace(/\s+/g, ' ').slice(0, 90) }) }));
     if (text) {
-      const b = h('button', { class: 'btn primary', type: 'button', 'data-act': 'retry', text: t(stopped ? 'chat.continue' : 'chat.retry') });
+      const b = h('button', { class: yours ? 'btn' : 'btn primary', type: 'button', 'data-act': 'retry', text: t(yours ? 'chat.again' : stopped ? 'chat.continue' : 'chat.retry') });
       b.addEventListener('click', async () => {
         b.disabled = true;
-        try { await api('POST', `/api/bots/${enc(data.bot.id)}/send`, { text, files: [] }); await refresh(); } catch (e) { b.disabled = false; if (!isAuth(e)) toast(errMsg(e, 'err.send')); }
+        try { await api('POST', `/api/bots/${enc(data.bot.id)}/retry`, {}); await refresh(); } catch (e) { b.disabled = false; if (!isAuth(e)) toast(errMsg(e, 'err.send')); }
       });
       box.append(h('div', { class: 'card-actions' }, b));
     }

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 pub(crate) fn view() -> Value {
     let overlay = OverlayStore::in_app_data();
-    let mut view = lane_view(&LaneStore::in_app_data(), &overlay, acp::chat_enabled());
+    let mut view = lane_view(&LaneStore::in_app_data(), &overlay);
     // Each row says whether it has an add-on on disk and its size (the Remove sheet offers to delete it).
     if let Some(rows) = view["agents"].as_array_mut() {
         for row in rows {
@@ -23,15 +23,22 @@ pub(crate) fn view() -> Value {
     view
 }
 
-fn row(cfg: &config::AgentConfig, chosen: &std::collections::BTreeMap<String, RunLane>, labs: bool, overlay: bool) -> Value {
+fn row(cfg: &config::AgentConfig, chosen: &std::collections::BTreeMap<String, RunLane>, overlay: bool) -> Value {
     let lane = chosen.get(&cfg.id).copied().unwrap_or_default();
     let mut row = json!({
         "id": cfg.id,
         "label": cfg.label,
         "lane": lane.as_str(),
-        "effective_lane": effective_lane(lane, labs, !cfg.disabled).as_str(),
+        "effective_lane": effective_lane(lane, !cfg.disabled).as_str(),
         "disabled": cfg.disabled,
         "disabled_note": cfg.disabled_note,
+        "edits_without_asking": cfg.addon.edits_without_asking,
+        "start_note": cfg.addon.start_note,
+        // Whether the program the chat starts is on this PC (an agent with no add-on to install has nothing else to offer).
+        "found": config::HostEnv::which(&config::RealHost, &cfg.command).is_some(),
+        "program_missing": cfg.program_missing(|p| config::HostEnv::which(&config::RealHost, p).is_some()),
+        "get_url": cfg.addon.get_url,
+        "menu_name": cfg.addon.menu_name,
     });
     if overlay {
         row["overlay"] = json!(true);
@@ -42,10 +49,11 @@ fn row(cfg: &config::AgentConfig, chosen: &std::collections::BTreeMap<String, Ru
 /// The view over given stores (tests use temp ones). `agents` = agents with an `[acp]` table, then the agents
 /// served by the person's chat overlay (`overlay: true`, so the screen can offer Remove); `can_add_chat` = agents
 /// that could get one.
-pub(crate) fn lane_view(store: &LaneStore, overlay: &OverlayStore, labs: bool) -> Value {
+pub(crate) fn lane_view(store: &LaneStore, overlay: &OverlayStore) -> Value {
     let chosen = store.all();
-    let mut agents: Vec<Value> = config::builtin_agents().iter().map(|cfg| row(cfg, &chosen, labs, false)).collect();
-    agents.extend(acp::overlay::overlay_agents(overlay).iter().map(|cfg| row(cfg, &chosen, labs, true)));
+    let mut agents: Vec<Value> = config::builtin_agents().iter().map(|cfg| row(cfg, &chosen, false)).collect();
+    agents.extend(acp::overlay::overlay_agents(overlay).iter().map(|cfg| row(cfg, &chosen, true)));
+    agents.retain(|a| !acp::brains::is_pc_brain(a["id"].as_str().unwrap_or(""), a["command"].as_str().unwrap_or("")));
     let can_add: Vec<Value> = acp::overlay::addable_agents(overlay)
         .into_iter()
         .map(|a| {
@@ -65,14 +73,14 @@ pub(crate) fn lane_view(store: &LaneStore, overlay: &OverlayStore, labs: bool) -
             row
         })
         .collect();
-    json!({ "labs_enabled": labs, "agents": agents, "can_add_chat": can_add, "terminal_chat": terminal_chat })
+    json!({ "agents": agents, "can_add_chat": can_add, "terminal_chat": terminal_chat })
 }
 
-/// `{labs_enabled, agents: [{id, label, lane, effective_lane, disabled, disabled_note, overlay?}], can_add_chat: [{id, label, reason?}],
+/// `{agents: [{id, label, lane, effective_lane, disabled, disabled_note, edits_without_asking, found, overlay?}], can_add_chat: [{id, label, reason?}],
 /// terminal_chat: [{id, label, reads_file, can_resume, can_answer_prompts, note, chosen}]}`. `terminal_chat` lists every agent that
 /// can run as a chat over its own terminal (`crate::terminal_chat`); `chosen` = its saved lane is `terminal_chat`.
 /// `agents` lists every agent that has chat: its own ACP definition, or the person's overlay (`overlay: true`).
-/// `lane` is the saved choice, `effective_lane` what a new session would use (Chat needs the Labs switch).
+/// `lane` is the saved choice, `effective_lane` what a new session would use (Chat needs a definition).
 #[tauri::command]
 pub fn agent_lane_get() -> Value {
     view()
@@ -112,8 +120,7 @@ mod tests {
     #[test]
     fn the_view_lists_who_can_add_chat_and_marks_overlay_rows() {
         let (lanes, overlay, dir) = temp();
-        let before = lane_view(&lanes, &overlay, true);
-        assert_eq!(before["labs_enabled"], json!(true));
+        let before = lane_view(&lanes, &overlay);
         let can_add = ids(&before, "can_add_chat");
         assert!(!can_add.is_empty(), "the registry has agents with no chat table");
         let own = ids(&before, "agents");
@@ -128,26 +135,26 @@ mod tests {
 
         let pick = can_add[0].clone();
         overlay.put(&pick, &acp::overlay::OverlayEntry { command: "adapter".into(), args: vec!["acp".into()], ..Default::default() }).unwrap();
-        let after = lane_view(&lanes, &overlay, true);
+        let after = lane_view(&lanes, &overlay);
         assert!(!ids(&after, "can_add_chat").contains(&pick), "not offered once it has an overlay");
         let row = after["agents"].as_array().unwrap().iter().find(|a| a["id"] == json!(pick)).expect("an overlay row");
         assert_eq!(row["overlay"], json!(true));
         assert_eq!(row["lane"], json!("terminal"));
         assert_eq!(row["effective_lane"], json!("terminal"));
         lanes.set(&pick, RunLane::Acp).unwrap();
-        let chosen = lane_view(&lanes, &overlay, true);
+        let chosen = lane_view(&lanes, &overlay);
         let row = chosen["agents"].as_array().unwrap().iter().find(|a| a["id"] == json!(pick)).unwrap();
         assert_eq!(row["effective_lane"], json!("acp"));
         overlay.remove(&pick).unwrap();
-        assert!(ids(&lane_view(&lanes, &overlay, true), "can_add_chat").contains(&pick));
+        assert!(ids(&lane_view(&lanes, &overlay), "can_add_chat").contains(&pick));
         // a bridge overlay is an ordinary overlay row (Remove works), for an agent that has a headless mode
-        if let Some(h) = ids(&lane_view(&lanes, &overlay, true), "can_add_chat").into_iter().find(|id| acp::bridge::available_for(id).is_ok()) {
+        if let Some(h) = ids(&lane_view(&lanes, &overlay), "can_add_chat").into_iter().find(|id| acp::bridge::available_for(id).is_ok()) {
             overlay.put_item(&h, &acp::overlay::OverlayItem::Bridge(acp::overlay::BridgeEntry { raw: json!({"source": "bridge"}) })).unwrap();
-            let v = lane_view(&lanes, &overlay, true);
+            let v = lane_view(&lanes, &overlay);
             let row = v["agents"].as_array().unwrap().iter().find(|a| a["id"] == json!(h)).expect("a bridge row");
             assert_eq!(row["overlay"], json!(true));
             overlay.remove(&h).unwrap();
-            assert!(ids(&lane_view(&lanes, &overlay, true), "can_add_chat").contains(&h));
+            assert!(ids(&lane_view(&lanes, &overlay), "can_add_chat").contains(&h));
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -155,7 +162,7 @@ mod tests {
     #[test]
     fn the_view_lists_terminal_chat_agents_and_the_choice() {
         let (lanes, overlay, dir) = temp();
-        let before = lane_view(&lanes, &overlay, false);
+        let before = lane_view(&lanes, &overlay);
         let rows = before["terminal_chat"].as_array().expect("a terminal_chat list");
         let claude = rows.iter().find(|r| r["id"] == json!("claude")).expect("an agent with a reader");
         for field in ["label", "reads_file", "can_resume", "can_answer_prompts", "note", "chosen"] {
@@ -164,7 +171,7 @@ mod tests {
         assert_eq!(claude["chosen"], json!(false));
         assert!(rows.iter().all(|r| !crate::tui::is_shell(r["id"].as_str().unwrap())), "no shell is offered");
         lanes.set("claude", RunLane::TerminalChat).unwrap();
-        let after = lane_view(&lanes, &overlay, false);
+        let after = lane_view(&lanes, &overlay);
         let claude = after["terminal_chat"].as_array().unwrap().iter().find(|r| r["id"] == json!("claude")).unwrap().clone();
         assert_eq!(claude["chosen"], json!(true));
         let _ = std::fs::remove_dir_all(dir);

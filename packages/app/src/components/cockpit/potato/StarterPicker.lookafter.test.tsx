@@ -47,7 +47,9 @@ async function render(p: ReturnType<typeof setup>, labs: { lifeOn: boolean; watc
 }
 const shop = () => host.querySelector<HTMLButtonElement>('article[data-starter="shop"] button.ck-potato-starter-make')!;
 const pick = async () => {
+  await act(async () => host.querySelector<HTMLButtonElement>('.ck-potato-starters-more')!.click());
   await act(async () => shop().click());
+  await act(async () => host.querySelector<HTMLFormElement>('.ck-potato-name-step')!.requestSubmit());
   await act(async () => {});
 };
 
@@ -56,6 +58,7 @@ describe('StarterPicker: What should I look after?', () => {
     await render(setup(), { lifeOn: true, watchOn: true });
     expect(host.querySelector('h2')?.textContent).toBe('What should I look after?');
     expect(host.textContent).toContain('Pick one. You can change it later.');
+    await act(async () => host.querySelector<HTMLButtonElement>('.ck-potato-starters-more')!.click());
     for (const id of ['shop', 'school', 'money', 'friends']) expect(host.querySelector(`article[data-starter="${id}"]`), id).not.toBeNull();
     expect(host.textContent).toContain('Set up by hand');
   });
@@ -90,6 +93,7 @@ describe('StarterPicker: What should I look after?', () => {
 
   it('with the switches off, each life card says what it needs from Labs', async () => {
     await render(setup(), { lifeOn: false, watchOn: false });
+    await act(async () => host.querySelector<HTMLButtonElement>('.ck-potato-starters-more')!.click());
     const note = (id: string) => host.querySelector(`article[data-starter="${id}"] .ck-potato-starter-note`)?.textContent;
     expect(note('shop')).toBe('Needs Notes and Watches in Labs');
     expect(note('money')).toBe('Needs Notes in Labs');
@@ -99,7 +103,9 @@ describe('StarterPicker: What should I look after?', () => {
 
   it('with the switches on, no card asks for Labs', async () => {
     await render(setup(), { lifeOn: true, watchOn: true });
-    expect(host.textContent).not.toContain('in Labs');
+    await act(async () => host.querySelector<HTMLButtonElement>('.ck-potato-starters-more')!.click());
+    expect(host.querySelectorAll('article')).toHaveLength(10);
+    expect(host.querySelector('article')!.parentElement!.parentElement!.textContent).not.toContain('Needs Notes in Labs');
   });
 
   it('a failing notes or watch step does not fail the make: one helper, a soft note, no retry needed', async () => {

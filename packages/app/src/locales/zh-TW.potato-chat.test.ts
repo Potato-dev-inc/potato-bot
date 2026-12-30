@@ -22,13 +22,14 @@ import { Welcome } from '../components/cockpit/potato/Welcome';
 import { LOGIN_COPY } from '../components/cockpit/potato/LoginCard';
 import { UNDO_COPY } from '../components/cockpit/potato/UndoToast';
 import { ZH_TW } from './zh-TW';
+import { fakePotatoTransport } from '../lib/potato';
 import { ZH_TW_POTATO_CHAT } from './zh-TW.potato-chat';
 
 afterEach(() => resetLocaleForTests(['en-US']));
 
 const FILES = [
-  ...['MessageRow', 'Transcript', 'DecisionCard', 'ChoiceCard', 'TypingRow', 'UndoToast', 'FileCard', 'WorkSteps', 'ToolActivity', 'JobBar', 'BrainStateCard', 'HelperCard', 'LoginCard', 'PlotCard', 'BotTalkCards', 'Welcome', 'FirstMessage', 'StarterPicker', 'Separators', 'Reactions', 'HoverActions', 'SpeakButton', 'ThreadView', 'ThreadHeader', 'Composer', 'ComposerPickers', 'PotatoPage', 'PotatoLayout', 'ResizeHandle'].map((n) => `components/cockpit/potato/${n}.tsx`),
-  ...['potato', 'potato-composer', 'potato-firstrun', 'potato-starters', 'potato-thread', 'potato-work'].map((n) => `lib/${n}.ts`),
+  ...['MessageRow', 'Transcript', 'DecisionCard', 'ChoiceCard', 'TypingRow', 'UndoToast', 'FileCard', 'WorkSteps', 'ToolActivity', 'JobBar', 'BrainStateCard', 'HelperCard', 'LoginCard', 'PlotCard', 'BotTalkCards', 'Welcome', 'KeyPath', 'PlanStopCard', 'ComputerStep', 'FirstMessage', 'StarterPicker', 'Separators', 'Reactions', 'HoverActions', 'SpeakButton', 'ThreadView', 'ThreadHeader', 'Composer', 'ComposerPickers', 'PotatoPage', 'PotatoLayout', 'ResizeHandle'].map((n) => `components/cockpit/potato/${n}.tsx`),
+  ...['potato', 'potato-brains', 'potato-composer', 'potato-firstrun', 'potato-starters', 'potato-thread', 'potato-work'].map((n) => `lib/${n}.ts`),
 ];
 
 /** t('...') literals that are not meant to be in the dictionary (none today). */
@@ -149,15 +150,16 @@ describe('chat components in zh-TW', () => {
     return { text: () => host.textContent ?? '', done: () => act(() => root.unmount()) };
   };
 
-  it('Welcome shows its three steps in Chinese, and in English by default', () => {
-    const en = draw(createElement(Welcome, { keySet: false, onNewBot: () => {} }));
-    expect(en.text()).toContain('Make your first helper');
+  it('Welcome shows the first screen in Chinese, and in English by default', () => {
+    const props = { transport: fakePotatoTransport({ bots: [] }), keyState: { set: false, last4: null }, onNewBot: () => {}, onChanged: () => {}, claudeApi: { state: () => new Promise<never>(() => {}), signIn: async () => {} } };
+    const en = draw(createElement(Welcome, props));
+    expect(en.text()).toContain('Make a helper that works for you');
     en.done();
     setLocalePref('zh-TW');
-    const zh = draw(createElement(Welcome, { keySet: false, onNewBot: () => {} }));
-    expect(zh.text()).toContain('建立你的第一個小幫手');
-    expect(zh.text()).toContain('新增你的 AI 金鑰');
-    expect(zh.text()).toContain('打聲招呼');
+    const zh = draw(createElement(Welcome, props));
+    expect(zh.text()).toContain('建立一個幫你做事的小幫手');
+    expect(zh.text()).toContain('這些我都沒有');
+    expect(zh.text()).toContain('正在檢查這台電腦…');
     zh.done();
   });
 

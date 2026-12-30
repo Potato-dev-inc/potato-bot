@@ -34,7 +34,7 @@ describe('agent in its computer', () => {
     const transport = fakeBotSettingsTransport(seed);
     await mount(transport);
     const select = host.querySelector<HTMLSelectElement>('select[aria-labelledby="ck-adv-model"]')!;
-    expect([...select.options].map((o) => o.textContent)).toContain('Claude');
+    expect([...select.options].map((o) => o.textContent)).toContain('Claude in its computer');
     expect(host.textContent).not.toContain('Set up in its computer');
     const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
     await act(async () => {

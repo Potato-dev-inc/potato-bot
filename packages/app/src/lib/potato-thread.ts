@@ -126,6 +126,7 @@ export const TOOL_LABELS: Record<string, string> = {
   memory_open: 'Opened a memory',
   memory_timeline: 'Looked through its memory',
   memory_diary: 'Looked through its diary',
+  persona_note: 'Noted something to remember',
 };
 
 export function toolGroup(tool: string): ToolGroup {

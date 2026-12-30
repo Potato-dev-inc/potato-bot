@@ -204,6 +204,7 @@ pub fn run() {
             commands::acp_chat_remove,
             commands::acp_chat_restart,
             commands::acp_chat_retry_sign_in,
+            commands::acp_chat_sleep,
             commands::acp_chat_set_agent_answering,
             commands::acp_chat_set_config,
             commands::acp_chat_start,
@@ -327,6 +328,7 @@ pub fn run() {
             commands::potato_bot_always_remove,
             commands::potato_check_key,
             commands::potato_check_go_key,
+            commands::potato_go_plan_state,
             commands::potato_forget_talk_memory,
             commands::potato_helper_decline,
             commands::potato_helper_folders,
@@ -508,6 +510,7 @@ pub fn run() {
             commands::potato_screen_state,
             commands::potato_screen_take_over,
             commands::potato_send,
+            commands::potato_retry,
             commands::potato_send_files,
             commands::potato_read_dropped,
             commands::potato_set_persona,
@@ -645,9 +648,9 @@ pub fn run() {
             #[cfg(not(test))]
             settings_store::load_saved_public_settings(app.handle());
             potato::computer_autostart::run_at_startup();
-            // With the Labs switch on (known now), each conversation that came back is a chat pane in the pane list.
-            // Nothing starts yet: the adapter starts when the chat is read or a message is sent.
-            if acp::chat_enabled() {
+            // Each conversation that came back is a chat pane in the pane list. Nothing starts yet: the adapter starts
+            // when the chat is read or a message is sent.
+            {
                 let state = app.state::<AppState>();
                 let deps = commands::acp_chat::live_deps(app.handle(), &state.registry);
                 let panes = acp::chat::restore_panes(&deps);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The starter picker: six cards from the data, "Make this helper" runs the create, add, save and routine calls, Blank
+// The starter picker: cards from the data, "Choose" then the name step runs the create, add, save and routine calls, Blank
 // makes a plain bot, and a computer-needing card shows its note and the computer's set-up button.
 import { fakeSandboxTransport, type SandboxTransport } from '../../../lib/potato-sandbox';
 import { act } from 'react';
@@ -54,9 +54,19 @@ const click = async (el: Element | null | undefined) => {
   await act(async () => {});
 };
 
-const cardButton = (id: string) => host.querySelector<HTMLButtonElement>(`article[data-starter="${id}"] button.ck-potato-starter-make`)!;
+const card = (id: string) => host.querySelector(`article[data-starter="${id}"]`);
+const showAll = () => click(host.querySelector('.ck-potato-starters-more'));
+const nameField = () => host.querySelector<HTMLInputElement>('#ck-potato-helper-name')!;
+const typeName = async (value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameField(), value);
+  await act(async () => nameField().dispatchEvent(new Event('input', { bubbles: true })));
+};
+const make = async (id: string) => {
+  await click(card(id)!.querySelector('button.ck-potato-starter-make'));
+  await click(buttonByText(host, 'Create helper'));
+};
 
-async function render(props: ReturnType<typeof setup>) {
+async function render(props: ReturnType<typeof setup> & { taken?: string[]; thinks?: string | null }) {
   await act(async () =>
     root.render(
       <StarterPicker
@@ -66,25 +76,30 @@ async function render(props: ReturnType<typeof setup>) {
         onClose={props.onClose}
         onSetUpComputer={props.onSetUpComputer}
         sandbox={props.sandbox}
+        taken={props.taken}
+        thinks={props.thinks}
       />,
     ),
   );
 }
 
 describe('StarterPicker', () => {
-  it('renders a card for every starter, Blank last,, each with its one-sentence description', async () => {
+  it('shows the ready ones first and the rest by what they need; the title has the keyboard', async () => {
     await render(setup());
+    expect(document.activeElement).toBe(host.querySelector('h2'));
+    expect(host.querySelectorAll('article')).toHaveLength(3);
+    await showAll();
+    expect([...host.querySelectorAll('[data-group]')].map((g) => g.getAttribute('data-group'))).toEqual(['computer', 'labs', 'folder']);
     const cards = host.querySelectorAll('article.ck-potato-starter');
     expect(cards).toHaveLength(STARTERS.length);
-    expect([...cards].map((c) => c.querySelector('h3')?.textContent)).toEqual(STARTERS.map((s) => s.name));
+    expect([...cards].map((c) => c.querySelector('h3')?.textContent).sort()).toEqual(STARTERS.map((s) => s.name).sort());
     expect(host.textContent).toContain(STARTERS[1].doing);
   });
 
   it('picking a card creates the companion with the template fields, adds the bot and makes its routine', async () => {
     const props = setup();
     await render(props);
-    await act(async () => cardButton('inbox-helper').click());
-    await act(async () => {});
+    await make('inbox-helper');
     const inbox = STARTERS[0];
     expect(props.spies.create).toHaveBeenCalledWith(expect.objectContaining({ name: inbox.name, avatar: inbox.avatar, persona: 'plain' }));
     expect(props.spies.addBot).toHaveBeenCalledTimes(1);
@@ -96,9 +111,8 @@ describe('StarterPicker', () => {
   it('Blank creates a plain bot with no instructions, tools or routine', async () => {
     const props = setup();
     await render(props);
-    await act(async () => cardButton('blank').click());
-    await act(async () => {});
-    expect(props.spies.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Blank' }));
+    await make('blank');
+    expect(props.spies.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Plain helper' }));
     expect(props.spies.saveInstructions).not.toHaveBeenCalled();
     expect(props.spies.setTools).not.toHaveBeenCalled();
     expect(props.spies.routineCreate).not.toHaveBeenCalled();
@@ -108,6 +122,7 @@ describe('StarterPicker', () => {
   it('a computer-needing card shows its note and the computer set-up button', async () => {
     const onSetUpComputer = vi.fn();
     await render(setup({ onSetUpComputer }));
+    await showAll();
     const research = host.querySelector('article[data-starter="research-buddy"]') as HTMLElement;
     expect(research.textContent).toContain("Needs the helper's computer");
     await act(async () => buttonByText(research, 'Set up the computer')!.click());
@@ -123,12 +138,31 @@ describe('StarterPicker', () => {
     ['set up but did not start', { state: 'failed' as const }, "Needs the helper's computer", false],
   ])('a computer that is %s: what the card says', async (_name, status, says, offers) => {
     await render(setup({ onSetUpComputer: vi.fn(), sandbox: fakeSandboxTransport({ status }) }));
-    await act(async () => {});
+    await showAll();
     const research = host.querySelector('article[data-starter="research-buddy"]') as HTMLElement;
     const note = research.querySelector('.ck-potato-starter-note');
     if (says) expect(note?.textContent).toContain(says);
     else expect(note).toBeNull();
     expect(!!buttonByText(research, 'Set up the computer')).toBe(offers);
+  });
+
+  it('the name step: what it thinks with, the typed name is used, a bad or used name says so', async () => {
+    const props = setup();
+    await render({ ...props, taken: ['Daily planner'], thinks: 'Claude (my plan)' });
+    await click(card('daily-planner')!.querySelector('button'));
+    expect(props.spies.create).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Claude (my plan)');
+    expect(nameField().value).toBe('Daily planner 2');
+    expect(document.activeElement).toBe(nameField());
+    for (const [typed, says] of [['  ', 'Give your helper a name.'], ['daily PLANNER', 'You already have a helper with that name.']]) {
+      await typeName(typed);
+      await click(buttonByText(host, 'Create helper'));
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(says);
+    }
+    await typeName('  Momo  ');
+    await click(buttonByText(host, 'Create helper'));
+    expect(props.spies.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Momo' }));
+    expect(props.onMade).toHaveBeenCalledTimes(1);
   });
 
   it('"Set up by hand" opens the old sheet path', async () => {

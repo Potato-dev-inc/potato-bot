@@ -253,3 +253,21 @@ test("one safe log line per retry: numbers and fixed words, never body text", as
   );
   assert.doesNotMatch(t.logs[0]!, /output|persona/);
 });
+
+test("a silent model is retried twice, and the count shown says so", async () => {
+  const stall = () => new CodedError("PROVIDER_DOWN", "x", undefined, "model stalled");
+  const p = new Scripted([stall(), stall(), stall(), answer("too late")]);
+  const t = setup(p);
+  const steps: Array<{ phase: string; attempts?: number }> = [];
+  await assert.rejects(t.agent.turn("go", { onStep: (s) => void steps.push(s) }), (e: unknown) => e instanceof CodedError && e.reason === "model stalled");
+  assert.equal(p.requests.length, 3);
+  assert.deepEqual(t.waits, [15_000, 45_000]);
+  assert.deepEqual(steps.filter((s) => s.phase === "retry").map((s) => s.attempts), [2, 2]);
+});
+
+test("earlier server errors do not use up the retries of a silent model", async () => {
+  const stall = () => new CodedError("PROVIDER_DOWN", "x", undefined, "model stalled");
+  const p = new Scripted([down(), down(), stall(), stall(), answer("back")]);
+  const res = await setup(p).agent.turn("go");
+  assert.equal(res.segments[0], "back");
+});

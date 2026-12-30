@@ -57,6 +57,7 @@ fn the_events_the_brain_writes_are_read_by_the_app() {
             kaomoji: Some("(^_^)".into()),
             tone: Some("genki".into()),
             note: false,
+            status: false,
         }
     );
     assert_eq!(events[2], Event::Pass { conversation_id: conversation.clone(), in_reply_to: "l0000000000a1".into(), reason: "low_score".into() });

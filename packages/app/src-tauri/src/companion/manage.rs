@@ -107,6 +107,10 @@ pub struct MemoryView {
     pub skills: Vec<SkillRef>,
 }
 
+fn agent_unavailable(reason: String) -> CompanionError {
+    CompanionError::new("COMPANION_AGENT_UNAVAILABLE", reason)
+}
+
 fn not_found() -> CompanionError {
     CompanionError::new("COMPANION_NOT_FOUND", "No companion has that id.")
 }
@@ -167,7 +171,13 @@ impl Service {
         validate_profile(&profile)?;
         // A home must be a folder of its own: agents below it read the brief.
         broad::check_home(Path::new(&profile.folder), &profile.name, &profile.id, &self.host.places())?;
-        self.check_agent(&profile)?;
+        // One that is not to be started needs no installed agent, only a known one: it is checked when it is woken.
+        if draft.auto_start == Some(false) {
+            agents::check_launch_args(&profile.launch_args)?;
+            self.host.agent_known(&profile.agent_type).map_err(agent_unavailable)?;
+        } else {
+            self.check_agent(&profile)?;
+        }
         files::ensure_home(&self.root, &profile)?;
 
         inner.profiles.push(profile.clone());
@@ -357,8 +367,22 @@ impl Service {
             self.save_runtime(id, &slot.runtime);
         }
         self.host.clear_stopped(id);
+        self.stop_if_unavailable(&mut inner, index);
         self.tick_one(&mut inner, index, now);
         Ok(self.finish(&mut inner, id, now))
+    }
+
+    /// A person asked for a companion whose agent cannot start: the stopped card says why at once, not after the retries.
+    fn stop_if_unavailable(&self, inner: &mut Inner, index: usize) {
+        let profile = &inner.profiles[index];
+        let Some(slot) = inner.slots.get_mut(&profile.id) else { return };
+        if slot.pane_there {
+            return;
+        }
+        slot.why = self.host.agent_ok(&profile.agent_type, &profile.folder).err();
+        if slot.why.is_some() {
+            slot.keeper.give_up();
+        }
     }
 
     pub fn sleep(&self, id: &str) -> CompanionResult<CompanionView> {
@@ -385,6 +409,8 @@ impl Service {
         let mut inner = self.inner.lock();
         let index = index_of(&inner, id)?;
         self.restart_locked(&mut inner, index, now);
+        self.stop_if_unavailable(&mut inner, index);
+        self.tick_one(&mut inner, index, now);
         Ok(self.finish(&mut inner, id, now))
     }
 
@@ -642,7 +668,7 @@ impl Service {
         agents::check_launch_args(&profile.launch_args)?;
         self.host
             .agent_ok(&profile.agent_type, &profile.folder)
-            .map_err(|reason| CompanionError::new("COMPANION_AGENT_UNAVAILABLE", reason))
+            .map_err(agent_unavailable)
     }
 
     /// Tells the host if any view changed, and returns this companion's desktop view.

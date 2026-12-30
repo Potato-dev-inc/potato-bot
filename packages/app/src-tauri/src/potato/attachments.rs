@@ -230,6 +230,10 @@ pub fn where_words(file: &Saved) -> String {
 /// The message the brain gets: the person's words, one line per file, then the text of each text file that still
 /// fits (cut with a note when it does not). Never longer than the 4000 characters a message may have.
 pub fn compose(text: &str, saved: &[Saved]) -> Result<String, StoreError> {
+    compose_within(text, saved, MAX_MESSAGE_CHARS)
+}
+
+fn compose_within(text: &str, saved: &[Saved], limit: usize) -> Result<String, StoreError> {
     let head = text.trim();
     let lines: Vec<String> = saved
         .iter()
@@ -246,10 +250,10 @@ pub fn compose(text: &str, saved: &[Saved]) -> Result<String, StoreError> {
     }
     out.push_str(&lines.join("\n"));
     let used = out.chars().count();
-    if used > MAX_MESSAGE_CHARS {
+    if used > limit {
         return Err(bad("That message is too long with the attachments. Shorten it a little."));
     }
-    let mut room = MAX_MESSAGE_CHARS - used;
+    let mut room = limit - used;
     for file in saved {
         let Some(body) = file.text.as_deref() else { continue };
         let body = body.trim_end();
@@ -358,6 +362,27 @@ pub fn prepare(root: &Path, bot: &str, text: &str, files: &[Incoming], stamp: i6
             Err(e)
         }
     }
+}
+
+/// The message and pictures of a line that was sent with files, made again from its chips and the saved files.
+pub fn again(root: &Path, bot: &str, text: &str, chips: &[super::store::AttachChip], computer: Option<&dyn Sandbox>) -> Result<(String, Vec<ImagePart>), StoreError> {
+    let dir = dir_of(root, bot)?;
+    let gone = || bad("A file of that message is no longer kept. Attach it again.");
+    let mut saved = Vec::new();
+    for chip in chips {
+        if chip.file.contains(['/', '\\']) || chip.file.contains("..") {
+            return Err(gone());
+        }
+        let bytes = std::fs::read(dir.join(&chip.file)).map_err(|_| gone())?;
+        let (kind, text) = if chip.image { (Kind::Image, None) } else { (Kind::Text, String::from_utf8(bytes).ok()) };
+        saved.push(Saved { name: chip.name.clone(), rel: format!("{FOLDER}/{}", chip.file), kind, bytes: chip.bytes, text, guest: Guest::Off });
+    }
+    if let Some(computer) = computer {
+        place_on_computer(computer, root, bot, &mut saved);
+    }
+    // A retry carries lines that were each accepted once: the file lines get a message's room on top of all of them.
+    let limit = text.chars().count() + MAX_MESSAGE_CHARS;
+    Ok((compose_within(text, &saved, limit)?, images_of(root, bot, &saved)))
 }
 
 // ---- cleanup -----------------------------------------------------------------------------------------------------------

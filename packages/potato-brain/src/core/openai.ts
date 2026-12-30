@@ -213,7 +213,8 @@ async function bodyMeansTooLong(res: Response): Promise<boolean> {
 /** A server fault or an unreadable reply is worth one more try; 4xx (401, 402, 403, 429 too) and a lost network are not. */
 function retryable(err: CodedError): boolean {
   if (err.status !== undefined) return err.status >= 500;
-  return err.reason === "unreadable reply" || err.reason === STALL_REASON;
+  // Not a stall: asking the same silent model again only doubles the wait (the backup and the loop's retries follow).
+  return err.reason === "unreadable reply";
 }
 
 interface Message {

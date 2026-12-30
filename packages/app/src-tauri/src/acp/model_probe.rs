@@ -114,6 +114,15 @@ impl ModelCache {
         self.with_entries(|map| map.get(&agent).filter(|e| e.version == version).map(|e| e.option.clone()))
     }
 
+    /// Keeps the list a running agent just reported, so it can be shown without starting one.
+    pub fn remember(&self, probe: &dyn Probe, agent: &str, options: &[Value]) {
+        let agent = agent.trim().to_ascii_lowercase();
+        if let Some(option) = model_option(options) {
+            let entry = Entry { version: probe.version(&agent), option: Some(option), at_ms: probe.now() };
+            self.put(&agent, entry);
+        }
+    }
+
     /// The agent's list for the adapter version that runs now.
     ///
     /// `from_chats` is the list an earlier chat saved, if any: used (and cached) without a probe.
@@ -204,9 +213,9 @@ impl Probe for LiveProbe {
     }
 }
 
-/// The chat table of `agent`, else (while the Labs switch is on) the start settings of a bot agent on this PC.
+/// The chat table of `agent`, else the start settings of a bot agent on this PC.
 pub(super) fn config_for(agent: &str) -> Option<super::config::AgentConfig> {
-    super::config::find_builtin(agent).or_else(|| crate::potato::labs::pc_agents_on().then(|| super::brains::find(agent).and_then(super::brains::BrainAgent::pc_config)).flatten())
+    super::config::find_builtin(agent).or_else(|| super::brains::find(agent).and_then(super::brains::BrainAgent::pc_config))
 }
 
 fn tested(versions: &[&str], version: Option<&str>) -> bool {

@@ -2,6 +2,8 @@
 // What it may do (Tools, Sites, When to ask, Always allowed), Alerts and voice (Notifications, Read replies aloud), then the bot's own actions (Export chat, Delete). Every section is a labelled card. The tab stays mounted while the panel is open, so
 // a draft survives a tab switch. Its state is read once from the engine and replaced by each save's answer.
 import type { Notify } from '../../../lib/potato-trash';
+import { stopOldAgents } from '../../../lib/potato-agent-chat';
+import { askAgentStart, readAgentChoice, restoreAgentChoice } from '../../../lib/potato-agent-choice';
 import { t } from '../../../lib/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import type { CompanionTransport, CompanionView } from '../../../lib/companion';
@@ -66,6 +68,8 @@ export function AdvancedTab({ bot, defaultBrain = 'deepseek', transport = tauriB
     return () => window.removeEventListener(MODEL_CHANGED_EVENT, again);
   }, [bot.id, load]);
 
+  const [checking, setChecking] = useState<string | null>(null);
+  const leftAgent = () => (options?.brain ?? defaultBrain) === 'agents' && stopOldAgents(bot.id, null, readAgentChoice(bot.id) === 'tui');
   /** Runs one save. The answer replaces the state; a failure is shown in one line at the top. */
   const apply = useCallback(
     async (call: () => Promise<BotOptions>) => {
@@ -118,7 +122,12 @@ export function AdvancedTab({ bot, defaultBrain = 'deepseek', transport = tauriB
           {error}
         </p>
       )}
-      <h3 className="ck-potato-adv-group">{t('About this bot')}</h3>
+      {checking && (
+        <p className="ck-sub" role="status">
+          {checking}
+        </p>
+      )}
+      <h3 className="ck-potato-adv-group">{t('About this helper')}</h3>
       <AdvancedName name={bot.name} onSave={rename} />
       <AdvancedInstructions
         instructions={options.instructions}
@@ -127,14 +136,29 @@ export function AdvancedTab({ bot, defaultBrain = 'deepseek', transport = tauriB
         onRestore={(at) => apply(() => transport.restoreInstructions(bot.id, at))}
       />
       <AdvancedModel
+        computerOn={options.sandboxOn}
         brain={options.brain}
         defaultBrain={defaultBrain}
-        onChange={(brain) => void apply(() => transport.setBrain(bot.id, brain))}
+        onChange={(brain) => {
+          const asked = (brain ?? defaultBrain) === 'agents';
+          if (asked) askAgentStart(bot.id, options.brain, brain === 'agents');
+          void apply(() => transport.setBrain(bot.id, brain)).then((saved) => {
+            if (asked && !saved) restoreAgentChoice(bot.id);
+            if (!asked && saved) leftAgent();
+          });
+        }}
         custom={options.custom}
         onProviderChange={(custom) => apply(() => transport.setProvider(bot.id, custom))}
         acpAgents={options.acpAgents ?? []}
         acpBrain={options.acpBrain ?? null}
-        onAcpChange={(agent) => void apply(() => transport.setAcpBrain(bot.id, agent))}
+        onAcpChange={(agent) => {
+          const pc = options.acpAgents?.find((a) => a.id === agent && a.onPc);
+          if (pc) setChecking(t('Checking {program}…', { program: pc.label }));
+          void apply(() => transport.setAcpBrain(bot.id, agent)).then((saved) => {
+            if (saved) leftAgent();
+            setChecking(pc && saved ? t('{program} is ready.', { program: pc.label }) : null);
+          });
+        }}
         onAcpSetup={async (agent) => {
           await transport.setupAcpBrain(agent);
           load();
@@ -171,7 +195,7 @@ export function AdvancedTab({ bot, defaultBrain = 'deepseek', transport = tauriB
       <h3 className="ck-potato-adv-group">{t('Alerts and voice')}</h3>
       <NotifySection botId={bot.id} />
       <ReadAloudSection bot={bot} settings={settings} transport={potatoTransport} onChanged={onChanged} />
-      <h3 className="ck-potato-adv-group">{t('This bot')}</h3>
+      <h3 className="ck-potato-adv-group">{t('This helper')}</h3>
       <AdvancedBot
         bot={bot}
         transport={transport}

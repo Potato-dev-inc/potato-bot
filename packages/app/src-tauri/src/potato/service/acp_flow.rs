@@ -5,13 +5,13 @@
 //!   agent brains share one user there, so there is one place: `agent_runs`).
 //! - What it gets: the same tool list the Node brain offers (`resources/brain-tools.json`, written by `potato-brain/scripts/export-tools.ts`), the bot's
 //!   saved model, and the key relay (`set_acp_relay`; without one the agent has no key and says so).
-//! - An agent on this PC (`BrainAgent::pc`) needs none of that: only the Labs switch and the agent being found here. It answers only the
-//!   owner's own words (`send_as` refuses the rest), and is not counted toward any money limit.
+//! - An agent on this PC (`BrainAgent::pc`) needs none of that: only the agent being found here, in a version that was tested, with its
+//!   lock not failed. It answers only the owner's own words (`send_as` refuses the rest), and is not counted toward any money limit.
 //! - The words for what blocks it are here (`acp_blocked_words`), in plain language, one place.
 
 use super::*;
 use crate::acp::brains::{self, BrainAgent};
-use crate::potato::{acp_host, bot_tools_link, cards, key_relay, labs, providers};
+use crate::potato::{acp_host, bot_tools_link, cards, key_relay, providers};
 use crate::potato::acp_brain::{self, AcpChild, Config, Limits, Opener, Port, Relay};
 use crate::potato::sandbox::acp_open::{Pipes, Start};
 use crate::potato::sandbox::Sandbox;
@@ -47,6 +47,20 @@ pub fn mark_setup(root: &Path, agent: &str, done: bool) {
     }
 }
 
+/// Its lock was tested with this version.
+fn tested(agent: &BrainAgent, version: &str) -> bool {
+    agent.pc.as_ref().is_some_and(|pc| pc.lock.versions.contains(&version))
+}
+
+/// Written when the person at this PC sends to a bot on an agent of this PC, or picks one for it.
+fn started_mark(root: &Path, bot: &str, agent: &str) -> PathBuf {
+    root.join("acp-brains").join("started").join(bot).join(agent)
+}
+
+fn untested_path(root: &Path, agent: &str) -> PathBuf {
+    root.join("acp-brains").join(format!("{agent}.untested"))
+}
+
 /// The service, and (an agent on this PC) the names of the tools this run has.
 struct ServicePort(Arc<Service>, Vec<String>);
 
@@ -70,6 +84,18 @@ impl Port for ServicePort {
 
     fn lock_failed(&self, bot: &str, agent: &'static str) {
         self.0.pc_lock_failed(bot, agent);
+    }
+
+    fn pc_version(&self, agent: &'static str, version: &str) {
+        self.0.pc_version(agent, version);
+    }
+
+    fn pc_models(&self, agent: &'static str, options: &[Value]) {
+        // the tests' fake agent must not reach this PC's own model list
+        #[cfg(not(test))]
+        crate::acp::model_probe::global().remember(&crate::acp::model_probe::LiveProbe, agent, options);
+        #[cfg(test)]
+        let _ = (agent, options);
     }
 
     fn card_open(&self, bot: &str) -> bool {
@@ -172,18 +198,6 @@ impl Service {
         (self.brain_of(bot) == BrainKind::Acp).then_some(agent)
     }
 
-    /// The Labs switch went off: an agent already running on this PC is stopped, not left to finish.
-    pub(in crate::potato) fn stop_pc_agents(&self) {
-        let running: Vec<String> = self.inner.lock().bots.iter().filter(|(_, rt)| rt.session.is_some()).map(|(id, _)| id.clone()).collect();
-        for bot in running {
-            // Settings that cannot be read count as this PC's.
-            let elsewhere = bot_settings::load(&self.root, &bot).is_ok_and(|_| !self.acp_agent(&bot).is_some_and(|a| a.pc.is_some()));
-            if !elsewhere {
-                self.stop_bot(&bot);
-            }
-        }
-    }
-
     /// Off until the app restarts, for every bot: the others that run it are stopped too.
     fn pc_lock_failed(&self, bot: &str, agent: &'static str) {
         self.pc_off.lock().insert(agent);
@@ -195,20 +209,91 @@ impl Service {
         }
     }
 
-    /// Whether the agent on this PC can be used now: the Labs switch is on and the program was found.
-    pub(in crate::potato) fn pc_ready(&self, agent: &BrainAgent) -> bool {
-        labs::pc_agents_on() && !self.pc_off.lock().contains(agent.id) && self.pc_host.lock().clone().found(agent)
+    /// How the agent on this PC stands, found without running it: `ready`, `not_found`, `untested` (the version its last run reported
+    /// is not one the lock was proven on) or `stopped` (its lock failed; until the app restarts).
+    pub(in crate::potato) fn pc_state(&self, agent: &BrainAgent) -> &'static str {
+        if self.pc_off.lock().contains(agent.id) {
+            return "stopped";
+        }
+        let host = self.pc_host.lock().clone();
+        if !host.found(agent) {
+            return "not_found";
+        }
+        // `<stamp of the file>\n<version it reported>`: an app update that tests that version clears it
+        let seen = std::fs::read_to_string(untested_path(&self.root, agent.id)).unwrap_or_default();
+        match seen.rsplit_once('\n') {
+            Some((stamp, version)) if stamp == host.stamp(agent) && !tested(agent, version) => "untested",
+            _ => "ready",
+        }
     }
 
-    /// The agent rows of the model menu. One on this PC is listed while the switch is on and it was found (or is the bot's own pick).
-    pub(super) fn acp_agent_views(&self, current: Option<&str>) -> Vec<bot_settings::AcpAgentView> {
+    /// Only `ready` can be picked.
+    pub(in crate::potato) fn pc_ready(&self, agent: &BrainAgent) -> bool {
+        self.pc_state(agent) == "ready"
+    }
+
+    /// A message still goes to a bot already on an `untested` one: the run's own version check refuses it, in its own words.
+    pub(in crate::potato) fn pc_usable(&self, agent: &BrainAgent) -> bool {
+        matches!(self.pc_state(agent), "ready" | "untested")
+    }
+
+    /// What the version check of a run found, kept for the file it was run from.
+    fn pc_version(&self, agent: &str, version: &str) {
+        let Some(agent) = brains::find(agent) else { return };
+        let path = untested_path(&self.root, agent.id);
+        if tested(agent, version) {
+            let _ = std::fs::remove_file(path);
+        } else {
+            let stamp = self.pc_host.lock().clone().stamp(agent);
+            let _ = path.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(path, format!("{stamp}\n{version}"));
+        }
+    }
+
+    /// The press that lets an agent on this PC be started for this bot (a phone message alone never does). Nothing for another brain.
+    pub fn pc_confirm(&self, bot: &str) {
+        let Some(agent) = self.pc_agent(bot) else { return };
+        let path = started_mark(&self.root, bot, agent.id);
+        let _ = path.parent().map(std::fs::create_dir_all);
+        if let Err(e) = std::fs::write(path, b"") {
+            tracing::warn!(%bot, error = %e, "could not save that this bot may start its agent");
+        }
+    }
+
+    /// Nobody at this PC started it for this bot yet. A lock folder of the bot says an earlier version really ran it.
+    pub fn needs_pc_confirm(&self, bot: &str) -> bool {
+        self.pc_agent(bot).is_some_and(|a| !started_mark(&self.root, bot, a.id).exists() && !crate::acp::pc_lock::dir(&self.root, a.id, bot).exists())
+    }
+
+    /// The person picked a brain for this bot on this PC. An agent of this PC is first started with its lock, asked only for its
+    /// version, and closed; a version the lock was not tested with is not picked.
+    pub fn pick_acp_brain(&self, bot: &str, agent: Option<&str>) -> Result<BotSettings> {
+        self.require_bot(bot)?;
+        if let Some(a) = agent.and_then(brains::find).filter(|a| a.pc.is_some() && self.pc_ready(a)) {
+            let work = acp_host::work_dir(&self.root, "_probe").join(uuid::Uuid::new_v4().to_string());
+            let host = self.pc_host.lock().clone();
+            let asked = super::super::acp_brain::ask_version(&*host.opener(a, &work, None), Limits::default().setup);
+            let _ = std::fs::remove_dir_all(&work);
+            let version = asked.map_err(|why| err("POTATO_BAD_AGENT", format!("{} could not be started on this computer, so it was not picked. {why}", a.label)))?;
+            self.pc_version(a.id, &version);
+            if !tested(a, &version) {
+                return Err(err("POTATO_BAD_AGENT", format!("This version of {} has not been checked yet, so it was not picked.", a.label)));
+            }
+        }
+        let saved = self.set_acp_brain(bot, agent)?;
+        self.pc_confirm(bot);
+        Ok(saved)
+    }
+
+    /// The agent rows of the model menu. One on this PC is always listed, with how it stands.
+    pub(super) fn acp_agent_views(&self) -> Vec<bot_settings::AcpAgentView> {
         brains::AGENTS
             .iter()
-            .filter_map(|a| {
+            .map(|a| {
                 let on_pc = a.pc.is_some();
-                let setup_done = if on_pc { self.pc_ready(a) } else { setup_done(&self.root, a.id) };
-                let listed = !on_pc || setup_done || labs::pc_agents_on() && current == Some(a.id);
-                listed.then(|| bot_settings::AcpAgentView { id: a.id.to_string(), label: a.label.to_string(), setup_done, on_pc })
+                let state = on_pc.then(|| self.pc_state(a));
+                let setup_done = state.map_or_else(|| setup_done(&self.root, a.id), |s| s == "ready");
+                bot_settings::AcpAgentView { id: a.id.to_string(), label: a.label.to_string(), setup_done, on_pc, state }
             })
             .collect()
     }
@@ -217,7 +302,7 @@ impl Service {
     pub(in crate::potato) fn acp_preflight(&self, bot: &str) -> Option<Blocked> {
         // On this PC: no computer, no set up, and no shared place (the keeper already runs one brain per bot).
         if let Some(agent) = self.acp_agent(bot).filter(|a| a.pc.is_some()) {
-            return (!self.pc_ready(agent)).then_some(Blocked::NeedsAgent);
+            return (!self.pc_usable(agent)).then_some(Blocked::NeedsAgent);
         }
         let ready = self.sandbox_offered() && self.acp_agent(bot).is_some_and(|a| setup_done(&self.root, a.id));
         if !ready || self.agent_runs.lock().keys().any(|other| other != bot) {
@@ -230,13 +315,13 @@ impl Service {
     pub(in crate::potato) fn acp_blocked_words(&self, bot: &str) -> String {
         let Some(agent) = self.acp_agent(bot) else { return "Pick an agent for this bot on the Advanced tab.".to_string() };
         if agent.pc.is_some() {
-            if self.pc_off.lock().contains(agent.id) {
-                return format!("{} is off until the app restarts, because it used a tool that should have been refused.", agent.label);
+            if self.pc_usable(agent) && self.needs_pc_confirm(bot) {
+                return "On your PC, pick an agent for this helper once.".to_string();
             }
-            return if labs::pc_agents_on() {
-                format!("{} was not found on this computer.", agent.label)
-            } else {
-                format!("{} runs on this computer, and that is switched off. Turn on Agents on this PC in Settings > Labs, or pick another model.", agent.label)
+            return match self.pc_state(agent) {
+                "stopped" => format!("{} is off until the app restarts, because it used a tool that should have been refused.", agent.label),
+                "untested" => format!("This version of {} has not been checked yet, so it is not used.", agent.label),
+                _ => format!("{} was not found on this computer.", agent.label),
             };
         }
         if !self.sandbox_offered() {
@@ -321,6 +406,10 @@ impl Service {
     }
 
     fn start_pc_brain(&self, bot: &str, agent: &'static BrainAgent, own: &BotSettings) -> std::result::Result<Box<dyn Child>, Option<Blocked>> {
+        // Every start goes through here: phone, Try again, a queued message.
+        if self.needs_pc_confirm(bot) {
+            return Err(Some(Blocked::NeedsAgent));
+        }
         let me = self.me.upgrade().ok_or(None)?;
         // a new empty folder for every start: what was left in an old one is not read again
         let work = acp_host::work_dir(&self.root, bot).join(uuid::Uuid::new_v4().to_string());
@@ -374,7 +463,7 @@ impl Service {
             None => None,
         };
         if let Some(a) = agent.as_deref().and_then(brains::find).filter(|a| a.pc.is_some() && !self.pc_ready(a)) {
-            return Err(err("POTATO_BAD_AGENT", format!("{} cannot be picked: it was not found on this computer, or agents on this PC are off.", a.label)));
+            return Err(err("POTATO_BAD_AGENT", format!("{} cannot be used on this computer right now, so it was not picked.", a.label)));
         }
         let before = bot_settings::load(&self.root, bot)?;
         let saved = bot_settings::update(&self.root, bot, |s| {
@@ -383,7 +472,7 @@ impl Service {
             Ok(())
         })?;
         if before.brain != saved.brain || before.acp_brain != saved.acp_brain {
-            self.stop_bot(bot);
+            self.retire_brain(bot);
         }
         self.host.changed(bot);
         Ok(saved)

@@ -27,6 +27,7 @@ pub async fn potato_send_files(bot_id: String, text: String, files: Vec<Incoming
         // A running computer gets a copy of each file; a stopped one is left stopped, and a failed copy never stops the send.
         let computer = attachments::running_computer(&service, &bot_id);
         let prepared = attachments::prepare(&root, &bot_id, &text, &files, stamp, computer.as_deref()).map_err(failed)?;
+        service.pc_confirm(&bot_id);
         let sent = service.send_with_files(&bot_id, &prepared);
         if sent.is_err() {
             attachments::forget(&root, &bot_id, &prepared.saved);

@@ -283,11 +283,14 @@ pub fn always_allows(root: &Path, bot: &str, classes: &[&str]) -> bool {
 pub struct AcpAgentView {
     pub id: String,
     pub label: String,
-    /// For an agent on this PC: it was found here.
+    /// For an agent on this PC: it can be used now.
     pub setup_done: bool,
     /// It runs on this PC, not in the bot's computer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub on_pc: bool,
+    /// For an agent on this PC: `ready`, `not_found`, `untested` or `stopped`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<&'static str>,
 }
 
 /// What the Advanced tab reads in one call. Versions come newest first.
@@ -307,7 +310,7 @@ pub struct BotOptions {
     pub acp_model: Option<AcpModel>,
     /// The agents that can be this bot's brain, and whether each is set up in the computer (filled by the service).
     pub acp_agents: Vec<AcpAgentView>,
-    /// The name of the saved agent, also when it is not in `acp_agents` (its Labs switch is off).
+    /// The name of the saved agent.
     pub acp_label: Option<&'static str>,
     pub tools: ToolSwitches,
     pub pc_outside_tools: bool,

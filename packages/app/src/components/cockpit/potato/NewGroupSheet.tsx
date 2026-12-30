@@ -3,11 +3,14 @@
 // engine, `roomProblem`). Escape cancels. The overlay and panel classes are the Starter picker's.
 import { useEffect, useRef, useState } from 'react';
 import { useSheetKeys } from '../Sheet';
+import { t } from '../../../lib/i18n';
 import '../../../styles/cockpit-potato-starters.css';
 import { roomErrorText, roomProblem, ROOM_COPY, type RoomsTransport, type RoomView } from '../../../lib/potato-rooms';
 
 export interface NewGroupSheetProps {
-  bots: { id: string; name: string }[];
+  /** `chatOnly`: it chats with an agent on this PC, so it cannot be in a team. */
+  bots: { id: string; name: string; chatOnly?: boolean }[];
+  onChangeModel?: (botId: string) => void;
   transport: RoomsTransport;
   /** Called with the new group once it is saved. */
   onDone: (room: RoomView) => void;
@@ -16,7 +19,7 @@ export interface NewGroupSheetProps {
   edit?: RoomView;
 }
 
-export function NewGroupSheet({ bots, transport, onDone, onCancel, edit }: NewGroupSheetProps) {
+export function NewGroupSheet({ bots, transport, onDone, onCancel, onChangeModel, edit }: NewGroupSheetProps) {
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string[]>(() => (edit ? edit.bots.map((b) => b.id).filter((id) => bots.some((b) => b.id === id)) : []));
   const [busy, setBusy] = useState(false);
@@ -82,10 +85,20 @@ export function NewGroupSheet({ bots, transport, onDone, onCancel, edit }: NewGr
               <p className="ck-sub">{ROOM_COPY.botsHint}</p>
               <div className="ck-potato-newgroup-list">
               {bots.map((bot) => (
-                <label key={bot.id} className="ck-row ck-potato-newgroup-bot">
-                  <input type="checkbox" checked={picked.includes(bot.id)} onChange={() => toggle(bot.id)} />
-                  <span className="ck-row-title">{bot.name}</span>
-                </label>
+                <div key={bot.id}>
+                  <label className="ck-row ck-potato-newgroup-bot">
+                    <input type="checkbox" checked={picked.includes(bot.id)} disabled={bot.chatOnly && !picked.includes(bot.id)} onChange={() => toggle(bot.id)} />
+                    <span className="ck-row-title">{bot.name}</span>
+                  </label>
+                  {bot.chatOnly && (
+                    <p className="ck-sub">
+                      {t('This helper chats through an agent on this PC, so it cannot run routines or join teams. Change its model first.')}{' '}
+                      <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" onClick={() => onChangeModel?.(bot.id)}>
+                        {t('Change model')}
+                      </button>
+                    </p>
+                  )}
+                </div>
               ))}
               </div>
             </fieldset>

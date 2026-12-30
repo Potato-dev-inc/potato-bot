@@ -93,7 +93,7 @@ describe('the Advanced tab', () => {
   it('shows its sections in four groups: Name, Instructions, Model; Tools to Always allowed; Notifications and Read replies aloud; then the bot', async () => {
     await mount(fakeBotSettingsTransport());
     expect(titles()).toEqual(['Name', 'Instructions', 'Model', 'Tools', 'Sites', 'When to ask', 'Always allowed', 'Notifications', 'Read replies aloud', 'Bot']);
-    expect([...host.querySelectorAll('.ck-potato-adv-group')].map((h) => h.textContent)).toEqual(['About this bot', 'What it may do', 'Alerts and voice', 'This bot']);
+    expect([...host.querySelectorAll('.ck-potato-adv-group')].map((h) => h.textContent)).toEqual(['About this helper', 'What it may do', 'Alerts and voice', 'This helper']);
   });
 
   it('reads Notifications for this bot from its own command; Memory and Open work live on the Memory tab', async () => {
@@ -303,13 +303,13 @@ describe('the Advanced tab', () => {
   });
 
   it('keeps the sheet open and says why when the delete is refused', async () => {
-    const transport = fakeBotSettingsTransport({ name: 'Fish', fail: { remove: 'Could not delete the bot.' } });
+    const transport = fakeBotSettingsTransport({ name: 'Fish', fail: { remove: 'Could not delete the helper.' } });
     await mount(transport);
     await click(buttonByText(host, 'Move to Recently deleted'));
     await typeIn(sheet()!.querySelector('input[type="text"]')!, 'Fish');
     await click(buttonByText(host, 'Delete'));
     expect(sheet()).not.toBeNull();
-    expect(sheet()!.querySelector('[role="alert"]')!.textContent).toBe('Could not delete the bot.');
+    expect(sheet()!.querySelector('[role="alert"]')!.textContent).toBe('Could not delete the helper.');
   });
 
   it('shows the saved "When to ask" level checked, and picking Full saves it through setLevel', async () => {

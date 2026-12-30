@@ -115,6 +115,40 @@ fn a_companion_with_auto_start_off_waits_asleep_until_woken() {
 }
 
 #[test]
+fn a_companion_not_to_be_started_needs_no_installed_agent_only_a_known_one() {
+    const WHY: &str = "This agent is not installed on this computer.";
+    let (service, host, root) = fresh();
+    host.refused.lock().push("claude".into());
+    // started (the default, or asked for): checked as before
+    for auto in [None, Some(true)] {
+        let mut d = draft("Mochi", &root.join("mochi"));
+        d.auto_start = auto;
+        assert_eq!(service.create(d).unwrap_err().message, WHY);
+    }
+    let mut unknown = draft("Mochi", &root.join("mochi"));
+    (unknown.auto_start, unknown.agent_type) = (Some(false), "unknown-agent".into());
+    assert_eq!(service.create(unknown).unwrap_err().code, "COMPANION_AGENT_UNAVAILABLE");
+    let mut d = draft("Mochi", &root.join("mochi"));
+    d.auto_start = Some(false);
+    service.create(d).unwrap();
+    tick_after(&service, &host, 1_000);
+    assert!(root.join("mochi").join("SOUL.md").exists());
+    assert_eq!((host.spawn_count(), mochi(&service).state), (0, CompanionState::Sleeping));
+    // "My TUI agent": turning it on works, waking shows why it cannot start
+    service.update("mochi", Patch { auto_start: Some(true), ..Patch::default() }).unwrap();
+    let view = service.wake("mochi").unwrap();
+    assert_eq!((view.state, view.state_line.as_str()), (CompanionState::Stopped, WHY));
+    tick_after(&service, &host, 600_000);
+    assert_eq!(host.spawn_count(), 0);
+    let again = service.restart("mochi").unwrap();
+    assert_eq!((again.state, again.state_line.as_str()), (CompanionState::Stopped, WHY));
+    // installed now: waking starts it
+    host.refused.lock().clear();
+    service.wake("mochi").unwrap();
+    assert_eq!(host.spawn_count(), 1);
+}
+
+#[test]
 fn a_start_that_fails_waits_five_seconds_and_tries_again() {
     let (service, host, root) = fresh();
     *host.spawn_error.lock() = Some("could not open the terminal".into());

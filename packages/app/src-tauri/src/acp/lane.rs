@@ -108,13 +108,13 @@ impl LaneStore {
     }
 }
 
-/// The lane a new session of `agent` would use. Chat over ACP needs the Labs switch on, the person's
-/// choice, and an ACP definition for the agent; anything else is the terminal (the automatic fallback).
-pub fn effective_lane(chosen: RunLane, labs_on: bool, has_acp_definition: bool) -> RunLane {
+/// The lane a new session of `agent` would use. Chat over ACP needs the person's choice and an ACP
+/// definition for the agent; anything else is the terminal (the automatic fallback).
+pub fn effective_lane(chosen: RunLane, has_acp_definition: bool) -> RunLane {
     match chosen {
-        RunLane::Acp if labs_on && has_acp_definition => RunLane::Acp,
+        RunLane::Acp if has_acp_definition => RunLane::Acp,
         // Eligibility (a session reader) is checked where the pane starts (`terminal_chat::available_for`); it needs
-        // no Labs switch and no ACP definition.
+        // no ACP definition.
         RunLane::TerminalChat => RunLane::TerminalChat,
         _ => RunLane::Terminal,
     }
@@ -168,12 +168,11 @@ mod tests {
     }
 
     #[test]
-    fn chat_needs_the_labs_switch_the_choice_and_a_definition() {
-        assert_eq!(effective_lane(RunLane::Acp, true, true), RunLane::Acp);
-        assert_eq!(effective_lane(RunLane::Acp, false, true), RunLane::Terminal);
-        assert_eq!(effective_lane(RunLane::Acp, true, false), RunLane::Terminal);
-        assert_eq!(effective_lane(RunLane::Terminal, true, true), RunLane::Terminal);
-        assert_eq!(effective_lane(RunLane::TerminalChat, false, false), RunLane::TerminalChat);
+    fn chat_needs_the_choice_and_a_definition() {
+        assert_eq!(effective_lane(RunLane::Acp, true), RunLane::Acp);
+        assert_eq!(effective_lane(RunLane::Acp, false), RunLane::Terminal);
+        assert_eq!(effective_lane(RunLane::Terminal, true), RunLane::Terminal);
+        assert_eq!(effective_lane(RunLane::TerminalChat, false), RunLane::TerminalChat);
     }
 
     #[test]

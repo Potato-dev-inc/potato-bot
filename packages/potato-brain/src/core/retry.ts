@@ -8,6 +8,11 @@ import type { Msg } from "../types.ts";
 
 /** Waits before retry 1..4 of one round, in ms: about 15 s, 45 s, 2 min, 4 min. */
 export const RETRY_WAITS_MS = [15_000, 45_000, 120_000, 240_000] as const;
+/**
+ * A silent server (a stall) gets this many retries, not four: every try already waits its whole stall allowance
+ * (60 s, the Claude plan 240 s), so about 7 minutes pass before giving up (the plan: about 13).
+ */
+export const STALL_RETRIES = 2;
 /** Retried model calls in one turn, all rounds together. */
 export const RETRY_TURN_CAP = 8;
 /** From this retry on (1-based) the request is shrunk. */

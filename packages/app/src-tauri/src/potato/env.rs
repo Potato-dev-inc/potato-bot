@@ -32,6 +32,9 @@ pub const ANTHROPIC_KEY_NAME: &str = wire_names::ANTHROPIC_KEY_ENV;
 /// Where the Anthropic plan brain finds the person's own Anthropic Code settings folder, when they moved it.
 const HOME_DIR_NAME: &str = super::anthropic_cli::CONFIG_DIR_ENV;
 
+#[cfg(debug_assertions)]
+const DEBUG_BASE_URL: &str = "FISHD_DEEPSEEK_BASE_URL";
+
 /// Which model the brain talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Brain {
@@ -61,6 +64,11 @@ impl HostEnv {
             if let Some(value) = std::env::var_os(name).and_then(|v| v.into_string().ok()).filter(|v| !v.is_empty()) {
                 values.push(((*name).to_string(), value));
             }
+        }
+        // Debug builds only: the brain may be pointed at a local stand-in for the model maker.
+        #[cfg(debug_assertions)]
+        if let Ok(value) = std::env::var(DEBUG_BASE_URL) {
+            values.push((DEBUG_BASE_URL.to_string(), value));
         }
         HostEnv { values }
     }
@@ -139,6 +147,10 @@ impl BrainEnv {
 }
 
 fn is_allowed(name: &str, brain: Brain) -> bool {
+    #[cfg(debug_assertions)]
+    if brain == Brain::DeepSeek && name == DEBUG_BASE_URL {
+        return true;
+    }
     HOST_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
         || (matches!(brain, Brain::Go | Brain::AnthropicPlan) && HOME_NAMES.iter().any(|n| n.eq_ignore_ascii_case(name)))
         || (brain == Brain::AnthropicPlan && name.eq_ignore_ascii_case(HOME_DIR_NAME))

@@ -85,6 +85,11 @@ struct Rig {
 fn agents(opts: &str, dir: &Path) -> Arc<Agents> {
     let mut cfg = fake_agent::agent_config(opts, &dir.join("agent-sessions"));
     cfg.resume_command = vec!["resume".into(), "{session}".into()];
+    // the shipped Claude table's own lists
+    let claude = crate::acp::config::find_builtin("claude").expect("shipped");
+    cfg.refused_bot_modes = claude.refused_bot_modes.clone();
+    cfg.refused_bot_options = claude.refused_bot_options.clone();
+    cfg.asking_mode = claude.asking_mode.clone();
     Arc::new(Agents(BTreeMap::from([("fake".to_string(), Arc::new(cfg))])))
 }
 
@@ -261,7 +266,7 @@ impl Rig {
 // ---- restart ----------------------------------------------------------------------------------------------------
 
 #[test]
-fn after_a_restart_the_conversation_is_a_chat_pane_that_loads_when_it_is_read() {
+fn after_a_restart_reading_the_chat_starts_nothing_and_continue_loads_it() {
     let rig = Rig::new("");
     let id = rig.id();
     rig.say("stream 2");
@@ -283,21 +288,66 @@ fn after_a_restart_the_conversation_is_a_chat_pane_that_loads_when_it_is_read() 
     let chat = get(&id).expect("the chat is back");
     assert!(chat.items().is_empty());
     assert!(!chat.session().is_live(), "nothing starts by itself");
-    // A viewer reads it: the adapter starts and loads the conversation.
-    let known = None;
-    let mut waited = Instant::now();
+    // A viewer reads it: nothing starts.
+    for _ in 0..3 {
+        let _ = chat.changes(None);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!chat.session().is_live(), "reading starts nothing");
+    assert_eq!(chat.state()["notStarted"], true, "the chat offers Continue");
+    // Continue is the person's press: the adapter starts and loads the conversation.
+    chat.restart().expect("continue");
     assert!(
-        wait_until(30, || {
-            let _ = chat.changes(known);
-            waited = Instant::now();
-            chat.items().iter().any(|i| matches!(i, crate::session_chat::ChatItem::User { text, .. } if text == "earlier question"))
-        }),
-        "the history was not replayed into the chat: {:?} ({waited:?})",
-        chat.items().iter().map(|i| i.id().to_string()).collect::<Vec<_>>()
+        wait_until(30, || chat.items().iter().any(|i| matches!(i, crate::session_chat::ChatItem::User { text, .. } if text == "earlier question"))),
+        "the history was not replayed into the chat"
     );
     // And the conversation goes on in the same session.
     chat.send("stream 1").expect("a message goes in");
     assert!(wait_until(30, || chat.items().iter().any(|i| serde_json::to_value(i).unwrap()["text"].as_str().is_some_and(|t| t.contains("w0")))));
+    chat.retire();
+    app.forget_session(&id);
+}
+
+#[test]
+fn a_restored_chat_that_shows_its_history_does_not_get_it_again_from_the_agent() {
+    let rig = Rig::new("");
+    rig.say("stream 2");
+    rig.chat.retire();
+    let (app, chat) = next_run(&rig, "");
+    let before: Vec<String> = chat.items().iter().map(|i| i.id().to_string()).collect();
+    assert!(!before.is_empty());
+    // an agent that replays its session as it restores it
+    chat.session().replay_on_next_start();
+    chat.restart().expect("continue");
+    std::thread::sleep(Duration::from_millis(300));
+    let after: Vec<String> = chat.items().iter().map(|i| i.id().to_string()).collect();
+    assert!(!after.iter().any(|id| id.starts_with('h')), "the replayed copy was shown: {after:?}");
+    chat.retire();
+    app.forget_session(&rig.id());
+}
+
+#[test]
+fn a_turn_that_fails_signed_out_gets_the_sign_in_card() {
+    let rig = Rig::new("");
+    rig.say("stream 1");
+    rig.chat.send("expired").expect("the turn starts");
+    assert!(wait_until(30, || rig.chat.sign_in_needed()), "no card: {:?}", rig.texts());
+    assert_eq!(rig.chat.state()["signIn"]["needed"], true);
+}
+
+#[test]
+fn potato_bot_off_stops_a_bot_chat_that_runs_and_leaves_a_stopped_one() {
+    let rig = Rig::new("");
+    let id = rig.id();
+    rig.say("stream 1");
+    assert!(!rig.chat.is_running_bot_chat(), "a chat that is no bot's is left alone");
+    rig.conversations.set_bot(&id, "nimbus");
+    assert!(rig.chat.is_running_bot_chat());
+    rig.chat.retire();
+    let (app, chat) = next_run(&rig, "");
+    assert!(!chat.is_running_bot_chat(), "restored and never started");
+    chat.restart().expect("continue");
+    assert!(chat.is_running_bot_chat());
     chat.retire();
     app.forget_session(&id);
 }
@@ -464,8 +514,8 @@ fn an_agent_may_steer_only_a_chat_it_started() {
 #[test]
 fn the_lane_word_and_the_saved_choice_pick_the_way() {
     use crate::acp::lane::RunLane;
-    assert_eq!(surface::wants(Some("acp"), RunLane::Terminal, true, true), Ok(surface::Want::Chat { fallback: false }));
-    assert_eq!(surface::wants(None, RunLane::Acp, true, true), Ok(surface::Want::Chat { fallback: true }));
+    assert_eq!(surface::wants(Some("acp"), RunLane::Terminal, true), Ok(surface::Want::Chat { fallback: false }));
+    assert_eq!(surface::wants(None, RunLane::Acp, true), Ok(surface::Want::Chat { fallback: true }));
 }
 
 // ---- P-29: never lose a word --------------------------------------------------------------------------------------
@@ -621,4 +671,133 @@ fn when_the_agent_cannot_bring_the_conversation_back_the_words_stay_and_a_note_s
     assert!(after.iter().any(|i| matches!(i, crate::session_chat::ChatItem::Notice { text, .. } if text.contains("could not be brought back"))));
     chat.retire();
     app.forget_session(&rig.id());
+}
+
+#[test]
+fn a_bots_chat_has_no_mode_that_runs_tools_without_asking() {
+    let mode = |rig: &Rig| rig.chat.state()["configOptions"].as_array().unwrap().iter().find(|o| o["id"] == "mode").unwrap().clone();
+    let values = |rig: &Rig| mode(rig)["options"].as_array().unwrap().iter().map(|v| v["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    for found in ["auto", "bypassPermissions"] {
+        let rig = Rig::new(&format!("mode_option={found}"));
+        // a chat of the person's own keeps every mode
+        assert_eq!(values(&rig).len(), 5);
+        rig.conversations.set_bot(&rig.id(), "nimbus");
+        assert_eq!(values(&rig), ["default", "acceptEdits", "plan"]);
+        assert!(rig.chat.set_config("mode", found).is_err(), "refused in the backend too");
+        // found in such a mode: back to the asking one before anything is sent
+        rig.say("stream 1");
+        assert_eq!(mode(&rig)["currentValue"], "default");
+    }
+}
+
+#[test]
+fn a_bots_plan_question_offers_no_answer_that_stops_the_asking() {
+    // the option ids of the installed Claude adapter's "leave plan mode" question (0.74.0)
+    let ids = "exit-plan-clear-auto,exit-plan-clear-bypass,exit-plan-auto,exit-plan-bypass,exit-plan-accept-edits,exit-plan-default,reject";
+    let rig = Rig::new(&format!("perm_ids={ids}"));
+    rig.conversations.set_bot(&rig.id(), "nimbus");
+    rig.chat.send("perm").expect("the turn starts");
+    let (_, offered) = wait_for_ask(&rig.chat);
+    assert_eq!(offered, ["exit-plan-accept-edits", "exit-plan-default", "reject"]);
+    // nor can the answer be sent past the card
+    let ask = rig.chat.state()["permissions"][0]["askId"].as_u64().unwrap();
+    assert!(rig.chat.session.answer_permission(ask, "exit-plan-auto").is_err());
+    assert!(rig.chat.session.answer_permission(ask, "exit-plan-default").is_ok());
+}
+
+#[test]
+fn a_chat_that_was_in_a_terminal_when_the_app_closed_shows_what_was_said_there() {
+    let rig = Rig::new("");
+    rig.say("stream 1");
+    rig.conversations.open_in_terminal(&rig.id(), false, &rig.panes).expect("handed over");
+    rig.chat.retire();
+    rig.panes.state.lock().clear(); // the app closed, and the terminal with it
+    let (_app, chat) = next_run(&rig, "");
+    chat.send("stream 2").expect("the turn starts");
+    let texts = || chat.items().iter().map(|i| serde_json::to_value(i).unwrap()["text"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    assert!(wait_until(30, || texts().iter().any(|t| t.starts_with("w0 w1"))), "no answer: {:?}", texts());
+    let shown = texts();
+    let times = |needle: &str| shown.iter().filter(|t| t.contains(needle)).count();
+    // the agent's own history (the fake's stands for what was said in the terminal), once, and the new message
+    assert_eq!((times("earlier question"), times("earlier answer"), times("stream 2")), (1, 1, 1), "{shown:?}");
+}
+
+#[test]
+fn a_chat_that_is_put_away_stops_its_program_even_mid_turn_and_keeps_the_talk() {
+    let rig = Rig::new("");
+    rig.say("stream 1");
+    rig.chat.send("slow").expect("the turn starts");
+    rig.chat.put_away();
+    assert_eq!(rig.chat.session.snapshot().phase, crate::acp::state::Phase::Dormant);
+    assert!(rig.texts().iter().any(|t| t.starts_with("w0")), "what was said stays");
+    rig.say("stream 1"); // and it comes back on the next message
+}
+
+/// How often each needle is in the chat.
+fn times<const N: usize>(chat: &AcpChat, needles: [&str; N]) -> [usize; N] {
+    let shown: Vec<String> = chat.items().iter().filter_map(|i| serde_json::to_value(i).unwrap().get("text").and_then(Value::as_str).map(str::to_string)).collect();
+    needles.map(|needle| shown.iter().filter(|t| t.contains(needle)).count())
+}
+
+fn answered(chat: &AcpChat) {
+    let turn = chat.session().snapshot().turn;
+    assert!(wait_until(30, || chat.items().iter().any(|i| i.id() == format!("end:{turn}"))), "the turn did not end");
+}
+
+#[test]
+fn a_new_session_after_a_lost_one_never_replaces_the_earlier_chat() {
+    let rig = Rig::new("");
+    rig.say("stream 1");
+    rig.conversations.open_in_terminal(&rig.id(), false, &rig.panes).expect("handed over");
+    rig.chat.retire();
+    rig.panes.state.lock().clear();
+    let (app, chat) = next_run(&rig, "lose=1");
+    chat.send("stream 2").expect("a new session starts");
+    answered(&chat);
+    assert!(app.record(&rig.id()).unwrap().history_lost);
+    chat.retire();
+    app.forget_session(&rig.id());
+    let (_app, chat) = next_run(&rig, "");
+    chat.send("stream 3").expect("the new session is restored");
+    answered(&chat);
+    assert_eq!(times(&chat, ["stream 1", "stream 2", "stream 3"]), [1, 1, 1]);
+    // Nor does a later visit to the terminal.
+    assert!(wait_until(30, || _app.open_in_terminal(&rig.id(), false, &rig.panes).is_ok()), "not handed over");
+    let pane = _app.record(&rig.id()).unwrap().terminal_pane.expect("a terminal pane");
+    _app.terminal_closed(&pane).expect("the chat has it again");
+    chat.send("stream 4").expect("loaded again");
+    answered(&chat);
+    assert_eq!(times(&chat, ["stream 1", "stream 3", "stream 4"]), [1, 1, 1]);
+}
+
+#[test]
+fn a_replay_that_dies_half_way_keeps_the_old_lines_and_is_asked_for_again() {
+    let rig = Rig::new("");
+    rig.say("stream 1");
+    rig.conversations.open_in_terminal(&rig.id(), false, &rig.panes).expect("handed over");
+    rig.chat.retire();
+    rig.panes.state.lock().clear();
+    let (_app, chat) = next_run(&rig, "load_dies_once=1");
+    assert!(chat.send("stream 2").is_err(), "the adapter dies in the load");
+    assert_eq!(times(&chat, ["stream 1", "earlier question"]), [1, 0]);
+    chat.send("stream 2").expect("the second load works");
+    answered(&chat);
+    assert_eq!(times(&chat, ["earlier question", "earlier answer", "stream 2"]), [1, 1, 1]);
+}
+
+#[test]
+fn a_failed_load_after_the_terminal_closed_keeps_the_old_lines_and_loads_again() {
+    let auth = std::env::temp_dir().join(format!("pm-acp-signed-out-{}", uuid::Uuid::new_v4()));
+    let rig = Rig::new(&format!("auth_file={}", auth.display()));
+    rig.say("stream 1");
+    rig.conversations.open_in_terminal(&rig.id(), false, &rig.panes).expect("handed over");
+    let pane = rig.conversations.record(&rig.id()).unwrap().terminal_pane.expect("a terminal pane");
+    rig.conversations.terminal_closed(&pane).expect("the chat has it again");
+    std::fs::write(&auth, "x").unwrap();
+    assert!(rig.chat.send("stream 2").is_err(), "signed out");
+    assert_eq!(times(&rig.chat, ["stream 1", "earlier question"]), [1, 0]);
+    std::fs::remove_file(&auth).unwrap();
+    rig.chat.send("stream 2").expect("signed in again");
+    answered(&rig.chat);
+    assert_eq!(times(&rig.chat, ["earlier question", "earlier answer", "stream 2"]), [1, 1, 1]);
 }

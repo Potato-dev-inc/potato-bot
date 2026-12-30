@@ -33,7 +33,7 @@ pub fn need(method: &str, seg: &[&str]) -> Option<Cap> {
         ("GET", ["bots", _, "workflows"]) | ("GET", ["bots", _, "runs"]) | ("GET", ["bots", _, "runs", _]) => Some(Cap::Watch),
         // A picture in a chat (one the person sent, or one the bot made): the same ability as reading the chat.
         ("GET", ["bots", _, "attachment", _]) | ("GET", ["bots", _, "artifact", _]) | ("GET", ["bots", _, "file", _]) => Some(Cap::Watch),
-        ("POST", ["bots", _, "send"]) | ("POST", ["rooms", _, "send"]) => Some(Cap::Type),
+        ("POST", ["bots", _, "send"]) | ("POST", ["bots", _, "retry"]) | ("POST", ["rooms", _, "send"]) => Some(Cap::Type),
         ("POST", ["bots", _, "live", _, _]) => Some(Cap::Answer),
         ("POST", ["bots", _, "cards", _, "answer"]) | ("POST", ["bots", _, "cards", _, "login"]) | ("POST", ["bots", _, "cards", _, "login", "start"]) => Some(Cap::Answer),
         // Spaces on the phone: read and send only (no invites, kicks, bots or leaving from a phone).
@@ -94,7 +94,10 @@ fn state_of(b: &BotView) -> (&'static str, &'static str) {
         return ("working", "Working");
     }
     match b.brain_state {
+        _ if b.last_error.as_deref() == Some(crate::potato::service::STOPPED_BY_PERSON) => ("idle", "You stopped this"),
         BrainState::Off => ("offline", "Off"),
+        // Its agent's chat or terminal is on the PC; a message from here does not reach it.
+        BrainState::Agents => ("idle", "Chats on the PC"),
         BrainState::NeedsKey => ("problem", "Needs a key"),
         BrainState::NeedsNode => ("problem", "Needs Node.js"),
         BrainState::MissingProgram => ("problem", "Broken install"),
@@ -212,6 +215,7 @@ pub fn route(ctx: &Ctx, req: &Request, seg: &[&str], who: &Caller) -> Response {
         ("GET", ["bots", id, "file", file]) => chat_file(ctx, req, id, file),
         ("POST", ["bots", id, "read"]) => read(ctx, id),
         ("POST", ["bots", id, "send"]) => send(ctx, req, id),
+        ("POST", ["bots", id, "retry"]) => retry(ctx, id),
         ("POST", ["bots", id, "cards", card, "answer"]) => answer(ctx, req, id, card),
         ("POST", ["bots", id, "live", card, act]) => live_act(ctx, id, card, act),
         (_, ["bots", id, "cards", card, "login", ..]) => super::sign_in::route(ctx, req, seg, id, card, who),
@@ -478,6 +482,9 @@ fn send(ctx: &Ctx, req: &Request, id: &str) -> Response {
     if text.trim().is_empty() && files.is_empty() {
         return err(400, "empty", "Write something first.");
     }
+    if s.needs_pc_confirm(id) {
+        return err(409, "open_on_pc", OPEN_ON_PC);
+    }
     let outcome = if files.is_empty() {
         s.send(id, text)
     } else {
@@ -499,6 +506,27 @@ fn send(ctx: &Ctx, req: &Request, id: &str) -> Response {
         }
     };
     match outcome {
+        Ok(o) => {
+            ctx.changes.bump();
+            Response::json(200, &json!({ "id": o.id, "delivered": o.delivered, "state": serde_json::to_value(o.state).unwrap_or(Value::Null) }))
+        }
+        Err(e) => store_err(e),
+    }
+}
+
+/// A bot on an agent of this PC that nobody at the PC has started.
+const OPEN_ON_PC: &str = "On your PC, pick an agent for this helper once. Then you can use it from your phone.";
+
+/// "Try again" / "Continue" in the person's own chat: `Service::retry` decides what is sent, as on the desktop.
+fn retry(ctx: &Ctx, id: &str) -> Response {
+    let s = match service(ctx) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if s.needs_pc_confirm(id) {
+        return err(409, "open_on_pc", OPEN_ON_PC);
+    }
+    match s.retry(id) {
         Ok(o) => {
             ctx.changes.bump();
             Response::json(200, &json!({ "id": o.id, "delivered": o.delivered, "state": serde_json::to_value(o.state).unwrap_or(Value::Null) }))

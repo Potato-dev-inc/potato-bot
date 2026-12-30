@@ -91,7 +91,7 @@ export function BotPanel({ bot, avatar, tab, onTab, onClose, screen, sandbox, fi
         </div>
         <div className="ck-potato-tabpanel" role="tabpanel" id="ck-potato-panel-routines" aria-label={tr('Routines')} hidden={tab !== 'routines'}>
           <p className="ck-sub ck-potato-tab-intro">{TAB_INTRO.routines}</p>
-          <RoutinesTab bot={bot} transport={routines} onOpenMessage={onOpenMessage} />
+          <RoutinesTab bot={bot} transport={routines} onOpenMessage={onOpenMessage} onChangeModel={() => onTab('advanced')} />
           {watchOn ? <WatchesSection bot={bot} /> : null}
         </div>
         <div className="ck-potato-tabpanel" role="tabpanel" id="ck-potato-panel-skills" aria-label={tr('Skills')} hidden={tab !== 'skills'}>

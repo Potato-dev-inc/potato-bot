@@ -24,7 +24,7 @@ beforeEach(() => {
 
 describe('the Model row', () => {
   it('offers the default first, named after the Settings brain, then the three brains', () => {
-    expect(brainChoices('go').map((c) => c.label)).toEqual(['Use the default (OpenCode Go)', 'DeepSeek', 'OpenCode Go', 'Claude (API key)', 'Claude (my plan)', 'API provider (OpenAI-compatible)', 'My TUI agent']);
+    expect(brainChoices('go').map((c) => c.label)).toEqual(['Use the default (OpenCode Go)', 'DeepSeek', 'OpenCode Go', 'Claude (API key)', 'Claude (my plan)', 'API provider (OpenAI-compatible)', 'Agent on this PC']);
     expect(brainChoices('deepseek')[0].label).toBe('Use the default (DeepSeek)');
   });
 

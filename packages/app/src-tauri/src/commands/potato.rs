@@ -45,7 +45,21 @@ pub async fn potato_messages(bot_id: String, limit: Option<usize>) -> Result<Vec
 /// One message from the person. Saved first; then handed to the bot's brain, which starts if it must.
 #[tauri::command]
 pub async fn potato_send(bot_id: String, text: String) -> Result<SendOutcome, String> {
-    run(move |s| s.send(&bot_id, &text)).await
+    run(move |s| {
+        s.pc_confirm(&bot_id);
+        s.send(&bot_id, &text)
+    })
+    .await
+}
+
+/// "Try again" on the owner's last unanswered message.
+#[tauri::command]
+pub async fn potato_retry(bot_id: String) -> Result<SendOutcome, String> {
+    run(move |s| {
+        s.pc_confirm(&bot_id);
+        s.retry(&bot_id)
+    })
+    .await
 }
 
 /// Turns a companion into a Potato Bot (the persona is the Settings default).
@@ -190,6 +204,11 @@ pub async fn potato_open_cards(bot_id: String) -> Result<Vec<Card>, String> {
 /// Settings > Potato Bot > Check key: one tiny turn. Answers "Works." or one plain sentence. The key is read
 /// inside the app and goes to the model maker only.
 /// Settings > Potato Bot > Check key, for the Go plan key. One plain sentence either way; never the key.
+#[tauri::command]
+pub async fn potato_go_plan_state() -> Result<crate::potato::helpers::GoPlanState, String> {
+    run(|s| Ok(s.go_plan_state())).await
+}
+
 #[tauri::command]
 pub async fn potato_check_go_key() -> Result<String, String> {
     run(|s| s.check_go_key()).await

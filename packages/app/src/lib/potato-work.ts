@@ -26,6 +26,9 @@ export interface WorkStepView {
   /** The error line of a step that failed. */
   error?: string;
   exit?: number;
+  /** On a `retry` step: which try this is, out of how many. Absent: the backend does not count. */
+  attempt?: number;
+  attempts?: number;
 }
 
 export interface WorkRunView {
@@ -62,14 +65,17 @@ export const WORK_COPY = localized({
   worked: (time: string, n: number) => (n === 1 ? t('Worked for {time} · 1 step', { time }) : t('Worked for {time} · {n} steps', { time, n })),
 });
 
+const retryText = (step: Pick<WorkStepView, 'attempt' | 'attempts'>): string =>
+  step.attempt && step.attempts ? t('Model not answering. Retry {n} of {m}.', { n: step.attempt, m: step.attempts }) : WORK_COPY.retry;
+
 /** The words for one step. */
-export function workLabel(step: Pick<WorkStepView, 'tool' | 'status'>): string {
-  return step.tool === 'retry' || step.status === 'retry' ? WORK_COPY.retry : toolLabel(step.tool);
+export function workLabel(step: Pick<WorkStepView, 'tool' | 'status' | 'attempt' | 'attempts'>): string {
+  return step.tool === 'retry' || step.status === 'retry' ? retryText(step) : toolLabel(step.tool);
 }
 
 /** What a row says: the plain description of what the step did, else the tool's own words. */
-export function stepText(step: Pick<WorkStepView, 'tool' | 'status' | 'detail'>): string {
-  return step.status === 'retry' || step.tool === 'retry' ? WORK_COPY.retry : (step.detail ?? toolLabel(step.tool));
+export function stepText(step: Pick<WorkStepView, 'tool' | 'status' | 'detail' | 'attempt' | 'attempts'>): string {
+  return step.status === 'retry' || step.tool === 'retry' ? retryText(step) : (step.detail ?? toolLabel(step.tool));
 }
 
 /** True when opening the row shows more than its line. */

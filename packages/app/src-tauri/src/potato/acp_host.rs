@@ -33,6 +33,10 @@ pub fn work_dir(root: &Path, bot: &str) -> PathBuf {
 /// What the service needs from this PC. A test replaces it, so no test ever starts a real program.
 pub trait PcHost: Send + Sync {
     fn found(&self, agent: &BrainAgent) -> bool;
+    /// What says which program file it is, read without running it. A version judged untested is forgotten when this changes.
+    fn stamp(&self, _agent: &BrainAgent) -> String {
+        String::new()
+    }
     /// `tools`: the server of the bot's tools, for a run that is offered some.
     fn opener(&self, agent: &'static BrainAgent, work: &Path, tools: Option<ToolServer>) -> Arc<dyn Opener>;
     /// How the agent starts the server of the bot's tools. `None`: it is offered none.
@@ -64,6 +68,13 @@ impl PcHost for ThisPc {
     fn found(&self, agent: &BrainAgent) -> bool {
         use crate::acp::config::HostEnv;
         agent.pc.as_ref().is_some_and(|pc| RealHost.which(pc.command).is_some())
+    }
+
+    fn stamp(&self, agent: &BrainAgent) -> String {
+        use crate::acp::config::HostEnv;
+        let Some(path) = agent.pc.as_ref().and_then(|pc| RealHost.which(pc.command)) else { return String::new() };
+        let meta = std::fs::metadata(&path).ok();
+        format!("{}|{}|{:?}", path.display(), meta.as_ref().map_or(0, |m| m.len()), meta.and_then(|m| m.modified().ok()))
     }
 
     fn opener(&self, agent: &'static BrainAgent, work: &Path, tools: Option<ToolServer>) -> Arc<dyn Opener> {

@@ -67,8 +67,13 @@ pub fn list(agent: &str, pane: Option<&str>, saved: Option<&str>, probe: bool) -
         .filter(has_models)
         .or_else(|| chat::all().iter().filter(|c| c.agent_id() == agent && !c.is_closed()).map(|c| c.session().snapshot().config_options).find(has_models));
     if let Some(options) = live {
+        // kept, so the next screen can show it with nothing running
+        #[cfg(not(test))]
+        global().remember(&LiveProbe, &agent, &options);
         return Ok(view(&agent, &label, &options, choice::current_model(&options).as_deref(), saved));
     }
+    // An agent that is a locked brain on this PC is never started for a list: what its last run reported is shown.
+    let probe = probe && super::brains::find(&agent).is_none_or(|a| a.pc.is_none());
     let outcome = if probe {
         global().resolve(&LiveProbe, &agent, None)
     } else {

@@ -12,7 +12,7 @@ fn not_a_chat(pane_id: &str) -> (u16, Value) {
 }
 
 /// `POST /acp/sessions` `{agent, folder, lane?}`: `lane: "acp"` asks for a chat session whatever the agent's saved
-/// choice is (the Labs switch always applies). A refusal says whether the terminal can run the agent instead.
+/// choice is (the gate always applies). A refusal says whether the terminal can run the agent instead.
 pub fn start(body: &Value, deps: &StartDeps) -> ApiResult {
     let text = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     let agent = text("agent").ok_or_else(|| (400, json!({ "code": "INVALID_ARGUMENT", "error": "agent is required" })))?;

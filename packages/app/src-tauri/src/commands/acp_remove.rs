@@ -1,5 +1,5 @@
 //! "Remove chat" for any agent (Settings > Agents > How to run). Only the app's own webview calls it, behind the
-//! Labs switch like the rest of the chat lane; the bridge has no route for it.
+//! gate like the rest of the chat lane; the bridge has no route for it.
 //!
 //! `acp_chat_remove(agent, {remove_addon})` does, in this order, and every step is safe to repeat:
 //!
@@ -31,14 +31,6 @@ const WALK_LIMIT: usize = 200_000;
 pub struct RemoveOpts {
     /// Also delete the agent's chat add-on files.
     pub remove_addon: bool,
-}
-
-fn labs_gate() -> Result<(), String> {
-    if crate::acp::chat_enabled() {
-        Ok(())
-    } else {
-        Err("FEATURE_OFF: chat is switched off in Labs".into())
-    }
 }
 
 fn is_plain_folder_name(name: &str) -> bool {
@@ -210,7 +202,6 @@ fn view_with(removal: &Removal) -> Value {
 /// Safe to call again; an unknown or already removed agent is not an error.
 #[tauri::command]
 pub async fn acp_chat_remove(app: AppHandle, agent: String, opts: Option<RemoveOpts>) -> Result<Value, String> {
-    labs_gate()?;
     let remove_addon = opts.unwrap_or_default().remove_addon;
     let removal = tauri::async_runtime::spawn_blocking(move || {
         let lanes = LaneStore::in_app_data();
@@ -410,12 +401,5 @@ mod tests {
         assert_eq!(done.addon_deleted, None);
         assert!(done.addon_error.unwrap().contains("link"));
         assert!(outside.join("keep.txt").exists());
-    }
-
-    #[test]
-    fn the_commands_need_the_labs_switch() {
-        if !crate::acp::chat_enabled() {
-            assert!(labs_gate().unwrap_err().starts_with("FEATURE_OFF"));
-        }
     }
 }

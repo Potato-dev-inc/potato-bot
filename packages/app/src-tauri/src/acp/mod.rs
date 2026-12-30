@@ -1,7 +1,6 @@
 //! The ACP lane (A1, the core): drive an agent through the Agent Client Protocol instead of through its
-//! terminal screen. No UI and no chat items here; those come in A2 and later. Behind the Labs switch
-//! `acp_chat_enabled` (default off), and the terminal stays a full way to run every agent
-//! (`lane::RunLane`).
+//! terminal screen. No UI and no chat items here; those come in A2 and later. The terminal stays a full
+//! way to run every agent (`lane::RunLane`).
 //!
 //! ```text
 //!   AcpSession (session.rs)   state machine + snapshot, parked permission questions, turns, restore
@@ -100,46 +99,3 @@ mod guard_tests;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use serde_json::Value;
-
-/// The Labs switch in the public settings. Off: no ACP session starts.
-pub const LABS_KEY: &str = "acp_chat_enabled";
-
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
-/// The Labs switch in a settings value: on only when it is exactly `true`.
-pub fn labs_on(public: &Value) -> bool {
-    public.get(LABS_KEY).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// Called with the public settings whenever they change (and once at startup from the saved file). Turning
-/// the switch off closes every live ACP session: the switch is also the kill switch.
-pub fn apply_settings(public: &Value) {
-    let on = labs_on(public);
-    let was = ENABLED.swap(on, Ordering::SeqCst);
-    if was && !on {
-        chat::close_all();
-        supervisor::global().close_all();
-    }
-}
-
-/// Whether the Labs switch is on.
-pub fn chat_enabled() -> bool {
-    ENABLED.load(Ordering::SeqCst)
-}
-
-#[cfg(test)]
-mod labs_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn the_switch_is_off_unless_it_is_exactly_true() {
-        assert!(!labs_on(&json!({})));
-        assert!(!labs_on(&json!({"acp_chat_enabled": "yes"})));
-        assert!(!labs_on(&json!({"acp_chat_enabled": null})));
-        assert!(labs_on(&json!({"acp_chat_enabled": true})));
-    }
-}

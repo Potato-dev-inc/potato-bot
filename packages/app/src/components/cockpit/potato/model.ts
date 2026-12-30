@@ -17,7 +17,7 @@ export function openCardIds(messages: readonly PotatoMessage[]): Set<string> {
 
 // The "can't talk right now" notes the app writes under a message it could not send (no key, no Node...): only the latest shows,
 // so ten messages sent without a key do not leave ten copies. The card under the thread says the same thing once.
-const BLOCKED_NOTES = [/^Add this bot's model key in Settings to talk with .+\.$/, /^Potato Bot needs Node\.js/, /^Potato Bot's brain program is missing/, /^Puppet Master is still starting/];
+const BLOCKED_NOTES = [/^.+ has no model to think with yet\.$/, /^Add this bot's model key in Settings to talk with .+\.$/, /^Potato Bot needs Node\.js/, /^Potato Bot's brain program is missing/, /^Puppet Master is still starting/];
 const isBlockedNote = (m: PotatoMessage) => (m.kind === 'note' || m.from.kind === 'note') && BLOCKED_NOTES.some((re) => re.test(m.text));
 
 /** The thread as rows. A reply with several segments is several bubbles; they sit close together. */
@@ -47,6 +47,11 @@ export function threadRows(messages: readonly PotatoMessage[]): ThreadRow[] {
       rows.push({ type: 'bubble', message, side, first: lastSide !== side });
       lastSide = side;
     }
+  }
+  // A note about one of your messages (it failed while the next one waited) sits under that message.
+  for (const row of rows.filter((r) => r.type === 'note' && r.message.requestId)) {
+    const about = rows.findIndex((r) => r.type === 'bubble' && r.side === 'you' && r.message.id === (row as { message: PotatoMessage }).message.requestId);
+    if (about >= 0) rows.splice(about + 1, 0, ...rows.splice(rows.indexOf(row), 1));
   }
   return rows;
 }

@@ -53,7 +53,7 @@ pub fn start_error_text(error: &StartError) -> String {
     format!("{}: {}{}", error.code, error.message, tail)
 }
 
-/// Starts a chat session: `{pane_id, agent, lane: "acp"}`. Needs the Labs switch, and the agent's choice to be Chat
+/// Starts a chat session: `{pane_id, agent, lane: "acp"}`. Needs the agent's choice to be Chat
 /// unless `explicit` is true. The adapter is started before the pane exists, so a failure leaves nothing behind.
 #[tauri::command]
 pub async fn acp_chat_start(app: AppHandle, state: State<'_, AppState>, agent_id: String, folder: String, explicit: Option<bool>, bot_id: Option<String>, model: Option<String>) -> Result<Value, String> {
@@ -88,6 +88,14 @@ pub async fn acp_chat_start(app: AppHandle, state: State<'_, AppState>, agent_id
 pub async fn acp_chat_cancel(pane_id: String) -> Result<bool, String> {
     let session = chat::get(&pane_id).ok_or_else(|| format!("PANE_NOT_FOUND: {pane_id} is not a chat session"))?;
     session.cancel().map_err(|e| e.to_string())
+}
+
+/// The bot's thread moved to another agent: this chat's program stops; what was said stays.
+#[tauri::command]
+pub async fn acp_chat_sleep(app: AppHandle, state: State<'_, AppState>, pane_id: String) -> Result<(), String> {
+    let registry = state.registry.clone();
+    let chat = chat::get(&pane_id).ok_or_else(|| format!("PANE_NOT_FOUND: {pane_id} is not a chat session"))?;
+    tauri::async_runtime::spawn_blocking(move || crate::pane_outbox::chat::put_away(&crate::pane_outbox::global(&registry, &app), &chat)).await.map_err(|e| format!("INTERNAL: {e}"))
 }
 
 /// "Keep waiting": the agent was quiet, the person chose to wait; the quiet window starts again. True when a turn was running.
@@ -169,13 +177,32 @@ pub async fn acp_chat_retry_sign_in(pane_id: String) -> Result<(), String> {
 
 /// The chip's data for a chat agent: the models by size, every exact model, the one in use and the bot's saved one (and a
 /// notice when it is gone). `pane_id` prefers that live chat's list; else the cache; else one short probe session (no prompt).
+/// Opening a screen asks this, so it never starts an agent: the list of a live chat, else the one a real run left.
+fn models_for_screen(agent: &str, pane: Option<&str>, saved: Option<&str>) -> Result<Value, String> {
+    crate::acp::model_view::list(agent, pane, saved, false)
+}
+
+#[cfg(test)]
+mod screen_tests {
+    #[test]
+    fn opening_a_screen_never_starts_an_agent_for_its_models() {
+        let _serial = crate::tui::registry::test_serial();
+        let text = "schema_version = 1\n[agent]\nid = \"looked\"\nlabel = \"Looked\"\nexperimental = true\n[binary]\nnames = [\"looked\"]\ninstall_hint = \"none\"\n[tui]\nargv = []\n[acp]\ncommand = \"pm-no-such-program\"\n";
+        let profile = crate::tui::declarative::build_for_test(text).expect("a valid definition");
+        crate::tui::registry::registry().add_transient(std::sync::Arc::new(profile)).expect("registered");
+        let why = super::models_for_screen("looked", None, None).expect_err("nothing cached");
+        crate::tui::registry::registry().remove_transient("looked");
+        assert!(why.contains("have not been read yet"), "it tried to start the program: {why}");
+    }
+}
+
 #[tauri::command]
 pub async fn acp_models_list(agent: String, pane_id: Option<String>, bot_id: Option<String>) -> Result<Value, String> {
     let saved = bot_id
         .and_then(|bot| crate::potato::live::service().and_then(|s| crate::potato::bot_settings::saved_acp_model(s.root(), &bot)))
         .filter(|m| m.agent == agent.trim().to_ascii_lowercase())
         .map(|m| m.model);
-    tauri::async_runtime::spawn_blocking(move || crate::acp::model_view::list(&agent, pane_id.as_deref(), saved.as_deref(), true))
+    tauri::async_runtime::spawn_blocking(move || models_for_screen(&agent, pane_id.as_deref(), saved.as_deref()))
         .await
         .map_err(|e| format!("INTERNAL: {e}"))?
         .map_err(|e| format!("ACP_MODELS_UNAVAILABLE: {e}"))

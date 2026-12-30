@@ -235,7 +235,7 @@ impl Service {
     fn redeliver_queued(&self, bot: &str) {
         let Some(job) = jobs::load(&self.root, bot).filter(Job::is_running) else { return };
         for waiting in job.queued {
-            if let Err(e) = self.send_as(bot, &waiting.text, Origin::Queued { id: &waiting.id }) {
+            if let Err(e) = self.send_as(bot, &waiting.text, Origin::Queued { id: &waiting.id, retry: false }) {
                 tracing::debug!(%bot, code = e.code, "could not send a waiting message again");
             }
         }

@@ -25,7 +25,7 @@ describe('notes in Traditional Chinese', () => {
   });
 
   it('every note in the list is still written by the Rust side', () => {
-    const source = [...rustFiles(join(process.cwd(), 'src-tauri', 'src', 'potato')), join(process.cwd(), '..', 'potato-brain', 'src', 'core', 'life-tools.ts')]
+    const source = [...rustFiles(join(process.cwd(), 'src-tauri', 'src', 'potato')), join(process.cwd(), '..', 'potato-brain', 'src', 'core', 'life-tools.ts'), join(process.cwd(), '..', 'potato-brain', 'src', 'core', 'loop.ts')]
       .map((f) => readFileSync(f, 'utf8'))
       .join('\n')
       .replace(/\\u\{201c\}/g, '“')
@@ -35,6 +35,8 @@ describe('notes in Traditional Chinese', () => {
     for (const key of Object.keys(ZH_TW_POTATO_NOTES)) {
       // Kept on purpose for cards saved before the wording changed; Rust no longer writes it.
       if (key === 'From a {app} notification. If you press No: {todo}') continue;
+      // Kept for rows saved by earlier versions.
+      if (/model key in Settings to talk|brain stopped|inside \{name\}'s brain|brain could not start|brain program/.test(key)) continue;
       // The longest fixed piece of the sentence must be in the Rust source (the changing parts are {} or {name} there).
       const fixed = key.replace('{url} - ', '').split(/\{\w+\}|(?<=\.) /).sort((a, b) => b.length - a.length)[0];
       // Some notes are put together from several pieces in Rust; those are checked by their longest whole piece.
@@ -57,13 +59,14 @@ describe('notes in Traditional Chinese', () => {
     expect(noteText("It will: file it. Only when it says: homework, essay. The notification's text goes to this bot's AI.")).toBe('它會：file it。只在通知提到「homework, essay」時。通知內容會送到這個機器人的 AI。');
     expect(replyText('I asked. I will pick this up when you answer.')).toBe('我問你了，等你回答就接著做。');
     expect(replyText('Yes, make it')).toBe('Yes, make it'); // a bot's own words stay
+    expect(replyText('Restored from a copy.')).toBe('已從備份還原。');
   });
 
   it('turns the notes into Traditional Chinese with the names filled in', () => {
     setLocalePref('zh-TW');
-    expect(noteText("Mochi's brain stopped before it answered.")).toBe('Mochi 的大腦在回答之前就停了。');
-    expect(noteText("Mochi's brain stopped: Error: EISDIR: bad folder. Press Start again.")).toBe('Mochi 的大腦停了：Error: EISDIR: bad folder。請再按一次「開始」。');
-    expect(noteText("Mochi's brain stopped. Press Start again.")).toBe('Mochi 的大腦停了。請再按一次「開始」。');
+    expect(noteText("Mochi's brain stopped before it answered.")).toBe('Mochi 在回答之前就停了。');
+    expect(noteText("Mochi's brain stopped: Error: EISDIR: bad folder. Press Start again.")).toBe('Mochi 停了：Error: EISDIR: bad folder。請再按一次「開始」。');
+    expect(noteText("Mochi's brain stopped. Press Start again.")).toBe('Mochi 停了。請再按一次「開始」。');
     expect(noteText('Kept as a to-do: Hand in the essay')).toBe('已留為待辦事項：Hand in the essay');
     expect(noteText('Your answer was saved, but Mochi could not pick it up right now. Kept as a to-do: Pay')).toBe('你的回答已儲存，但 Mochi 現在無法接手。已留為待辦事項：Pay');
     expect(noteText('Your answer was saved, but Mochi could not pick it up right now: Busy. Kept as a to-do: Pay')).toBe('你的回答已儲存，但 Mochi 現在無法接手：Busy. 已留為待辦事項：Pay');

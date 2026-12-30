@@ -99,6 +99,8 @@ pub(super) struct Slot {
     pub needs: Option<NeedsRef>,
     /// A live pane exists.
     pub pane_there: bool,
+    /// Why the agent could not start the last time it was asked to (`None`: it could).
+    pub why: Option<String>,
     pub pending: u32,
     pub pending_seen: bool,
     pub pending_checked_ms: i64,
@@ -147,6 +149,7 @@ impl Slot {
             pending_seen: false,
             pending_checked_ms: i64::MIN / 2,
             prev_state: None,
+            why: None,
             reply_wait: None,
             last_reply_id: None,
             skip_reply: false,
@@ -346,7 +349,10 @@ impl Service {
     /// Writes the brief and starts the pane. The error is the reason, for the log.
     fn start(&self, profile: &CompanionProfile, slot: &mut Slot, pane_id: &str, now: i64) -> Result<(), String> {
         agents::check_launch_args(&profile.launch_args).map_err(|e| e.to_string())?;
-        self.host.agent_ok(&profile.agent_type, &profile.folder)?;
+        slot.why = self.host.agent_ok(&profile.agent_type, &profile.folder).err();
+        if let Some(why) = &slot.why {
+            return Err(why.clone());
+        }
         files::ensure_home(&self.root, profile).map_err(|e| e.to_string())?;
         let instruction_files = self.write_brief(profile)?;
         self.host.spawn(&SpawnSpec {
@@ -437,7 +443,8 @@ impl Service {
             slot.reply_wait = Some(ReplyWait { since_ms: now });
         }
         slot.state = state;
-        slot.line = line;
+        // The agent's own reason says more than "keeps stopping".
+        slot.line = slot.why.clone().filter(|_| state == CompanionState::Stopped).unwrap_or(line);
     }
 
     // ---- 4. messages ----------------------------------------------------------------------------

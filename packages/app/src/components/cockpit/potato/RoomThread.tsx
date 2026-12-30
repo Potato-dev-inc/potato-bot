@@ -47,6 +47,8 @@ export interface RoomThreadProps {
   potato: PotatoTransport;
   /** All the person's bots: the member list reads their state, Change bots offers them. */
   bots: PotatoBotView[];
+  /** A helper that cannot join was asked to change its model. */
+  onChangeModel?: (botId: string) => void;
   /** Each bot's face. A bot with none shows the default. */
   avatars?: ReadonlyMap<string, AvatarId>;
   /** The group was deleted from this thread. */
@@ -88,7 +90,7 @@ function asMessages(lines: readonly RoomLine[]): { messages: PotatoMessage[]; se
   return { messages, senders };
 }
 
-export function RoomThread({ room, transport, potato, bots, start = null, onStarted, onDeleted, onErased, onGone, onNotify, onChanged, onRead, jumpTo = null, hidden = false, panel, now: clock = Date.now() }: RoomThreadProps) {
+export function RoomThread({ room, transport, potato, bots, onChangeModel, start = null, onStarted, onDeleted, onErased, onGone, onNotify, onChanged, onRead, jumpTo = null, hidden = false, panel, now: clock = Date.now() }: RoomThreadProps) {
   const now = floorMinute(clock); // only the rows read it
   const { lines, gone, problem, reload } = useRoomLines(transport, room.id);
   const [follow, setFollow] = useState(0);
@@ -554,7 +556,8 @@ export function RoomThread({ room, transport, potato, bots, start = null, onStar
 
       {overlay === 'bots' && (
         <NewGroupSheet
-          bots={bots.map((b) => ({ id: b.id, name: b.name }))}
+          bots={bots.map((b) => ({ id: b.id, name: b.name, chatOnly: b.brainState === 'agents' || !!b.pcAgent }))}
+          onChangeModel={onChangeModel}
           transport={transport}
           edit={room}
           onDone={() => setOverlay(null)}

@@ -40,5 +40,5 @@ export const tauriClaudePlanApi: ClaudePlanApi = {
 export const PLAN_LINE: Record<PlanState, string> = localized({
   missing: 'The Claude program is not installed on this PC. Install it, then press Check again.',
   signed_out: 'The Claude program is not signed in.',
-  ready: 'Signed in. This bot uses your Claude plan.',
+  ready: 'Signed in. This helper uses your Claude plan.',
 });

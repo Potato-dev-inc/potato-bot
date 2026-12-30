@@ -4817,7 +4817,7 @@ dependencies = [
 
 [[package]]
 name = "puppet_master_app"
-version = "1.0.24"
+version = "1.0.25"
 dependencies = [
  "aes-gcm",
  "anyhow",

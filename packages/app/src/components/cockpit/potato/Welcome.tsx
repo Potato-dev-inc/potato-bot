@@ -1,236 +1,216 @@
-// The first run, with no bots yet: the AI key, the bot's computer (optional), the helper, hello. The primary button sits on
-// the first step still to do. The computer step shows the sandbox's own status; without one (no transport, or the Labs
-// switch is off and the status cannot be read) it is left out.
-import { useEffect, useRef, useState } from 'react';
+// The first run, with no helpers yet: what a helper is, and how it should think. What the person already pays for comes
+// first, ready ones on top; a key is the way for someone with none of them. A tick needs a real answer (potato-brains.ts).
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../lib/i18n';
-import { openSettingsAt } from '../../../lib/openSettingsAt';
-import { GET_KEY_URL } from '../../../lib/potato';
-import { COMPUTER_COPY } from '../../../lib/potato-computer';
-import { STATE_WORD, installFailure, plainSandboxError, type SandboxTransport, type SandboxView } from '../../../lib/potato-sandbox';
-import { tauri } from '../../../lib/tauri';
-import { useSandbox } from '../../settings/sandbox/useSandbox';
-import { useSandboxActions } from './ComputerMaintenance';
-
-/** "Later" was pressed: kept for this run of the app, because Settings unmounts the page. */
-const LATER_KEY = 'ck-potato-welcome-later';
+import { plainError, type BrainKind, type PotatoState, type PotatoTransport } from '../../../lib/potato';
+import { useBrainReadiness } from '../../../lib/potato-brains';
+import { tauriClaudePlanApi, type ClaudePlanApi } from '../../../lib/potato-claude';
+import type { SecretsApi } from '../../../lib/secrets';
+import { KeyPath } from './KeyPath';
 
 export interface WelcomeProps {
-  keySet: boolean;
+  transport: PotatoTransport;
+  keyState: PotatoState['key'];
+  /** Opens the helper picker. */
   onNewBot: () => void;
-  /** The sandbox's commands. Absent: there is no computer step. */
-  sandbox?: SandboxTransport;
-  /** Opens the computer's set up wizard. */
-  onSetUpComputer?: () => void;
-  /** The wizard is open over the page: the status is read again when it closes. */
-  wizardOpen?: boolean;
+  /** The default brain was saved. */
+  onChanged: () => void;
+  claudeApi?: ClaudePlanApi;
+  secrets?: SecretsApi;
+  /** Only the choice of how to think ("Change" in Finish setting up): no introduction, no "Look around first". */
+  choiceOnly?: boolean;
 }
 
-interface Computer {
-  view: SandboxView | null;
-  transport: SandboxTransport;
-  refresh: () => Promise<void>;
-  /** The Computer tab's Start, for a computer that is set up but did not start. */
-  start: () => Promise<void>;
-  starting: boolean;
-  startError: string | null;
+type Tone = 'ready' | 'found' | 'waiting' | 'signed_out' | 'missing' | 'checking';
+const RANK: Record<Tone, number> = { ready: 0, found: 1, waiting: 2, signed_out: 3, missing: 4, checking: 5 };
+
+interface Row {
+  id: 'claude' | 'go';
+  name: string;
+  what: string;
+  tone: Tone;
+  line: string;
+  button: { label: string; run: () => void; aria?: string } | null;
 }
 
-export function Welcome(props: WelcomeProps) {
-  return props.sandbox ? <WithComputer {...props} sandbox={props.sandbox} /> : <Steps {...props} computer={null} />;
-}
-
-function WithComputer(props: WelcomeProps & { sandbox: SandboxTransport }) {
-  const { view, failed, refresh } = useSandbox(props.sandbox);
-  const [startError, setStartError] = useState<string | null>(null);
-  const actions = useSandboxActions(props.sandbox, refresh, setStartError);
-  useEffect(() => {
-    if (!props.wizardOpen) void refresh();
-  }, [props.wizardOpen, refresh]);
-  const start = () => {
-    setStartError(null);
-    return actions.start();
-  };
-  const computer = { view, transport: props.sandbox, refresh, start, starting: actions.busy === 'start', startError };
-  return <Steps {...props} computer={failed && !view ? null : computer} />;
-}
-
-type Phase = 'loading' | 'ready' | 'blocked' | 'setting' | 'unfinished' | 'failed' | 'broken' | 'done';
-
-export function phaseOf(view: SandboxView | null): Phase {
-  if (!view) return 'loading';
-  if (view.state === 'installing') return view.install.state === 'failed' ? 'failed' : 'setting';
-  if (view.state === 'failed') return 'broken'; // set up, but it did not start
-  if (view.state === 'incomplete') return 'unfinished';
-  if (view.state !== 'not_installed') return 'done';
-  if (view.restartPending || (view.linuxFeature && view.reason)) return 'blocked';
-  return view.install.state === 'failed' ? 'failed' : 'ready';
-}
-
-function Steps({ keySet, onNewBot, onSetUpComputer, computer }: WelcomeProps & { computer: Computer | null }) {
-  const [later, setLater] = useState(() => sessionStorage.getItem(LATER_KEY) === '1');
-  const [busy, setBusy] = useState(false);
-  const newBot = useRef<HTMLButtonElement>(null);
+export function Welcome({ transport, keyState, onNewBot, onChanged, claudeApi = tauriClaudePlanApi, secrets, choiceOnly }: WelcomeProps) {
+  const [screen, setScreen] = useState<'first' | 'key'>('first');
   const [error, setError] = useState<string | null>(null);
-  const view = computer?.view ?? null;
-  const phase = computer ? phaseOf(view) : null;
-  const todo = phase === 'ready' || phase === 'unfinished' || phase === 'failed' || phase === 'broken';
-  const next = !keySet ? 'key' : todo && !later ? 'computer' : 'bot';
-  const button = (step: string) => `ck-btn ck-btn--${next === step ? 'primary' : 'secondary'} ck-btn--sm`;
-  const number = (n: number) => (computer ? n + 1 : n);
-  // Start takes its button away once it works: the keyboard goes on to the next step.
-  const started = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const busy = useRef(false);
+  const title = useRef<HTMLHeadingElement>(null);
+  const { claude, go, waiting, signInProblem, signIn, recheckClaude, recheckGo, checkGo } = useBrainReadiness(transport, claudeApi);
+  const cameBack = useRef(false);
   useEffect(() => {
-    if (started.current && phase === 'done' && document.activeElement === document.body) newBot.current?.focus();
-  }, [phase]);
+    // The title takes the keyboard when the screen changes, and on the first show only if nothing else has it.
+    if (screen === 'first' && (cameBack.current || document.activeElement === document.body)) title.current?.focus();
+    if (screen === 'key') cameBack.current = true;
+  }, [screen]);
 
-  const carryOn = async () => {
-    if (busy) return;
-    setBusy(true);
+  // Only the brain changes: everything else is read fresh from the saved settings.
+  const use = async (brain: BrainKind, check?: () => Promise<boolean>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setSaving(true);
     setError(null);
     try {
-      await computer!.transport.continueInstall();
-    } catch (e) {
-      setError(plainSandboxError(e, 'Set up could not start.'));
+      if (check && !(await check())) return;
+      const settings = await transport.settingsGet();
+      await transport.settingsSet({ ...settings, brain });
+      onChanged();
+      onNewBot();
+    } catch (cause) {
+      setError(plainError(cause, t('Could not save that.')));
     } finally {
-      setBusy(false);
-      await computer!.refresh();
+      busy.current = false;
+      setSaving(false);
     }
   };
 
-  const computerLine = (): string => {
-    if (!view) return t('Loading…');
-    const purpose = t("Optional. A small private computer for it, with a browser and files. It can't see yours.");
-    switch (phase) {
-      case 'setting':
-        return `${COMPUTER_COPY.settingUp(view.install.percent)}\n${t('You can go on; it keeps going while the app is open.')}`;
-      case 'blocked':
-        return t(view.reason || 'Restart your PC to finish, then come back.');
-      case 'unfinished':
-      case 'failed': {
-        if (view.install.state === 'failed') {
-          return /LEFTOVER_DISK /.test(view.install.error?.message ?? '')
-            ? t('Set up needs your OK before it can go on. Press Show.')
-            : installFailure(view.install.error?.message, view.canContinue);
-        }
-        if (view.install.state === 'cancelled') return t('Set up was stopped. What is already done is kept.');
-        return view.canContinue ? COMPUTER_COPY.unfinishedBody : COMPUTER_COPY.unfinishedBodyNoResume;
-      }
-      case 'broken':
-        return view.reason ? t('{state}. {reason}', { state: STATE_WORD.failed, reason: view.reason }) : STATE_WORD.failed;
-      case 'done':
-        return view.state === 'starting' ? t('Starting…') : t('Its computer is ready');
+  if (screen === 'key') {
+    return <KeyPath transport={transport} keyState={keyState} secrets={secrets} onChanged={onChanged} onBack={() => setScreen('first')} onNext={() => void use('deepseek')} />;
+  }
+
+  const readyLine = t('Ready. Signed in on this PC.');
+  const checkingLine = t('Checking this PC…');
+  const againButton = (run: () => void, name: string) => ({ label: t('Check again'), run, aria: `${t('Check again')}: ${name}` });
+
+  const claudeRow = (): Row => {
+    const base = { id: 'claude' as const, name: 'Claude', what: t('your Claude plan') };
+    if (claude === 'ready') return { ...base, tone: 'ready', line: readyLine, button: { label: t('Use {x}', { x: 'Claude' }), run: () => void use('anthropic_plan') } };
+    if (waiting) return { ...base, tone: 'waiting', line: t('Waiting for sign-in. Finish in your browser.'), button: againButton(recheckClaude, 'Claude') };
+    if (claude === 'signed_out') {
+      return { ...base, tone: 'signed_out', line: signInProblem ?? t('Found, but not signed in.'), button: { label: t('Sign in'), run: signIn, aria: `${t('Sign in')}: Claude` } };
+    }
+    if (claude === 'missing') {
+      return { ...base, tone: 'missing', line: t('Not on this PC. Install the Claude program from Anthropic, then press Check again.'), button: againButton(recheckClaude, 'Claude') };
+    }
+    if (claude === 'failed') return { ...base, tone: 'missing', line: t('Could not check Claude. Try again.'), button: againButton(recheckClaude, 'Claude') };
+    return { ...base, tone: 'checking', line: checkingLine, button: null };
+  };
+
+  const goRow = (): Row => {
+    const base = { id: 'go' as const, name: 'OpenCode', what: t('OpenCode Go plan') };
+    switch (go.kind) {
+      case 'ready':
+        return { ...base, tone: 'ready', line: readyLine, button: { label: t('Use {x}', { x: 'OpenCode' }), run: () => void use('go', checkGo) } };
+      case 'found':
+        return { ...base, tone: 'found', line: t('Found on this PC'), button: { label: t('Use {x}', { x: 'OpenCode' }), run: () => void use('go', checkGo) } };
+      case 'none':
+        return { ...base, tone: 'signed_out', line: t('Found, but no Go plan sign-in. Sign in with OpenCode, then check again.'), button: againButton(recheckGo, 'OpenCode') };
+      case 'missing':
+        return { ...base, tone: 'missing', line: t('Not on this PC.'), button: againButton(recheckGo, 'OpenCode') };
+      case 'failed':
+        return { ...base, tone: 'signed_out', line: go.error, button: againButton(recheckGo, 'OpenCode') };
       default:
-        return view.linuxFeature ? purpose : `${purpose} ${t("Needs Windows' Linux feature (admin + restart).")}`;
+        return { ...base, tone: 'checking', line: checkingLine, button: null };
     }
   };
 
-  const computerButtons = () => {
-    if (phase === 'setting') {
-      return (
-        <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={onSetUpComputer}>
-          {t('Show')}
-        </button>
-      );
-    }
-    if (!todo) return null;
-    return (
-      <>
-        {phase === 'broken' ? (
-          <button
-            type="button"
-            className={button('computer')}
-            aria-disabled={computer!.starting}
-            onClick={() => {
-              started.current = true;
-              void computer!.start();
-            }}
-          >
-            {computer!.starting ? t('Starting…') : COMPUTER_COPY.start}
-          </button>
-        ) : phase === 'unfinished' && view!.canContinue ? (
-          <button type="button" className={button('computer')} aria-disabled={busy} onClick={() => void carryOn()}>
-            {busy ? COMPUTER_COPY.continuing : COMPUTER_COPY.continueSetUp}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={button('computer')}
-            // A cut-off set up that cannot be carried on needs Start over, which lives in Settings.
-            onClick={phase === 'unfinished' ? () => openSettingsAt('potato', 'potato-sandbox') : onSetUpComputer}
-          >
-            {phase === 'ready' ? t('Set up') : t('Show')}
-          </button>
-        )}
-        {!later && (
-          <button
-            type="button"
-            className="ck-btn ck-btn--plain ck-btn--sm"
-            onClick={() => {
-              sessionStorage.setItem(LATER_KEY, '1');
-              setLater(true);
-              newBot.current?.focus(); // this button goes away
-            }}
-          >
-            {t('Later')}
-          </button>
-        )}
-      </>
-    );
-  };
+  const rows = [claudeRow(), goRow()].sort((a, b) => RANK[a.tone] - RANK[b.tone]);
+  const ready = rows.filter((row) => row.tone === 'ready');
+  const checked = rows.every((row) => row.tone !== 'checking');
+  const keyReady = keyState.set && !!keyState.checkedOk;
+  // Exactly one ready: it gets the white button. None ready but Claude only needs a sign-in: that one. Nothing: the key.
+  const found = rows.some((row) => row.tone === 'found');
+  const primary = ready.length === 1 ? ready[0].id : ready.length ? null : found ? 'go' : claude === 'signed_out' && !waiting ? 'claude' : null;
+  const keyPrimary = !ready.length && !primary && !waiting && checked;
+  const button = (main: boolean) => `ck-btn ck-btn--${main ? 'primary' : 'secondary'} ck-btn--sm`;
+
+  const option = (key: string, name: string, what: string | null, line: ReactNode, action: ReactNode) => (
+    <li key={key} data-brain={key} className={action ? undefined : 'is-off'}>
+      <span className="ck-potato-welcome-text">
+        <b>
+          {name} {what && <small>{what}</small>}
+        </b>
+        <span className="ck-sub" role="status">{line}</span>
+      </span>
+      {action}
+    </li>
+  );
 
   return (
     <div className="ck-potato-blank ck-potato-welcome">
-      <h2>{t('Make your first helper')}</h2>
-      <p className="ck-sub">{computer ? t('Four steps. The second one is optional.') : t('Three steps, about a minute.')}</p>
-      <ol className="ck-potato-welcome-steps">
-        <li className={keySet ? 'is-done' : undefined}>
-          <span className="ck-potato-welcome-n" aria-hidden="true">{keySet ? '✓' : '1'}</span>
-          <span className="ck-potato-welcome-text">{keySet ? t('AI key saved') : t('Add your AI key')}</span>
-          {!keySet && (
-            <button type="button" className={button('key')} onClick={() => openSettingsAt('potato', 'potato-key', { focusField: true })}>
-              {t('Add key')}
-            </button>
-          )}
-        </li>
-        {computer && (
-          <li className={phase === 'done' ? 'is-done' : undefined} data-step="computer">
-            <span className="ck-potato-welcome-n" aria-hidden="true">{phase === 'done' ? '✓' : '2'}</span>
-            <span className="ck-potato-welcome-text">
-              {phase === 'done' ? <span role="status">{computerLine()}</span> : t('Set up its computer')}
-            </span>
-            {computerButtons()}
-            {phase !== 'done' && (
-              <span className="ck-sub ck-potato-welcome-state" role="status">
-                {computerLine()}
-              </span>
-            )}
-            {(error ?? computer.startError) && (
-              <span className="ck-sub ck-potato-welcome-state" role="alert">
-                {error ?? computer.startError}
-              </span>
-            )}
-          </li>
+      <div className="ck-potato-welcome-col">
+        {!choiceOnly && (
+          <>
+            <h2 ref={title} tabIndex={-1}>{t('Make a helper that works for you')}</h2>
+            <p className="ck-sub">{t('A helper is an AI you chat with. It can plan, sort, remind and do small tasks, also while you are away.')}</p>
+            <p className="ck-potato-welcome-eg">
+              <span>{t('“Plan my day”')}</span>
+              <span>{t('“Sort my notes”')}</span>
+              <span>{t('“Tell me every morning”')}</span>
+            </p>
+          </>
         )}
-        <li>
-          <span className="ck-potato-welcome-n" aria-hidden="true">{number(2)}</span>
-          <span className="ck-potato-welcome-text">{t('Make your helper')}</span>
-          <button type="button" ref={newBot} className={button('bot')} onClick={onNewBot}>
-            {t('New helper')}
+        <h3 id={choiceOnly ? 'ck-potato-choose-title' : undefined}>{t('How should it think? Use what you already pay for.')}</h3>
+        <ul className="ck-potato-welcome-opts">
+          {rows.map((row) =>
+            option(
+              row.id,
+              row.name,
+              row.what,
+              <>
+                {row.tone === 'ready' && <span className="ck-potato-welcome-tick" aria-hidden="true">✓</span>}
+                {(row.tone === 'checking' || row.tone === 'waiting') && <span className="ck-potato-welcome-spin" aria-hidden="true" />}
+                {row.line}
+              </>,
+              row.button && (
+                <button type="button" className={button(primary === row.id)} aria-label={row.button.aria} aria-disabled={saving} onClick={row.button.run}>
+                  {row.button.label}
+                </button>
+              ),
+            ),
+          )}
+          {option('agy', 'Agy', t('your Agy plan'), t('For your private chat only: no routines, groups or Spaces. Choose it later in a helper\'s model menu.'), null)}
+          {option('chatgpt', 'ChatGPT', t('through Codex'), <>{t('Cannot think for a helper yet. Coming later.')} <span className="ck-potato-welcome-pill">{t('Not yet')}</span></>, null)}
+          {keyReady
+            ? option(
+                'key',
+                'DeepSeek',
+                t('your key'),
+                <>
+                  <span className="ck-potato-welcome-tick" aria-hidden="true">✓</span>
+                  {t('Ready. Your key works.')}
+                </>,
+                <button type="button" className={button(!ready.length && !primary)} aria-disabled={saving} onClick={() => void use('deepseek')}>
+                  {t('Use {x}', { x: 'DeepSeek' })}
+                </button>,
+              )
+            : option(
+                'key',
+                t('I don’t have any of these'),
+                null,
+                t('Get an AI key instead. You pay per use, usually cents a day. About 5 minutes.'),
+                <button type="button" className={button(keyPrimary)} onClick={() => setScreen('key')}>
+                  {t('Get a key')}
+                </button>,
+              )}
+        </ul>
+        {saving && (
+          <p className="ck-sub" role="status">
+            <span className="ck-potato-welcome-spin" aria-hidden="true" />
+            {t('Setting it up…')}
+          </p>
+        )}
+        {error && (
+          <p className="ck-sub" role="alert">
+            {error}
+          </p>
+        )}
+        {choiceOnly ? (
+          <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" onClick={onNewBot}>
+            {t('Close')}
           </button>
-        </li>
-        <li>
-          <span className="ck-potato-welcome-n" aria-hidden="true">{number(3)}</span>
-          <span className="ck-potato-welcome-text">{t('Say hello')}</span>
-        </li>
-      </ol>
-      {!keySet && (
-        <p className="ck-sub ck-potato-welcome-help">
-          {t('A key is a secret code from an AI company. It lets your helper think and reply. Get one on their site, then paste it in Settings.')}
-          <button type="button" className="ck-btn ck-btn--secondary ck-btn--sm" onClick={() => void Promise.resolve(tauri.openExternalUrl(GET_KEY_URL)).catch(() => {})}>
-            {t('Get a key')}
-          </button>
-        </p>
-      )}
+        ) : (
+          <div className="ck-potato-welcome-look">
+            <button type="button" className="ck-btn ck-btn--plain ck-btn--sm" onClick={onNewBot}>
+              {t('Look around first')}
+            </button>
+            <span className="ck-sub">{t('Make a helper now, choose later. It cannot answer until you choose.')}</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

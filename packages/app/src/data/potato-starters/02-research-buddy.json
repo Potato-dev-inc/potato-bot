@@ -10,5 +10,6 @@
     "prompt": "Read the news sites I follow in the sandbox browser. Send me 5 lines on what changed today, with the source for each line.",
     "schedule": { "kind": "weekdays", "time": "09:00" }
   },
+  "needs": "computer",
   "needsComputer": true
 }

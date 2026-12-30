@@ -52,6 +52,9 @@ pub async fn potato_wait_cancel(wait_id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn potato_routine_create(bot_id: String, input: RoutineInput) -> Result<RoutineView, String> {
+    if let Some(why) = live::service().and_then(|s| s.unattended_refusal(std::slice::from_ref(&bot_id))) {
+        return Err(why);
+    }
     let root = root()?;
     tauri::async_runtime::spawn_blocking(move || routines::create(&root, &bot_id, &input, now_ms()).map_err(text))
         .await
@@ -61,6 +64,10 @@ pub async fn potato_routine_create(bot_id: String, input: RoutineInput) -> Resul
 #[tauri::command]
 pub async fn potato_routine_update(routine_id: String, input: RoutineInput) -> Result<RoutineView, String> {
     let root = root()?;
+    let bot = routines::list(&root, None).map_err(text)?.into_iter().find(|r| r.id == routine_id).map(|r| r.bot);
+    if let Some(why) = bot.and_then(|bot| live::service().and_then(|s| s.unattended_refusal(&[bot]))) {
+        return Err(why);
+    }
     tauri::async_runtime::spawn_blocking(move || routines::update(&root, &routine_id, &input, now_ms()).map_err(text))
         .await
         .map_err(|e| format!("INTERNAL: {e}"))?

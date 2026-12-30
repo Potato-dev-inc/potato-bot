@@ -292,7 +292,9 @@ pub struct Mapper {
     tool_order: Vec<String>,
     notice_n: u64,
     steer_n: u64,
-    ignore_replay: bool,
+    /// Decided at the first replayed update of a start (they arrive before `Started`): a chat that already shows
+    /// something drops the replay, or its history would be there twice.
+    ignore_replay: Option<bool>,
     emitted: bool,
     model: Option<String>,
     agent_version: Option<String>,
@@ -330,7 +332,7 @@ impl Mapper {
             tool_order: Vec::new(),
             notice_n: 0,
             steer_n: 0,
-            ignore_replay: false,
+            ignore_replay: None,
             emitted: false,
             model: None,
             agent_version: None,
@@ -469,11 +471,15 @@ impl Mapper {
         match event {
             SessionEvent::Started { how, caps } => {
                 // A restored session replays its history: into an empty chat it is the chat, otherwise it is a copy.
-                self.ignore_replay = self.emitted;
+                // A replay after `Started` (none came before it) is judged by what the chat showed until now.
+                if self.ignore_replay.take().is_none() {
+                    self.ignore_replay = Some(self.emitted);
+                }
                 self.agent_version = caps.agent_version.clone();
                 self.agent_label = caps.agent_title.clone().or_else(|| caps.agent_name.clone());
                 let mut out = vec![self.session_item(at)];
-                if *how == StartKind::HistoryLost {
+                // (a chat with no turn yet has no earlier conversation to miss)
+                if *how == StartKind::HistoryLost && (self.turn_no > 0 || self.turn_offset > 0) {
                     out.push(self.notice("note", "The earlier conversation could not be brought back. This is a new one.".into(), at));
                 }
                 self.note(out)
@@ -487,6 +493,7 @@ impl Mapper {
                 self.note(out)
             }
             SessionEvent::Exited(exit) => {
+                self.ignore_replay = None; // the next start decides again
                 let out = self.exited(exit, now, at);
                 self.note(out)
             }
@@ -496,8 +503,11 @@ impl Mapper {
             | SessionEvent::Extension { .. }
             | SessionEvent::PermissionRequested(_)
             | SessionEvent::PermissionResolved { .. }
-            | SessionEvent::TurnStarted { .. }
-            | SessionEvent::Slept => Vec::new(),
+            | SessionEvent::TurnStarted { .. } => Vec::new(),
+            SessionEvent::Slept => {
+                self.ignore_replay = None;
+                Vec::new()
+            }
         }
     }
 
@@ -506,7 +516,7 @@ impl Mapper {
     }
 
     fn update(&mut self, update: &SessionUpdate, replay: bool, at: &str) -> Vec<ChatItem> {
-        if replay && self.ignore_replay {
+        if replay && *self.ignore_replay.get_or_insert(self.emitted) {
             return Vec::new();
         }
         // In a replay, anything but the person's words ends the person's message.

@@ -1,5 +1,6 @@
 // The line that stands for a run of tool rows in a turn: "Read 6 files · Ran 2 commands · Edited 3 files · 48s".
 // Click it to open the rows. While the turn runs, it shows a live spinner and the running row's label instead.
+import { t } from '../../lib/i18n';
 import { useState } from 'react';
 import type { ToolStep } from '../../lib/sessionChatModel';
 import { DotSpinner } from '../cockpit/DotSpinner';
@@ -55,7 +56,7 @@ export function ActivityLine({ steps, live, fromScreen, verbose }: ActivityLineP
         className="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-pm-muted hover:bg-pm-raised ck-chat-activity"
         data-live={running !== null || undefined}
       >
-        {running !== null && <DotSpinner status="running" size={3} label="Working" className="shrink-0" />}
+        {running !== null && <DotSpinner status="running" size={3} label={t('Working')} className="shrink-0" />}
         <span className="min-w-0 flex-1 truncate text-[12px] ck-chat-activity-text">
           {running !== null ? `Working · ${running}` : <SummaryText parts={parts} time={span !== null ? formatDuration(span) : null} />}
         </span>

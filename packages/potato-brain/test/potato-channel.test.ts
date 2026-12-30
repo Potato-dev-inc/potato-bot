@@ -178,7 +178,7 @@ test("a history item seeds a fresh brain once, and a second one is ignored", asy
     const prompt = JSON.stringify(provider.calls[0]!.messages);
     assert.equal(prompt.split("my test buyer is called Mika").length - 1, 1);
     assert.ok(prompt.includes("Noted, Mika.") && !prompt.includes("SECOND SEED"));
-    assert.ok(prompt.includes("Earlier chat, already handled. Do not act on it again unless asked."), prompt);
+    assert.ok(prompt.includes("Earlier chat, for context. Do not repeat anything that was done."), prompt);
   } finally {
     await r.done();
   }
@@ -264,6 +264,48 @@ test("a duplicate send id is answered once", async () => {
     r.bridge.push(sendMsg({ id: "dup" }), sendMsg({ id: "dup" }), sendMsg({ id: "after", text: "next" }));
     await r.bridge.waitFor((e) => e["inReplyTo"] === "after" && e["type"] === "reply");
     assert.equal(r.bridge.events.filter((e) => e["type"] === "reply" && e["inReplyTo"] === "dup").length, 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a send whose turn failed runs again with the same id; a running or answered one does not", async () => {
+  let calls = 0;
+  const provider: Provider = {
+    name: "flaky",
+    async chat() {
+      if (++calls === 1) throw new CodedError("PROVIDER_AUTH", "no", 401, "http 401");
+      return { text: "ok now", usage: zero(), model: "scripted" };
+    },
+  };
+  const r = await rig({ provider: () => provider });
+  try {
+    r.bridge.push(sendMsg({ id: "again" }));
+    await r.bridge.waitFor((e) => e["type"] === "error" && e["inReplyTo"] === "again");
+    r.bridge.push(sendMsg({ id: "again" }), sendMsg({ id: "again" }));
+    await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "again");
+    r.bridge.push(sendMsg({ id: "again" }), sendMsg({ id: "after", text: "next" }));
+    await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "after");
+    assert.equal(r.bridge.events.filter((e) => e["type"] === "reply" && e["inReplyTo"] === "again").length, 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("the retrying-by-itself note is marked as a status, not an answer", async () => {
+  let calls = 0;
+  const provider: Provider = {
+    name: "down-twice",
+    async chat() {
+      if (++calls <= 2) throw new CodedError("PROVIDER_DOWN", "x", 503, "http 503");
+      return { text: "back", usage: zero(), model: "scripted" };
+    },
+  };
+  const r = await rig({ provider: () => provider });
+  try {
+    r.bridge.push(sendMsg({ id: "s1" }));
+    const note = await r.bridge.waitFor((e) => e["type"] === "reply" && e["note"] === true);
+    assert.equal(note["status"], true);
   } finally {
     await r.done();
   }
@@ -962,8 +1004,10 @@ test("a progress line goes through the secrets redaction and links are cut; a se
     const send = (r.channel as unknown as { sendStep(c: string, s: Record<string, unknown>): void }).sendStep.bind(r.channel);
     send("app:dm:bot1", { phase: "end", id: "x1", tool: "hunter2hunter2", ok: false });
     send("app:dm:bot1", { phase: "start", id: "x2", tool: "open_https_example_com" });
-    send("app:dm:bot1", { phase: "retry", id: "retry-1", tool: "model" });
+    send("app:dm:bot1", { phase: "retry", id: "retry-1", tool: "model", attempt: 2, attempts: 4 });
     await r.bridge.waitFor((e) => e["type"] === "progress" && e["phase"] === "retry");
+    const retry = r.bridge.events.find((e) => e["phase"] === "retry") as Record<string, unknown>;
+    assert.deepEqual([retry["attempt"], retry["attempts"]], [2, 4]);
     const wire = JSON.stringify(r.bridge.events.filter((e) => e["type"] === "progress"));
     assert.ok(!wire.includes("hunter2hunter2"), wire);
     const first = r.bridge.events.find((e) => e["type"] === "progress") as Record<string, unknown>;

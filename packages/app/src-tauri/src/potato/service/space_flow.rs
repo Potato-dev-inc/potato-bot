@@ -238,12 +238,12 @@ impl Service {
     pub(super) fn on_space_error(&self, bot: &str, code: ErrorCode, conversation: &str, in_reply_to: Option<&str>, steps: u64, now: i64) -> bool {
         let delivery = in_reply_to.map(|l| self.space_delivery_of(bot, l));
         let in_reply_to = delivery.as_deref();
-        if !job_stopped(code, steps) && self.fall_back(bot, now, code, in_reply_to) {
+        if !job_stopped(code, steps) && self.fall_back(bot, now, code, in_reply_to, steps) {
             return true;
         }
         if code == ErrorCode::ProviderAuth || code == ErrorCode::ProviderLimit {
             if let Some(rt) = self.inner.lock().bots.get_mut(bot) {
-                rt.last_error = Some(code);
+                rt.set_error(code, steps, None);
             }
         }
         let Some(id) = in_reply_to else { return false };

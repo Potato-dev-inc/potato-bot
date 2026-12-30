@@ -16,7 +16,7 @@ export const ZH_TW_POTATO: Readonly<Record<string, string>> = {
   '{n} likes and promos': '{n} 則按讚與促銷',
   '{n} hidden by your phone': '{n} 則被手機隱藏',
   // Move bots (bot file, ChatGPT or Claude, backup)
-  'Move bots': '移動機器人',
+  'Move helpers': '移動小幫手',
   'Bring a bot in from a file, from ChatGPT or Claude, or from a backup. Nothing is made until you have seen what is in it.': '從檔案、ChatGPT、Claude 或備份帶入機器人。在你看過內容之前，不會建立任何東西。',
   'Bot file': '機器人檔案',
   'ChatGPT or Claude': 'ChatGPT 或 Claude',
@@ -34,7 +34,6 @@ export const ZH_TW_POTATO: Readonly<Record<string, string>> = {
   'Make this helper': '建立這個小幫手',
   'Making…': '建立中…',
   '{name} is ready.': '{name} 已準備好了。',
-  'No agent is ready yet. Set one up first.': '還沒有可用的代理程式，請先設定一個。',
   'Export bot': '匯出機器人',
   'Exporting…': '匯出中…',
   'Include what it remembers': '包含它的記憶',

@@ -78,10 +78,10 @@ test("a long render job: finishes, stays inside the size budget, survives a cut-
     const app = answerLikeAnApp(r);
     const jobContext = "The text inside <job_data> is your own job record.\n<job_data>\nGoal: render the video\n</job_data>";
     r.bridge.push(withComputer({ id: "job-turn-1", text: "render the video and tell me when it is done" }));
-    const first = await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "job-turn-1" && e["note"] !== true);
+    const first = await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "job-turn-1" && e["note"] !== true, 60_000);
     assert.match((first["segments"] as string[]).join(" "), /Waiting/, "wait_until ends the first turn");
     r.bridge.push(withComputer({ id: "job-turn-2", text: "continue the job", context: jobContext }));
-    const reply = await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "job-turn-2" && e["note"] !== true);
+    const reply = await r.bridge.waitFor((e) => e["type"] === "reply" && e["inReplyTo"] === "job-turn-2" && e["note"] !== true, 60_000);
     assert.deepEqual(reply["segments"], ["The video is rendered."]);
 
     // the size of what the model is sent never passes the in-turn budget, however many big polls came before

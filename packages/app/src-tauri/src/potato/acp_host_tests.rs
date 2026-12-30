@@ -23,11 +23,19 @@ pub(super) struct FakePc {
     pub(super) agents: std::path::PathBuf,
     /// How many times a start was asked for.
     pub(super) starts: AtomicUsize,
+    /// The program is not on this PC.
+    gone: std::sync::atomic::AtomicBool,
+    /// Which program file it is.
+    file: parking_lot::Mutex<String>,
 }
 
 impl PcHost for FakePc {
     fn found(&self, agent: &BrainAgent) -> bool {
-        agent.pc.is_some()
+        agent.pc.is_some() && !self.gone.load(Ordering::SeqCst)
+    }
+
+    fn stamp(&self, _: &BrainAgent) -> String {
+        self.file.lock().clone()
     }
 
     // nothing is started from these: the test plays the server
@@ -58,10 +66,10 @@ pub(super) fn rig(name: &str, opts: &str) -> (Rig, Arc<FakePc>) {
 
 /// Switches nimbus of any rig to the agent on this PC.
 pub(super) fn on_this_pc(rig: &Rig, opts: &str) -> Arc<FakePc> {
-    labs::set_pc_agents_for_test(true);
-    let pc = Arc::new(FakePc { opts: opts.to_string(), agents: rig.root.join("fake-agent"), starts: AtomicUsize::new(0) });
+    let pc = Arc::new(FakePc { opts: opts.to_string(), agents: rig.root.join("fake-agent"), starts: AtomicUsize::new(0), gone: Default::default(), file: Default::default() });
     rig.svc.set_pc_host(pc.clone());
     rig.svc.set_acp_brain("nimbus", Some("agy")).unwrap();
+    rig.svc.pc_confirm("nimbus"); // as a pick or a message at this PC does
     pc
 }
 
@@ -80,10 +88,26 @@ pub(super) fn wait_for(rig: &Rig, what: &str, mut done: impl FnMut() -> bool) {
 
 /// Sends and waits for the answer. The first message of a run is echoed by the fake agent; later ones are its verbs.
 pub(super) fn say(rig: &Rig, text: &str) -> String {
-    let before = replies(rig).len();
+    // a refusal is the app's notice, not a reply
+    let heard = |rig: &Rig| -> Vec<String> {
+        rig.thread().into_iter().filter(|m| m.from.kind == FromKind::Bot && m.kind == MsgKind::Text || m.from.kind == FromKind::Note && m.text.starts_with("Agy") && !m.text.contains("earlier replies")).map(|m| m.text).collect()
+    };
+    let before = heard(rig).len();
     assert!(rig.svc.send("nimbus", text).unwrap().delivered);
-    wait_for(rig, "a reply", || replies(rig).len() > before);
-    replies(rig)[before..].join(" ")
+    wait_for(rig, "a reply", || heard(rig).len() > before);
+    heard(rig)[before..].join(" ")
+}
+
+#[test]
+fn a_saved_key_leaves_an_agent_on_this_pc_alone_after_a_keyed_brain() {
+    let rig = Rig::ready("pc-key");
+    let pc = on_this_pc(&rig, "modes=default");
+    rig.child(0).exit_with(0);
+    rig.svc.tick();
+    say(&rig, "hi there");
+    rig.svc.forget_key_check(super::service::SECRET_DEEPSEEK);
+    say(&rig, "and again");
+    assert_eq!(pc.starts.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -121,10 +145,12 @@ fn it_is_started_with_our_lock_folder_outside_its_working_folder() {
 #[test]
 fn an_untested_version_gets_no_session_and_one_plain_line_without_a_restart_loop() {
     let (rig, pc) = rig("pc-version", "modes=default;version=1.6.0");
-    for text in ["PROMPTWORDS", "MOREWORDS"] {
-        let answer = say(&rig, text);
-        assert!(answer.contains("changed (version 1.6.0)") && !answer.contains(text), "{answer}");
+    let notices = |rig: &Rig| rig.thread().into_iter().filter(|m| m.from.kind == FromKind::Note && m.text.contains("changed (version 1.6.0)")).count();
+    for (n, text) in ["PROMPTWORDS", "MOREWORDS"].into_iter().enumerate() {
+        assert!(rig.svc.send("nimbus", text).unwrap().delivered);
+        wait_for(&rig, "the notice", || notices(&rig) > n);
     }
+    assert!(replies(&rig).is_empty(), "a refusal is a notice, not a reply in the helper's name");
     for _ in 0..5 {
         rig.advance(60_000);
         rig.svc.tick();
@@ -135,17 +161,94 @@ fn an_untested_version_gets_no_session_and_one_plain_line_without_a_restart_loop
 }
 
 #[test]
-fn with_the_switch_off_there_is_no_row_and_a_saved_pick_only_says_so() {
-    let (rig, pc) = rig("pc-off", "modes=default");
-    labs::set_pc_agents_for_test(false);
-    assert!(!rig.svc.bot_options("nimbus").unwrap().acp_agents.iter().any(|a| a.on_pc));
-    assert_eq!(rig.svc.bot_options("nimbus").unwrap().acp_label, Some("Agy"), "the model chip still has a name");
+fn the_row_is_always_listed_with_how_it_stands_and_nothing_is_started_to_find_out() {
+    let (rig, pc) = rig("pc-states", "modes=default;version=1.6.0");
+    let state = || rig.svc.bot_options("nimbus").unwrap().acp_agents.into_iter().find(|a| a.on_pc).map(|a| (a.state.unwrap(), a.setup_done)).unwrap();
+    assert_eq!(state(), ("ready", true), "never run: the version is checked at its first start");
+    pc.gone.store(true, Ordering::SeqCst);
+    assert_eq!(state(), ("not_found", false));
     let why = rig.svc.state().unwrap().bots[0].pc_blocked.clone().unwrap();
-    assert!(why.contains("switched off") && why.contains("Settings > Labs"), "{why}");
+    assert!(why.contains("was not found"), "{why}");
     assert!(rig.svc.set_acp_brain("nimbus", Some("agy")).is_err());
     assert!(!rig.svc.send("nimbus", "hi").unwrap().delivered);
-    assert!(rig.notes().iter().any(|n| n.contains("switched off")), "{:?}", rig.notes());
-    assert_eq!(pc.starts.load(Ordering::SeqCst), 0);
+    pc.gone.store(false, Ordering::SeqCst);
+    assert_eq!(pc.starts.load(Ordering::SeqCst), 0, "reading the rows starts nothing");
+    say(&rig, "PROMPTWORDS");
+    assert_eq!(state(), ("untested", false), "its run reported a version the lock was not proven on");
+    assert!(rig.svc.set_acp_brain("nimbus", Some("agy")).is_err(), "it cannot be picked");
+    let bot = rig.svc.state().unwrap().bots[0].clone();
+    assert!(bot.pc_blocked.is_some_and(|why| why.contains("has not been checked")));
+    assert_eq!(bot.brain_state, super::service::BrainState::NeedsAgent, "a refused agent is not Running");
+    *pc.file.lock() = "updated".into();
+    assert_eq!(state(), ("ready", true), "another program file is checked again");
+    rig.svc.stop_all(Duration::from_secs(5));
+}
+
+/// A bot saved on the agent that nobody at this PC has started: nothing but a press here lets it run.
+fn saved_not_started(name: &str, opts: &str) -> (Rig, Arc<FakePc>) {
+    let (rig, pc) = rig(name, opts);
+    std::fs::remove_dir_all(rig.root.join("acp-brains").join("started")).unwrap();
+    (rig, pc)
+}
+
+#[test]
+fn a_bot_saved_on_the_agent_starts_it_only_after_the_person_did_at_this_pc() {
+    let (rig, pc) = saved_not_started("pc-unconfirmed", "modes=default");
+    assert!(rig.svc.needs_pc_confirm("nimbus"));
+    rig.svc.send("nimbus", "hi").unwrap();
+    let _ = rig.svc.retry("nimbus");
+    for _ in 0..5 {
+        rig.advance(1_000);
+        rig.svc.tick();
+    }
+    assert_eq!(pc.starts.load(Ordering::SeqCst), 0, "a message alone starts nothing");
+    rig.svc.pc_confirm("nimbus");
+    say(&rig, "PROMPTWORDS");
+    assert_eq!(pc.starts.load(Ordering::SeqCst), 1);
+    rig.svc.stop_all(Duration::from_secs(5));
+}
+
+#[test]
+fn a_bot_that_really_ran_the_agent_before_counts_as_started() {
+    let (rig, _) = saved_not_started("pc-evidence", "modes=default");
+    std::fs::create_dir_all(crate::acp::pc_lock::dir(&rig.root, "agy", "nimbus")).unwrap();
+    assert!(!rig.svc.needs_pc_confirm("nimbus"), "its lock folder is only written right before a real start");
+}
+
+#[test]
+fn an_app_that_tests_the_version_clears_not_checked_yet() {
+    let (rig, _) = rig("pc-marker", "modes=default;version=1.6.0");
+    say(&rig, "PROMPTWORDS");
+    let marker = rig.root.join("acp-brains").join("agy.untested");
+    let seen = std::fs::read_to_string(&marker).unwrap();
+    assert!(seen.ends_with("\n1.6.0"), "the version found is kept: {seen:?}");
+    // as after an update whose lock was tested with what was found
+    std::fs::write(&marker, seen.replace("1.6.0", "1.5.16")).unwrap();
+    assert!(rig.svc.bot_options("nimbus").unwrap().acp_agents.iter().any(|a| a.on_pc && a.setup_done));
+    rig.svc.stop_all(Duration::from_secs(5));
+}
+
+#[test]
+fn picking_the_agent_asks_only_its_version_and_saves_it_only_when_tested() {
+    for (name, opts, gone, words) in [("pc-pick-ok", "modes=default", false, ""), ("pc-pick-new", "modes=default;version=1.6.0", false, "has not been checked yet"), ("pc-pick-dead", "modes=default;fail_init_once=1", false, "could not be started")] {
+        let (rig, pc) = rig(name, opts);
+        rig.svc.set_acp_brain("nimbus", None).unwrap();
+        std::fs::remove_dir_all(rig.root.join("acp-brains").join("started")).unwrap();
+        pc.gone.store(gone, Ordering::SeqCst);
+        let picked = rig.svc.pick_acp_brain("nimbus", Some("agy"));
+        assert_eq!(pc.starts.load(Ordering::SeqCst), 1, "{name}: the pick is the press");
+        assert!(!pc.agents.join("prompted").exists(), "{name}: no prompt is sent");
+        match words {
+            "" => {
+                picked.unwrap();
+                assert!(!rig.svc.needs_pc_confirm("nimbus"));
+            }
+            words => {
+                let why = picked.err().expect(name).message;
+                assert!(why.contains(words), "{name}: {why}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -335,7 +438,7 @@ fn the_asking_mode_is_set_and_a_run_that_cannot_hold_it_sends_nothing() {
     rig.svc.send("nimbus", "leave").unwrap();
     wait_for(&rig, "the run to stop", || {
         rig.svc.send("nimbus", "more").unwrap();
-        replies(&rig).iter().any(|r| r.contains("stopped asking"))
+        rig.thread().iter().any(|m| m.text.contains("stopped asking"))
     });
     rig.svc.stop_all(Duration::from_secs(5));
 }
@@ -463,14 +566,12 @@ fn stop_and_quit_end_the_whole_process_tree() {
 }
 
 #[test]
-fn switching_labs_off_ends_a_running_agent_and_its_tree() {
+fn switching_potato_bot_off_ends_a_running_agent_and_its_tree() {
     let (rig, pc) = rig("pc-switch-off", "modes=default;grandchild=1");
     say(&rig, "hi");
     let pid: u32 = std::fs::read_to_string(pc.agents.join("grandchild.pid")).unwrap().trim().parse().unwrap();
     rig.svc.send("nimbus", "slow").unwrap();
-    std::fs::write(super::bot_settings::path(rig.svc.root(), "nimbus").unwrap(), "{damaged").unwrap();
-    labs::set_pc_agents_for_test(false);
-    rig.svc.stop_pc_agents();
+    rig.svc.set_enabled(false);
     wait_for(&rig, "the tree to end", || !crate::proc_util::pid_alive(pid) && rig.svc.running_bots() == 0);
 }
 
@@ -479,6 +580,7 @@ fn two_bots_work_at_once_without_the_computers_one_place() {
     let (rig, pc) = rig("pc-two", "modes=default");
     store::add_bot(rig.svc.root(), "mochi", "fish", 1).unwrap();
     rig.svc.set_acp_brain("mochi", Some("agy")).unwrap();
+    rig.svc.pc_confirm("mochi");
     for bot in ["nimbus", "mochi"] {
         assert!(rig.svc.send(bot, "hi").unwrap().delivered);
     }
@@ -648,4 +750,42 @@ fn after_a_refused_start_stop_then_a_message_starts_again_as_the_line_says() {
     assert!(say(&rig, "two").contains("two"));
     assert_eq!(pc.starts.load(Ordering::SeqCst), 2);
     rig.svc.stop_all(Duration::from_secs(5));
+}
+
+/// An agent on this PC starts a run with nothing in mind: a careful Try again hands it the request itself.
+#[test]
+fn a_careful_try_again_in_a_new_run_hands_the_agent_the_request() {
+    let (rig, _) = rig("pc-retry-words", "modes=default");
+    say(&rig, "pay the bill");
+    let id = rig.thread().into_iter().find(|m| m.from.kind == FromKind::You).unwrap().id;
+    // as after a crash in the middle of it: cut off, two steps run, and a new run
+    std::fs::write(rig.svc.root().join("last-turn").join("nimbus.json"), format!(r#"{{"id":"{id}","cut":true,"steps":2}}"#)).unwrap();
+    rig.svc.stop_all(Duration::from_secs(5));
+    let before = replies(&rig).len();
+    rig.svc.retry("nimbus").unwrap();
+    wait_for(&rig, "a reply", || replies(&rig).len() > before);
+    let prompt = replies(&rig)[before..].join(" ");
+    assert!(prompt.contains("already ran 2 steps") && prompt.contains("ask me first.)\n\npay the bill"), "{prompt}");
+    rig.svc.stop_all(Duration::from_secs(5));
+}
+
+#[test]
+fn a_bot_on_this_pcs_agent_is_refused_routines_and_teams_at_saving() {
+    let (rig, _) = rig("pc-save", "modes=default");
+    let why = rig.svc.unattended_refusal(&["nimbus".into()]).expect("refused");
+    assert!(why.contains(super::service::CHAT_ONLY), "{why}");
+    let made = crate::commands::create_room(&rig.svc, &rig.root, "Team", &["nimbus".into()]);
+    assert_eq!(made.unwrap_err(), why);
+}
+
+#[test]
+fn run_now_on_a_saved_routine_gives_only_the_refusal() {
+    use super::routines::{self, RoutineInput, Schedule};
+    let (rig, pc) = rig("pc-run-now", "modes=default");
+    let input = RoutineInput { title: "Sweep".into(), prompt: "Sweep the inbox.".into(), schedule: Schedule::EveryMinutes { minutes: 60 }, watch: None };
+    let made = routines::create(rig.svc.root(), "nimbus", &input, 1_000).unwrap();
+    let why = routines::run_now(&rig.svc, &made.id, 2_000).expect_err("refused").message;
+    assert_eq!(why, super::service::CHAT_ONLY, "one code in front, not two");
+    assert!(routines::runs_of(rig.svc.root(), "nimbus").unwrap().is_empty(), "no failed run is recorded");
+    assert_eq!(pc.starts.load(Ordering::SeqCst), 0);
 }

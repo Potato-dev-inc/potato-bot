@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.25
+
+This is a beta. Getting started is simpler and leads with the AI plan you already pay for, and a bot that can't get an answer now says why and lets you try again.
+
+**First run**
+- The first screen offers your Claude plan and OpenCode Go first. An API key is there if you have no plan, and it gets a tick only after a real check.
+- Pick a helper, give it a name, and you are in the chat with ready questions to press.
+- You can skip any step. "Finish setting up" stays in the list until you are done or hide it.
+- You no longer need a coding agent on your PC to make a helper, and a new helper no longer starts one in the background. If you pick a coding agent for a bot, the app asks before it starts it.
+- ChatGPT plans can't be used as a bot's model yet. The screen says so.
+
+**When the AI does not answer**
+- A clear card says what happened (plan used up, signed out, missing or refused key, no answer) and what you can do: sign in, fix the key, switch, or try again. The PC app and the phone page both have Try again.
+- Try again sends your message again only if nothing was done yet. If the bot had already run steps, it goes on from there and is told what was done.
+- The same is now true when a backup AI takes over in your private chat: it no longer gets the whole job again after steps ran.
+- If the AI stays silent, the bot gives up sooner: about 7 minutes with DeepSeek or OpenCode Go, 4 with an Anthropic key, and 13 with a Claude plan. Before, it could take almost half an hour.
+- Your unanswered message and its card are still there after a restart.
+
+**Agents on this PC**
+- A bot's model menu now lists the agents on your PC by name: Claude Code, Codex, OpenCode and Agy. Picking Claude Code, Codex or OpenCode opens a chat with it, after asking you. It uses its own tools on this PC and can change your files; OpenCode makes most edits without asking. A bot's chat does not offer the modes where Claude Code or Codex stop asking you, such as Bypass permissions or Full access.
+- The chat no longer needs a Labs switch. If an add-on is missing or you are not signed in, the app offers Install or Sign in.
+- "Open in a terminal" is the old "My TUI agent". Bots already on a terminal keep what they have.
+- Agy is always listed and says why when it can't be picked. Agy 1.6.5 now works too, next to 1.5.16. Its own tools stay locked, it answers only you, and its "Terminal, browser and screen" switch is still off by default.
+- These bots still take no part in routines, groups, Spaces or wake-ups.
+- A chat that comes back from the terminal keeps its earlier messages when loading fails part way (signed out, a timeout), and loads them on the next try.
+
+**Good to know**
+- In groups, Spaces and workflows, a backup AI is not used once steps have run. You see the error instead.
+- A message over 4,000 characters is still cut without a note.
+
 ## 1.0.24
 
 This is a beta. It fixes several things that were broken for every bot in 1.0.23, lets Agy work in the bot's own computer, and adds computer setup to the first-run screen.

@@ -50,6 +50,8 @@ pub fn bot(root: &Path, bot: &str) -> StoreResult<Vec<String>> {
     // The bot leaves the list first, so a half-finished clean-up never leaves a bot with no files.
     store::save_bots(root, &store::load_bots(root)?.into_iter().filter(|b| b.id != bot).collect::<Vec<_>>())?;
     let chat = store::conversation_path(root, &store::app_conversation(bot))?;
+    // its locks: left behind, a new bot of this name would count as already started
+    let locks = crate::acp::brains::AGENTS.iter().map(|a| gone(&crate::acp::pc_lock::dir(root, a.id, bot)));
     let mut steps: Vec<StoreResult<()>> = vec![
         gone(&chat),
         gone(&chat.with_extension("1.jsonl")),
@@ -59,6 +61,7 @@ pub fn bot(root: &Path, bot: &str) -> StoreResult<Vec<String>> {
         gone(&root.join("workflows").join(bot)), // its workflows and their runs
         gone(&root.join("file-undo").join(bot)),
         gone(&root.join(super::acp_host::WORK_DIR).join(bot)),
+        gone(&root.join("acp-brains").join("started").join(bot)),
         routines::forget_bot(root, bot),
         waits::forget_bot(root, bot),
         watch::forget_bot(root, bot), // wake-core
@@ -68,6 +71,7 @@ pub fn bot(root: &Path, bot: &str) -> StoreResult<Vec<String>> {
         // A lock belongs to the helper it was installed into: a new helper with the same name starts free.
         crate::potato::template::lock::forget_bot(root, bot).map_err(|e| StoreError::new("POTATO_STORE_INVALID", e)),
     ];
+    steps.extend(locks);
     steps.extend(old_brains(root, bot).iter().map(|p| gone(p)));
     steps.push(store::load_reads(root).and_then(|mut r| {
         r.remove(bot);

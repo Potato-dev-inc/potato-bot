@@ -266,6 +266,8 @@ pub struct Settings {
     pub anthropic_model: String,
     /// The system voice, its speed, and the bots that read their replies aloud (see `voice.rs`).
     pub voice: super::voice::VoiceSettings,
+    /// "Hide this" on "Finish setting up". Kept here, not in the page's storage, so a kill right after does not lose it.
+    pub finish_hidden: bool,
 }
 
 impl Default for Settings {
@@ -273,6 +275,7 @@ impl Default for Settings {
         Settings {
             v: STORE_VERSION,
             brain: BrainKind::Deepseek,
+            finish_hidden: false,
             default_persona: "fish".into(),
             daily_limit_cents: super::cost::DEFAULT_LIMIT_CENTS,
             daily_limit_off: false,
@@ -492,6 +495,9 @@ pub struct Message {
     /// note the app wrote itself (`inside_note`, a card's result). Old lines have no mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clean: bool,
+    /// Sent in the middle of a turn (a note, or a reply cut short): not the answer to the person's line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mid: bool,
     /// A file the bot sent in this chat (`send_file`): a card with Open and Save. The file itself is kept by
     /// `artifacts`; this row only points at it. Old rows have no `file`; a surface that cannot show one shows `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -651,6 +657,7 @@ impl Message {
             answered_by: None,
             model: None,
             clean: false,
+            mid: false,
             file: None,
             chart: None,
             card: None,

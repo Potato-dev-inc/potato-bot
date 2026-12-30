@@ -614,14 +614,20 @@ pub fn restore_chat(root: &Path, dir: &Path, id: &str, bot: &str) -> StoreResult
     let lines = read_chat(&path);
     let conversation = store::app_conversation(bot);
     let mut n = 0;
+    let mut open_line = None;
     for l in lines {
         let (kind, name) = if l.from == "you" { (FromKind::You, None) } else { (FromKind::Bot, None) };
         let text: String = l.text.chars().take(store::MAX_MESSAGE_CHARS).collect();
         if text.trim().is_empty() {
             continue;
         }
+        open_line = (kind == FromKind::You).then_some(l.at);
         store::append_message(root, &conversation, Message::new(l.at, kind, name, MsgKind::Text, &text), None)?;
         n += 1;
+    }
+    // A copy that ends on the owner's line must not be asked again by "Try again": it would run with the owner's full trust.
+    if let Some(at) = open_line {
+        store::append_message(root, &conversation, Message::new(at, FromKind::Bot, None, MsgKind::Text, "Restored from a copy."), None)?;
     }
     Ok(n)
 }

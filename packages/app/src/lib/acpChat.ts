@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Question } from './questions';
 import { blockOf } from './acpAddon';
+import { t } from './i18n';
 import { sendPaneMessage } from './paneOutbox';
 
 /** `PaneInfo.lane` of a chat session. */
@@ -46,6 +47,8 @@ export interface AcpChatState {
   usage: { used: number; size: number } | null;
   permissions: AcpPermission[];
   closed: boolean;
+  /** Brought back after a restart and not started in this run. */
+  notStarted?: boolean;
   /** Why the adapter is not running (phase `exited`): `closed` | `crashed` | `hung` | `write_stalled` | `start_failed`. */
   exit?: { kind: string; code: number | null; reason: string | null } | null;
   /** The agent refused the last message until the person signs in (the sign-in card shows). */
@@ -109,6 +112,17 @@ export interface AcpLaneAgent {
   effective_lane: RunLaneWord;
   disabled: boolean;
   disabled_note: string | null;
+  /** Its program is on this PC. An older backend says nothing. */
+  found?: boolean;
+  /** A program its add-on drives is not on this PC. */
+  program_missing?: boolean;
+  /** Where its maker says how to get the program. */
+  get_url?: string;
+  /** Its row in the model menus, when not the label. */
+  menu_name?: string;
+  /** It makes most edits without asking. */
+  edits_without_asking?: boolean;
+  start_note?: string;
   /** The chat comes from the person's own add-on (`acp_overlay_set`), so it can be removed. */
   overlay?: boolean;
   /** The chat add-on files this agent has on disk (the Remove sheet offers to delete them). Absent: none. */
@@ -152,7 +166,6 @@ export const TERMINAL_CHAT_WORD = 'Chat (terminal)';
 export const TERMINAL_CHAT_BADGE = 'Chat (terminal)';
 
 export interface AcpLaneView {
-  labs_enabled: boolean;
   agents: AcpLaneAgent[];
   /** Agents that can run as Chat (terminal). An older backend sends none. */
   terminal_chat?: TerminalChatAgent[];
@@ -270,12 +283,12 @@ export function normalizeLaneView(raw: AcpLaneView | null | undefined): AcpLaneV
   const agents = Array.isArray(raw?.agents) ? raw!.agents : [];
   const addable = Array.isArray(raw?.can_add_chat) ? raw!.can_add_chat.filter((a) => a && typeof a.id === 'string') : [];
   const terminalChat = Array.isArray(raw?.terminal_chat) ? raw!.terminal_chat.filter((a) => a && typeof a.id === 'string') : [];
-  return { labs_enabled: raw?.labs_enabled === true, agents, can_add_chat: addable, terminal_chat: terminalChat };
+  return { agents, can_add_chat: addable, terminal_chat: terminalChat };
 }
 
-/** The agents that could get a chat (Labs on), in the backend's order. */
+/** The agents that could get a chat, in the backend's order. */
 export function addableChat(view: AcpLaneView | null): AcpAddable[] {
-  return view && view.labs_enabled ? (view.can_add_chat ?? []) : [];
+  return view?.can_add_chat ?? [];
 }
 
 /** `acp_chat_start`. */
@@ -328,6 +341,8 @@ export interface AcpChatApi {
   cancel: (paneId: string) => Promise<boolean>;
   /** "Keep waiting" on a quiet agent: the quiet window starts again. */
   keepWaiting?: (paneId: string) => Promise<boolean>;
+  /** Stops the chat's program and keeps the conversation. */
+  sleep?(paneId: string): Promise<void>;
   /** "I'm signed in — try again": sends the message that was waiting. Rejects with the agent's reason. */
   retrySignIn?: (paneId: string) => Promise<void>;
   watch: (cb: (paneId: string, state: AcpChatState) => void) => Promise<UnlistenFn>;
@@ -386,6 +401,7 @@ export const tauriAcpChatApi: AcpChatApi = {
   },
   cancel: (paneId) => call<boolean>('acp_chat_cancel', { paneId }),
   keepWaiting: (paneId) => call<boolean>('acp_chat_keep_waiting', { paneId }),
+  sleep: (paneId) => call<void>('acp_chat_sleep', { paneId }),
   retrySignIn: async (paneId) => {
     if (!isTauri()) throw new Error('Desktop shell required: acp_chat_retry_sign_in');
     await invoke<void>('acp_chat_retry_sign_in', { paneId });
@@ -448,9 +464,9 @@ export function permissionCards(questions: readonly Question[], paneId: string):
  */
 export function runStrip(state: AcpChatState | null, asked = false): { text: string; stopping: boolean } | null {
   if (!state || state.closed || !state.turnInFlight) return null;
-  if (state.stopping || asked) return { text: 'Stopping…', stopping: true };
-  if (state.phase === 'needs_input') return { text: 'Waiting for your answer', stopping: false };
-  return { text: 'Working…', stopping: false };
+  if (state.stopping || asked) return { text: t('Stopping…'), stopping: true };
+  if (state.phase === 'needs_input') return { text: t('Waiting for your answer'), stopping: false };
+  return { text: t('Working…'), stopping: false };
 }
 
 /**
@@ -460,7 +476,12 @@ export function runStrip(state: AcpChatState | null, asked = false): { text: str
 export function quietStrip(state: AcpChatState | null, asked = false): { text: string } | null {
   if (!state || state.closed || !state.turnInFlight || state.stopping || asked) return null;
   if (state.phase === 'needs_input' || !state.quietSecs) return null;
-  return { text: `No answer for ${Math.max(1, Math.round(state.quietSecs / 60))} min` };
+  return { text: t('No answer for {n} min', { n: Math.max(1, Math.round(state.quietSecs / 60)) }) };
+}
+
+/** A chat brought back after a restart: it is shown, and nothing runs until the person presses Continue or sends. */
+export function restoredStrip(state: AcpChatState | null): boolean {
+  return !!state && !state.closed && !state.inTerminal && state.notStarted === true;
 }
 
 const STOPPED_WHY: Record<string, string> = {
@@ -478,8 +499,8 @@ export function stoppedStrip(state: AcpChatState | null): { text: string } | nul
   if (!state || state.closed || state.phase !== 'exited' || !state.exit) return null;
   const why = STOPPED_WHY[state.exit.kind];
   if (!why) return null;
-  const detail = state.exit.kind === 'start_failed' && state.exit.reason ? `: ${state.exit.reason.replace(/\s+/g, ' ').trim().slice(0, 160)}` : state.exit.kind === 'crashed' && state.exit.code != null ? ` (exit code ${state.exit.code})` : '';
-  return { text: `The chat stopped: ${why}${detail}` };
+  const detail = state.exit.kind === 'start_failed' && state.exit.reason ? `: ${state.exit.reason.replace(/\s+/g, ' ').trim().slice(0, 160)}` : state.exit.kind === 'crashed' && state.exit.code != null ? t(' (exit code {code})', { code: state.exit.code }) : '';
+  return { text: t('The chat stopped: {why}', { why: `${t(why)}${detail}` }) };
 }
 
 // ---- Settings chips (model, mode, effort) -------------------------------------------------------------------------
@@ -603,9 +624,9 @@ export function laneChoiceFor(agent: Pick<AcpLaneAgent, 'effective_lane' | 'lane
   return (agent?.effective_lane ?? agent?.lane) === 'acp' ? 'acp' : 'terminal';
 }
 
-/** The agents the person can choose Chat for: Labs on, and not disabled. */
+/** The agents the person can choose Chat for: not disabled. */
 export function chatCapable(view: AcpLaneView | null): AcpLaneAgent[] {
-  return view && view.labs_enabled ? view.agents.filter((a) => !a.disabled) : [];
+  return view ? view.agents.filter((a) => !a.disabled) : [];
 }
 
 /** Is this pane a Chat (terminal) pane? Takes the raw `PaneInfo.lane` (its type only knows the ACP lane). */
@@ -615,7 +636,7 @@ export function isTerminalChatLane(lane: string | null | undefined): boolean {
 
 /** The agents that can run as Chat (terminal): Labs on. An older backend sends none. */
 export function terminalChatCapable(view: AcpLaneView | null): TerminalChatAgent[] {
-  return view && view.labs_enabled && Array.isArray(view.terminal_chat) ? view.terminal_chat : [];
+  return view && Array.isArray(view.terminal_chat) ? view.terminal_chat : [];
 }
 
 /** Start an agent as Chat (terminal) (`terminal_chat_start`): a normal terminal pane. Resolves to the new pane id. */
@@ -631,5 +652,5 @@ export const CONTINUE_TEXT = 'Continue where you left off.';
 /** The line under the chat after a restart that found a turn the app never saw end: `null` when there is none. */
 export function interruptedStrip(state: AcpChatState | null): { text: string } | null {
   if (!state || state.closed || !state.interruptedTurn || state.turnInFlight) return null;
-  return { text: 'The app closed during this turn.' };
+  return { text: t('The app closed during this turn.') };
 }

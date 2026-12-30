@@ -129,7 +129,7 @@ function run(command: string, args: string[], input: string, cwd: string, timeou
 }
 
 function limitText(text: string): boolean {
-  return /hit your limit|usage limit|rate limit|limit reached|out of (?:extra )?usage/i.test(text);
+  return /hit your (?:\w+ )?limit|usage limit|rate limit|limit reached|out of (?:extra )?usage/i.test(text);
 }
 
 /** The program's arguments. Tools are off twice (an empty tool list, and each built-in named as denied); no settings, memory files, plugins or saved session are read. */

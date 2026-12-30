@@ -21,11 +21,12 @@ import type { ShareItem } from "../persona/share.ts";
 import { applySelf, emptySelf, planDue, renderSelf, tickSelf } from "../persona/self.ts";
 import type { SelfPatch, SelfState } from "../persona/self.ts";
 import { writeCheckpoint } from "../memory/checkpoint.ts";
-import { isContextTooLong, noteTurnFailure, reasonOf } from "./errors.ts";
+import { CodedError, isContextTooLong, noteTurnFailure, reasonOf } from "./errors.ts";
 import {
   QUIET_WAIT_MS,
   RETRY_TURN_CAP,
   RETRY_WAITS_MS,
+  STALL_RETRIES,
   SHRINK_FROM_RETRY,
   isOutage,
   isStopped,
@@ -34,6 +35,7 @@ import {
   stoppedError,
   waitFor,
 } from "./retry.ts";
+import { STALL_REASON } from "./openai.ts";
 import type { Sleep } from "./retry.ts";
 import { advanceToolCallLoopGuard, loopGuardStopText, noteToolResult, sameResultNudge, sameResultStopText } from "../lifted/tool-loop.ts";
 import type { ToolCallStreak } from "../lifted/tool-loop.ts";
@@ -395,12 +397,17 @@ export function promotedToJobText(askText = ""): string {
   return "Still working on this as a job — I'll keep going. Press Stop to end it.";
 }
 
-/** The goal a promoted job gets: the work in progress, plus the person's last words (often just "continue"), cut to the job goal limit. */
+/** A failed turn that did nothing leaves this, so the next one knows what was asked and that it got no answer. */
+const UNANSWERED_NOTE = "(I could not answer this: it failed before anything was done.)";
+
+/** The goal a promoted job gets: the person's last words, cut to the job goal limit. It is shown on the job's card, so it
+ * holds only their words: no retry note or attached-file text. A bare "continue" says nothing, so the app says it then. */
 export function promotedJobGoal(askText: string): string {
-  const prefix = "Finish the work in progress in this chat. The person last said: ";
-  const room = JOB_GOAL_MAX - prefix.length;
-  const ask = askText.trim().replace(/\s+/g, " ");
-  return `${prefix}${ask.length > room ? `${ask.slice(0, room - 1)}…` : ask}`;
+  const own = askText.replace(/^continue\s+\(Note from the app:[^\n]*\)\s*/, "").split(/\[Attached (?:file|picture|photo|image)/)[0] as string;
+  const ask = own.trim().replace(/\s+/g, " ");
+  // "繼續" is what the app's Chinese note tells the person to say.
+  if (ask === "" || ask.toLowerCase() === "continue" || ask === "繼續") return "Finish the work in progress in this chat.";
+  return ask.length > JOB_GOAL_MAX ? `${ask.slice(0, JOB_GOAL_MAX - 1)}…` : ask;
 }
 
 /** The short note a failed turn leaves in the history. Tool names only: never output, args or error text. */
@@ -596,7 +603,8 @@ export interface TurnOptions {
   /** True when the host holds or pauses the bot (a pause, the daily limit): no retry is started or continued. */
   halted?: () => boolean;
   /** A progress note to the thread, sent at most once per turn when a retry starts. Returns false if it could not be sent. */
-  onNote?: (text: string) => boolean;
+  /** `status`: the harness talking about itself (a retry wait), not an answer. */
+  onNote?: (text: string, status?: boolean) => boolean;
   /** A tool started or ended, or a model call is being asked again. The tool's name only: never its arguments or result. */
   onStep?: (step: StepEvent) => void;
   /** The reply text so far, as the model writes it (the whole text each time); "" clears it. */
@@ -606,6 +614,8 @@ export interface TurnOptions {
    * and forgets it (the host is told they were picked up). Owner turns of a private chat only.
    */
   steer?: () => SteerItem[];
+  /** True when another message of this chat is already waiting for its own turn. */
+  waiting?: () => boolean;
   /** Pictures the person attached to this message. Shown to the model when it can see; otherwise the line says it cannot. */
   images?: Array<{ mimeType: string; data: string }>;
 }
@@ -623,6 +633,9 @@ export interface StepEvent {
   full?: string;
   /** start only: the model's own short reason for the call, when it gave one */
   why?: string;
+  /** retry only: which try this is (1-based) and how many there can be */
+  attempt?: number;
+  attempts?: number;
   /** end only: the last lines of the output, the exit code and, for a failure, the error line (all scrubbed) */
   outcome?: StepOutcome;
 }
@@ -638,7 +651,8 @@ export interface HeardInput {
  *  conversation gets another id on another PC. Without a secret (a test, a bare CLI) the key is random for this process. */
 const PROCESS_SALT = randomBytes(16).toString("hex");
 /** Seeded turns are the past: a reloaded old request must not be run again. */
-const SEEDED_HEADER = "[Earlier chat, already handled. Do not act on it again unless asked.] ";
+// Not "handled": a line in it may have failed, and the line after it says so.
+const SEEDED_HEADER = "[Earlier chat, for context. Do not repeat anything that was done.] ";
 export function sessionIdFor(salt: string | undefined, where: string | undefined): string {
   return createHmac("sha256", salt || PROCESS_SALT).update(where ?? "").digest("hex").slice(0, 32);
 }
@@ -763,7 +777,7 @@ export class Agent {
   private turnAsk = "";
   private turnSignal: AbortSignal | undefined;
   private turnHalted: (() => boolean) | undefined;
-  private turnNote: ((text: string) => boolean) | undefined;
+  private turnNote: ((text: string, status?: boolean) => boolean) | undefined;
   /** What this turn said to the person beside its tool calls, and the caps on it (talk.ts). */
   private talk: Talk | undefined;
   /** When the last mid-turn text was posted, kept for a job: its turns follow each other by themselves. */
@@ -807,7 +821,7 @@ export class Agent {
     this.history = turns
       .slice(first)
       .filter((t) => t.text.trim() !== "")
-      .map((t, i) => ({ role: t.role, content: (t.role === "user" ? (i === 0 ? SEEDED_HEADER : "[Earlier, already handled] ") : "") + t.text.slice(0, 4000) }));
+      .map((t, i) => ({ role: t.role, content: (t.role === "user" ? (i === 0 ? SEEDED_HEADER : "[Earlier] ") : "") + t.text.slice(0, 4000) }));
   }
 
   /** The model a request uses when it names none ("" when the provider does not say). */
@@ -1154,6 +1168,8 @@ export class Agent {
     // work so far kept. On a failure it notes where the turn was (round, size, work done, usage spent) beside the error.
     const ask = async (round: number, first: ChatRequest): Promise<ChatResult> => {
       let req = first;
+      // Silent tries have their own, smaller limit: earlier server errors do not use it up.
+      let stalls = 0;
       for (let attempt = 1; ; attempt++) {
         if (mustStop()) throw stoppedError();
         progress.round = round + 1;
@@ -1196,7 +1212,10 @@ export class Agent {
               continue;
             }
           }
-          if (!isOutage(err) || mustStop() || attempt > RETRY_WAITS_MS.length || turnRetries >= RETRY_TURN_CAP) throw err;
+          const stalled = err instanceof CodedError && err.reason === STALL_REASON;
+          if (stalled) stalls++;
+          const [used, tries] = stalled ? [stalls, STALL_RETRIES] : [attempt, RETRY_WAITS_MS.length];
+          if (!isOutage(err) || mustStop() || used > tries || turnRetries >= RETRY_TURN_CAP) throw err;
           turnRetries++;
           const wait = waitFor(attempt, this.random);
           // From the second retry on the request is smaller, in case its size is the cause. It stays smaller.
@@ -1209,9 +1228,9 @@ export class Agent {
           }
           const why = reasonOf(err);
           this.retryLog(
-            `[retry] attempt=${attempt}/${RETRY_WAITS_MS.length} wait=${Math.round(wait / 1000)}s code=${err.code}${why === "" ? "" : ` reason="${why}"`} round=${round + 1} messages=${req.messages.length} approx_prompt_tokens=${approxTokens(req.messages)} turn_retries=${turnRetries}/${RETRY_TURN_CAP}`,
+            `[retry] attempt=${used}/${tries} wait=${Math.round(wait / 1000)}s code=${err.code}${why === "" ? "" : ` reason="${why}"`} round=${round + 1} messages=${req.messages.length} approx_prompt_tokens=${approxTokens(req.messages)} turn_retries=${turnRetries}/${RETRY_TURN_CAP}`,
           );
-          this.step({ phase: "retry", id: `retry-${turnRetries}`, tool: "model" });
+          this.step({ phase: "retry", id: `retry-${turnRetries}`, tool: "model", attempt: used, attempts: tries });
           // One note per turn. A turn with no tool work says nothing until it has waited over 30 s.
           if (!noteSent && this.turnNote && (progress.steps > 0 || waitedMs + wait > QUIET_WAIT_MS)) {
             noteSent = true;
@@ -1220,6 +1239,7 @@ export class Agent {
               zh
                 ? `模型暫時沒回應，我自己再試一次。${progress.steps > 0 ? `已做到第 ${progress.steps} 步。` : ""}`
                 : `The model stopped answering. Retrying by itself.${progress.steps > 0 ? ` Step ${progress.steps} so far.` : ""}`,
+              true,
             );
           }
           await this.sleep(wait, this.turnSignal);
@@ -2019,12 +2039,20 @@ ${ownerTurnNote}` : SANDBOX_TURN_NOTE, talkText].filter(Boolean).join("\n"),
     try {
       res = await this.converse(prompt.messages, prompt.prefixHash);
     } catch (err) {
-      // A turn that died after real work leaves a short safe note, so "continue" can pick it up. Pure chat leaves nothing.
+      // A failed turn stays known: a line already waiting behind it is answered next, and must not lose this one.
       const p = this.progress;
-      if (p.steps > 0 && !opts.spontaneous && !sealed) {
+      if (!opts.spontaneous && !sealed) {
         const sent = prompt.messages[prompt.messages.length - 1];
-        this.history.push(...dropNotificationText([{ role: "user", content: sent && sent.role === "user" ? sent.content : userContent }])); // wake-core:
-        this.history.push({ role: "assistant", content: failedTurnNote(p.steps, p.tools) });
+        const later = this.steered.map((item) => item.text.trim()).filter((text) => text !== "");
+        const base = sent && sent.role === "user" ? sent.content : userContent;
+        const content = later.length === 0 ? base : [base, "[Written while you were working]", ...later].join("\n\n");
+        const note = p.steps > 0 ? failedTurnNote(p.steps, p.tools) : opts.waiting?.() ? `${UNANSWERED_NOTE.slice(0, -1)} The message after it was already waiting: I answer both.)` : UNANSWERED_NOTE;
+        const [line, last] = this.history.slice(-2);
+        // Tried again and failed again the same way: once is enough.
+        if (!(p.steps === 0 && line?.content === content && last?.content === note)) {
+          this.history.push(...dropNotificationText([{ role: "user", content }])); // wake-core:
+          this.history.push({ role: "assistant", content: note });
+        }
       }
       throw err;
     }

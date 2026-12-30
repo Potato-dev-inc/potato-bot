@@ -122,6 +122,8 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// Whether the agent can be a companion here, and why not (`agents::agent_ok`).
+    /// Whether a companion can have this agent at all, installed or not (the reason when it cannot).
+    fn agent_known(&self, agent_type: &str) -> Result<(), String>;
     fn agent_ok(&self, agent_type: &str, folder: &str) -> Result<(), String>;
     fn agent_label(&self, agent_type: &str) -> String;
     /// The agent's declared instruction files (empty for an agent that declares none).

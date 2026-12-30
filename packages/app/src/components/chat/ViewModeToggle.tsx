@@ -1,6 +1,7 @@
 // The Summary | Normal | Verbose switch in the chat header. Small on the desktop. Under 600 px wide (a phone) it is
 // one pill, "Normal ▾", that opens a small menu, so it sits on the same row as the model line (styles/cockpit-chat.css
 // and styles/phone-chat.css give the phone a 44px touch area).
+import { t } from '../../lib/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { CHAT_VIEW_LABEL, CHAT_VIEW_MODES, type ChatViewMode } from './chatViewMode';
 
@@ -24,7 +25,7 @@ export function ViewModeToggle({ mode, onChange }: { mode: ChatViewMode; onChang
   const compact = useCompactViewMode();
   if (compact) return <ViewModeMenu mode={mode} onChange={onChange} />;
   return (
-    <div role="group" aria-label="Chat view" className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md bg-pm-raised p-0.5 ck-chat-modes">
+    <div role="group" aria-label={t('Chat view')} className="ml-auto flex shrink-0 items-center gap-0.5 rounded-md bg-pm-raised p-0.5 ck-chat-modes">
       {CHAT_VIEW_MODES.map((value) => (
         <button
           key={value}
@@ -33,7 +34,7 @@ export function ViewModeToggle({ mode, onChange }: { mode: ChatViewMode; onChang
           onClick={() => onChange(value)}
           className="rounded px-1.5 py-0.5 text-[11px] text-pm-muted ck-chat-mode"
         >
-          {CHAT_VIEW_LABEL[value]}
+          {t(CHAT_VIEW_LABEL[value])}
         </button>
       ))}
     </div>
@@ -69,14 +70,14 @@ export function ViewModeMenu({ mode, onChange }: { mode: ChatViewMode; onChange:
         className="ck-chat-mode-pill"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Chat view: ${CHAT_VIEW_LABEL[mode]}`}
+        aria-label={t('Chat view: {mode}', { mode: t(CHAT_VIEW_LABEL[mode]) })}
         onClick={() => setOpen((v) => !v)}
       >
-        {CHAT_VIEW_LABEL[mode]}
+        {t(CHAT_VIEW_LABEL[mode])}
         <span aria-hidden="true"> ▾</span>
       </button>
       {open && (
-        <div role="menu" aria-label="Chat view" className="ck-chat-mode-menu">
+        <div role="menu" aria-label={t('Chat view')} className="ck-chat-mode-menu">
           {CHAT_VIEW_MODES.map((value) => (
             <button
               key={value}
@@ -89,7 +90,7 @@ export function ViewModeMenu({ mode, onChange }: { mode: ChatViewMode; onChange:
                 setOpen(false);
               }}
             >
-              {CHAT_VIEW_LABEL[value]}
+              {t(CHAT_VIEW_LABEL[value])}
             </button>
           ))}
         </div>

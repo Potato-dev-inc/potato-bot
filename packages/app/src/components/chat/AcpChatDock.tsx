@@ -5,7 +5,8 @@
 import { useEffect, useState } from 'react';
 import type { CockpitApi } from '../../hooks/useCockpit';
 import { useAcpChatState } from '../../hooks/useAcpChatState';
-import { errorSentence, interruptedStrip, permissionCards, quietStrip, runStrip, stoppedStrip, tauriAcpChatApi, type AcpChatApi } from '../../lib/acpChat';
+import { t } from '../../lib/i18n';
+import { errorSentence, interruptedStrip, permissionCards, quietStrip, restoredStrip, runStrip, stoppedStrip, tauriAcpChatApi, type AcpChatApi } from '../../lib/acpChat';
 import { QuestionCard } from '../cockpit/QuestionCard';
 import { AgentAnsweringSwitch } from './AgentAnsweringSwitch';
 import { SignInCard } from '../acp/SignInCard';
@@ -25,6 +26,7 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
   const [restarting, setRestarting] = useState(false);
   const [restartError, setRestartError] = useState<string | null>(null);
   const stopped = stoppedStrip(state);
+  const restored = restoredStrip(state);
   useEffect(() => {
     if (!stopped) {
       setRestarting(false);
@@ -65,7 +67,7 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
   const quiet = quietStrip(state, asked);
   const strip = quiet ? null : runStrip(state, asked);
   const signIn = state && !state.closed && state.signIn?.needed ? state : null;
-  if (cards.length === 0 && !strip && !quiet && !signIn && !stopped && !interrupted) return null;
+  if (cards.length === 0 && !strip && !quiet && !signIn && !stopped && !interrupted && !restored) return null;
   const keepWaiting = () => {
     api.keepWaiting?.(paneId).catch(() => undefined);
   };
@@ -76,7 +78,7 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
   return (
     <div className="ck-dock ck-acp-dock" data-testid="acp-dock">
       {cards.map((q) => (
-        <div key={q.id} className="ib-dock" role="group" aria-label="Agent permission question">
+        <div key={q.id} className="ib-dock" role="group" aria-label={t('Agent permission question')}>
           <QuestionCard
             q={q}
             paneName={paneName}
@@ -96,6 +98,18 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
           onRetry={() => api.retrySignIn?.(paneId)}
         />
       )}
+      {restored && !interrupted && !strip && !stopped && (
+        <div className="ck-acp-strip" data-testid="acp-restored">
+          <span className="ck-acp-strip-text" role="status">
+            {restartError ?? t('This chat is stopped.')}
+          </span>
+          {api.restart && (
+            <button type="button" className="ck-btn ck-btn--secondary ck-acp-stop" onClick={restart} disabled={restarting}>
+              {restarting ? t('Starting…') : t('Continue')}
+            </button>
+          )}
+        </div>
+      )}
       {interrupted && !strip && (
         <div className="ck-acp-strip" data-testid="acp-interrupted">
           <span className="ck-acp-strip-text" role="status">
@@ -103,7 +117,7 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
           </span>
           {api.continueTurn && (
             <button type="button" className="ck-btn ck-btn--secondary ck-acp-stop" onClick={continueTurn} disabled={continuing}>
-              {continuing ? 'Sending…' : 'Continue'}
+              {continuing ? t('Sending…') : t('Continue')}
             </button>
           )}
         </div>
@@ -115,7 +129,7 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
           </span>
           {api.restart && (
             <button type="button" className="ck-btn ck-btn--secondary ck-acp-stop" onClick={restart} disabled={restarting}>
-              {restarting ? 'Restarting…' : restartError ? 'Retry' : 'Restart chat'}
+              {restarting ? t('Restarting…') : restartError ? t('Retry') : t('Restart chat')}
             </button>
           )}
         </div>
@@ -126,11 +140,11 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
             {quiet.text}
           </span>
           <button type="button" className="ck-btn ck-btn--secondary ck-acp-stop" onClick={stop}>
-            Stop
+            {t('Stop')}
           </button>
           {api.keepWaiting && (
             <button type="button" className="ck-btn ck-btn--secondary ck-acp-stop" onClick={keepWaiting}>
-              Keep waiting
+              {t('Keep waiting')}
             </button>
           )}
         </div>
@@ -141,7 +155,7 @@ export function AcpChatDock({ c, paneId, paneName, api = tauriAcpChatApi }: { c:
             {strip.text}
           </span>
           <button type="button" className="ck-btn ck-btn--secondary ck-acp-stop" onClick={stop} disabled={strip.stopping}>
-            {strip.stopping ? 'Stopping…' : 'Stop'}
+            {strip.stopping ? t('Stopping…') : t('Stop')}
           </button>
         </div>
       )}

@@ -52,9 +52,11 @@ describe('making a bot first and filling it second', () => {
     expect(companionName('   ')).toBe('Imported bot');
   });
 
-  it('refuses plainly when no agent is ready', async () => {
+  it('makes a bot with no coding agent ready, and starts none', async () => {
     const companions = fakeCompanionTransport({ agents: [{ id: 'x', label: 'X', ok: false, reason: 'no' }] });
-    await expect(makeEmptyBot({ companions, potato: fakePotatoTransport({ bots: [] }) }, { name: 'A' })).rejects.toThrow('No agent is ready yet');
+    const create = vi.spyOn(companions, 'create');
+    await makeEmptyBot({ companions, potato: fakePotatoTransport({ bots: [] }) }, { name: 'A' });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ agentType: 'x', autoStart: false }));
   });
 
   it('a duplicate is a new bot named "<name> copy" filled from the first', async () => {

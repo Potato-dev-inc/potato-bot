@@ -90,7 +90,7 @@ impl Supervisor {
         self.sessions.lock().values().filter(|s| s.is_live()).count()
     }
 
-    /// Closes everything (the app is exiting, or the Labs switch went off).
+    /// Closes everything (the app is exiting).
     pub fn close_all(&self) {
         let all: Vec<Arc<AcpSession>> = std::mem::take(&mut *self.sessions.lock()).into_values().collect();
         for session in all {

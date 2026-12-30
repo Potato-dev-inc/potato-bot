@@ -1,7 +1,7 @@
 // The bot list on the left of the Potato Bot page: its words and its rules. Which status a bot shows, which section it
 // sits in, what the search finds, how a time reads, what the Activity list says and which menu items a bot gets are all
 // decided here, as plain functions, so the tests need no page. The components only draw what these return.
-import { errorSentence, type BrainState, type PotatoBotView } from './potato';
+import { errorSentence, STOPPED_BY_PERSON, type BrainState, type PotatoBotView } from './potato';
 import { previewLine } from './potato-thread';
 import { localized, t } from './i18n';
 
@@ -62,7 +62,7 @@ export type ListStatus = 'error' | 'needs' | 'working' | 'paused';
 type StatusInput = Pick<PotatoBotView, 'name' | 'brainState' | 'lastError' | 'typing' | 'openCards'>;
 
 export function listStatus(bot: StatusInput): ListStatus | null {
-  if (bot.brainState === 'missing_program' || bot.brainState === 'daily_limit' || errorSentence(bot.name, bot.lastError) !== null) return 'error';
+  if (bot.brainState === 'missing_program' || bot.brainState === 'daily_limit' || (bot.lastError !== STOPPED_BY_PERSON && errorSentence(bot.name, bot.lastError) !== null)) return 'error';
   if (bot.openCards > 0 || bot.brainState === 'needs_key' || bot.brainState === 'needs_node' || bot.brainState === 'needs_agent') return 'needs';
   if (bot.typing) return 'working';
   if (bot.brainState === 'stopped') return 'paused';

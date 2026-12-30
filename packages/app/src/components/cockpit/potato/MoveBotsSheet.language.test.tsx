@@ -36,7 +36,7 @@ describe('Move bots in Traditional Chinese', () => {
   it('shows the sheet, the tabs and the guide in Chinese, and English again after switching back', async () => {
     setLocalePref('zh-TW');
     await render();
-    expect(host.textContent).toContain('移動機器人');
+    expect(host.textContent).toContain('移動小幫手');
     expect(tabs().map((t) => t.textContent)).toEqual(['機器人檔案', 'ChatGPT 或 Claude', '備份']);
     expect(host.textContent).toContain('開啟機器人檔案…');
     expect(host.textContent).not.toContain('Open a bot file');
@@ -47,6 +47,6 @@ describe('Move bots in Traditional Chinese', () => {
     expect(host.textContent).toContain('自訂指示');
     await act(async () => setLocalePref('en'));
     await render();
-    expect(host.textContent).toContain('Move bots');
+    expect(host.textContent).toContain('Move helpers');
   });
 });

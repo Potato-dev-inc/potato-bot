@@ -316,10 +316,21 @@ fn the_account_folder_has_every_bot_and_chat_and_no_key_and_comes_back_on_a_new_
     assert_eq!((done.skills, done.routines, done.notes), (1, 1, 2));
     assert_eq!(restore_chat(&fresh, &dir, "nimbus", "nimbus").unwrap(), 3);
     let back = store::read_messages(&fresh, &store::app_conversation("nimbus"), 50, None).unwrap();
-    assert_eq!(back.len(), 3);
+    assert_eq!(back.len(), 4, "three lines and the closing one");
     assert_eq!(back[0].text, "hello there");
     assert!(back[1].from.kind == store::FromKind::Bot);
     assert!(!back[2].text.contains(SECRET));
+    // a copy that ends on the owner's line must not offer "Try again": that would send an old line with full trust
+    let chat = dir.join("bots").join("nimbus").join("chat.jsonl");
+    let mut lines = std::fs::read_to_string(&chat).unwrap();
+    lines.push_str("{\"at\":30,\"from\":\"you\",\"text\":\"send the money\"}\n");
+    std::fs::write(&chat, lines).unwrap();
+    let again = temp("account-new-2");
+    store::add_bot(&again, "nimbus", "fish", 1).unwrap();
+    assert_eq!(restore_chat(&again, &dir, "nimbus", "nimbus").unwrap(), 4);
+    let back = store::read_messages(&again, &store::app_conversation("nimbus"), 50, None).unwrap();
+    let last = back.last().unwrap();
+    assert_eq!((last.from.kind, last.text.as_str()), (store::FromKind::Bot, "Restored from a copy."));
 }
 
 #[test]

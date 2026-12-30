@@ -23,7 +23,7 @@ fn every_event_type_the_brain_sends_parses() {
     assert_eq!(event(json!({"v":1,"type":"typing","conversationId":"app:dm:nimbus","on":true})), Some(Event::Typing { conversation_id: "app:dm:nimbus".into(), on: true }));
     assert_eq!(
         event(json!({"v":1,"type":"reply","conversationId":"app:dm:nimbus","inReplyTo":"m-1","segments":["one","two"],"kaomoji":"(^_^)","tone":"warm"})),
-        Some(Event::Reply { conversation_id: "app:dm:nimbus".into(), in_reply_to: "m-1".into(), segments: vec!["one".into(), "two".into()], kaomoji: Some("(^_^)".into()), tone: Some("warm".into()), note: false })
+        Some(Event::Reply { conversation_id: "app:dm:nimbus".into(), in_reply_to: "m-1".into(), segments: vec!["one".into(), "two".into()], kaomoji: Some("(^_^)".into()), tone: Some("warm".into()), note: false, status: false })
     );
     assert_eq!(
         event(json!({"v":1,"type":"mood","mood":"genki","intensity":2,"energy":60,"hunger":30})),

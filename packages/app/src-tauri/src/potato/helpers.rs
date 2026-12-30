@@ -29,7 +29,7 @@ use serde_json::json;
 
 use super::protocol::{self, HelperStatus};
 use super::service::Service;
-use super::store::{self, FromKind, Message, MsgKind, StoreError};
+use super::store::{self, BrainKind, FromKind, Message, MsgKind, StoreError};
 use crate::agent_runs::AgentRunRequest;
 use crate::companion::broad::{self, Broad, Places};
 
@@ -84,6 +84,41 @@ pub enum RunState {
     Gone,
     /// `pane_id` is the pane the run worked in, as its record says now (the start may not have had one yet).
     Done { status: HelperStatus, summary: String, pane_id: Option<String> },
+}
+
+/// What the first screen knows about the Go plan without asking it.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct GoPlanState {
+    pub installed: bool,
+    /// `"pasted"`, the plan maker's own sign-in, or none.
+    pub source: Option<&'static str>,
+    /// The pasted key was checked and accepted since it was saved.
+    pub checked_ok: bool,
+}
+
+/// Part of the sentence a key check gives when the provider refused the key (and only then).
+const KEY_REJECTED: &str = "did not accept that key";
+
+/// Which saved keys were checked and accepted: their secret names only, never a key or anything made from one.
+const CHECKED_FILE: &str = "key-checks.json";
+
+fn checked_names(root: &Path) -> HashSet<String> {
+    store::read_json(&root.join(CHECKED_FILE), CHECKED_FILE).ok().flatten().unwrap_or_default()
+}
+
+pub(super) fn key_checked(root: &Path, name: &str) -> bool {
+    checked_names(root).contains(name)
+}
+
+fn set_key_checked(root: &Path, name: &str, ok: bool) {
+    let mut names = checked_names(root);
+    let changed = if ok { names.insert(name.to_string()) } else { names.remove(name) };
+    if changed {
+        if let Err(e) = store::write_json(&root.join(CHECKED_FILE), &names, CHECKED_FILE) {
+            tracing::warn!(error = %e, "could not save the check marks");
+        }
+    }
 }
 
 /// Everything the helpers do outside their own memory. The real one is `live::LiveHands`; the tests have a
@@ -391,17 +426,77 @@ impl Service {
         let hands = self.hands()?;
         let key = self.host().secret(super::service::SECRET_DEEPSEEK).filter(|k| !k.trim().is_empty());
         let key = key.ok_or_else(|| err("POTATO_NO_KEY", "Add your DeepSeek key first."))?;
-        hands.check_key(&key).map_err(|m| err("POTATO_KEY_CHECK", m))?;
+        let answer = hands.check_key(&key);
+        self.remember_check(super::service::SECRET_DEEPSEEK, &key, &answer);
+        answer.map_err(|m| err("POTATO_KEY_CHECK", m))?;
         Ok("Works.".to_string())
     }
 
-    /// Settings > Potato Bot > "Check key" for the Go plan key the person pasted. Read here, sent only to the plan.
+    /// "Check" for the Go plan: the key the person pasted, else the one they are signed in with on this computer.
+    /// Read here, sent only to the plan.
     pub fn check_go_key(&self) -> Result<String> {
         let hands = self.hands()?;
-        let key = self.host().secret(super::service::SECRET_GO).filter(|k| !k.trim().is_empty());
+        let pasted = self.pasted_go_key();
+        let key = pasted.clone().or_else(|| self.host().go_key());
         let key = key.ok_or_else(|| err("POTATO_NO_KEY", "Add your Go key first."))?;
-        hands.check_go_key(&key).map_err(|m| err("POTATO_KEY_CHECK", m))?;
+        let answer = hands.check_go_key(&key);
+        if pasted.is_some() {
+            self.remember_check(super::service::SECRET_GO, &key, &answer);
+        }
+        answer.map_err(|m| err("POTATO_KEY_CHECK", m))?;
         Ok("Works.".to_string())
+    }
+
+    /// What the first screen shows about the Go plan. No network, and never any part of a key.
+    pub fn go_plan_state(&self) -> GoPlanState {
+        let pasted = self.pasted_go_key().is_some();
+        let source = if pasted { Some("pasted") } else { self.host().go_key().map(|_| super::wire_names::GO) };
+        let checked_ok = pasted && key_checked(self.root(), super::service::SECRET_GO);
+        GoPlanState { installed: self.host().go_app_installed(), source, checked_ok }
+    }
+
+    fn pasted_go_key(&self) -> Option<String> {
+        self.host().secret(super::service::SECRET_GO).filter(|k| !k.trim().is_empty())
+    }
+
+    /// Keeps "this key was accepted". A network or busy answer says nothing about the key, and a key that was
+    /// replaced while it was being checked is not marked.
+    fn remember_check(&self, name: &str, key: &str, answer: &std::result::Result<(), String>) {
+        let ok = match answer {
+            Ok(()) => true,
+            Err(message) if message.contains(KEY_REJECTED) => false,
+            Err(_) => return,
+        };
+        // Under the lock: an answer about a key that was replaced meanwhile says nothing about the new one.
+        let _one = self.key_mark.lock();
+        if self.host().secret(name).as_deref() == Some(key) {
+            set_key_checked(self.root(), name, ok);
+        }
+    }
+
+    /// The key was saved again or removed: it has to be checked again.
+    pub fn forget_key_check(&self, name: &str) {
+        self.unmark_key(name);
+        self.restart_stale_brains();
+    }
+
+    fn unmark_key(&self, name: &str) {
+        let _one = self.key_mark.lock();
+        set_key_checked(self.root(), name, false);
+    }
+
+    /// A turn ended with the provider refusing the sign-in: a key that brain used is not "checked" any more.
+    pub(super) fn forget_rejected_key(&self, bot: &str) {
+        let Some((kind, used)) = self.ran_with(bot) else { return };
+        // A brain started before the key was replaced was refused for the old one.
+        if self.brain_key(bot, kind) != used {
+            return;
+        }
+        match kind {
+            BrainKind::Deepseek => self.unmark_key(super::service::SECRET_DEEPSEEK),
+            BrainKind::Go => self.unmark_key(super::service::SECRET_GO),
+            _ => {}
+        }
     }
 
     // ---- watching ------------------------------------------------------------------------------------

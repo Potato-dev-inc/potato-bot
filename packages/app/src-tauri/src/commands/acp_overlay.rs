@@ -1,7 +1,6 @@
 //! Tauri commands for "Add chat (ACP)" on an agent that has no `[acp]` table (`acp::overlay`). Desktop app only:
 //! no bridge route, no MCP tool, so a phone or an agent cannot add a command the app will start. The person's
 //! click is the approval: `acp_overlay_set` takes the exact command line and refuses unless `confirmed` is true.
-//! All of them need the Labs switch (like `acp_conversation_create`).
 //!
 //! "Add chat" resolves an agent in this order, all with one confirm click (`acp_overlay_resolve`):
 //! 1. native: the installed program's own help shows an ACP command (`acp_overlay_detect`, then `acp_overlay_set`);
@@ -23,14 +22,6 @@ use crate::acp::{self, config};
 
 /// Event of the add-on installer (`commands::acp_install::EVENT`); the registry install reuses its shape.
 const EVENT: &str = "acp-addon-changed";
-
-fn labs_gate() -> Result<(), String> {
-    if acp::chat_enabled() {
-        Ok(())
-    } else {
-        Err("FEATURE_OFF: chat (ACP) is switched off in Labs".into())
-    }
-}
 
 /// An agent that is registered and can take an overlay: a runnable agent (no shell) with no table of its own.
 fn check_target(agent: &str) -> Result<String, String> {
@@ -58,7 +49,6 @@ fn detect_in(wizard: &crate::tui::declarative::wizard::Wizard, program: &str) ->
 /// help probes run (`--version`, `--help` and the like); nothing else starts.
 #[tauri::command]
 pub async fn acp_overlay_detect(agent: String) -> Result<Value, String> {
-    labs_gate()?;
     let id = check_target(&agent)?;
     let program = overlay::program_of(&id).ok_or_else(|| format!("INVALID_ARGUMENT: unknown agent {agent}"))?;
     tauri::async_runtime::spawn_blocking(move || detect_in(crate::tui::declarative::wizard::Wizard::app(), &program))
@@ -224,7 +214,6 @@ fn resolve_in(wizard: &crate::tui::declarative::wizard::Wizard, id: &str, label:
 /// snapshot in the app); nothing is installed or saved.
 #[tauri::command]
 pub async fn acp_overlay_resolve(agent: String) -> Result<Value, String> {
-    labs_gate()?;
     let id = check_target(&agent)?;
     let program = overlay::program_of(&id).ok_or_else(|| format!("INVALID_ARGUMENT: unknown agent {agent}"))?;
     let label = crate::tui::descriptor_for(&id).map(|d| d.label).unwrap_or_else(|| id.clone());
@@ -270,7 +259,6 @@ pub(crate) fn install_terminal_chat_in(lanes: &LaneStore, id: &str) -> Result<()
 /// installer's shape; `status.state`: installing | installed | failed, `status.lines`). Returns the lane view.
 #[tauri::command]
 pub async fn acp_overlay_install(app: AppHandle, agent: String, option: Value, confirmed: bool) -> Result<Value, String> {
-    labs_gate()?;
     if !confirmed {
         return Err("NOT_CONFIRMED: the person must confirm the download (confirmed: true)".into());
     }
@@ -343,7 +331,6 @@ pub(crate) fn set_in(store: &OverlayStore, agent: &str, acp: &Value, confirmed: 
 /// Saves the chat setup of an agent that has none. Returns the lane view (the agent now has an `overlay: true` row).
 #[tauri::command]
 pub fn acp_overlay_set(agent: String, acp: Value, confirmed: bool) -> Result<Value, String> {
-    labs_gate()?;
     set_in(&OverlayStore::in_app_data(), &agent, &acp, confirmed)?;
     Ok(super::acp_lane::view())
 }
@@ -361,7 +348,6 @@ pub(crate) fn remove_in(overlay: &OverlayStore, lanes: &LaneStore, agent: &str) 
 /// Removes the chat setup. Existing conversations stay as records (they say the agent is not available). Returns the view.
 #[tauri::command]
 pub fn acp_overlay_remove(agent: String) -> Result<Value, String> {
-    labs_gate()?;
     if agent.trim().is_empty() {
         return Err("INVALID_ARGUMENT: agent is required".into());
     }
@@ -597,14 +583,6 @@ mod tests {
         assert!(registry_target(&reg, "cline", "cline", "cline", &json!({"kind": "registry", "id": agent.id, "version": version})).is_ok());
         assert!(registry_target(&reg, "cline", "cline", "cline", &json!({"kind": "registry", "version": "0.0.1"})).unwrap_err().starts_with("REGISTRY_CHANGED"));
         assert!(registry_target(&reg, "none", "none", "no-such-program", &json!({})).unwrap_err().starts_with("NOT_AVAILABLE"));
-    }
-
-    #[test]
-    fn the_commands_need_the_labs_switch() {
-        if !acp::chat_enabled() {
-            assert!(acp_overlay_set("x".into(), json!({}), true).unwrap_err().starts_with("FEATURE_OFF"));
-            assert!(acp_overlay_remove("x".into()).unwrap_err().starts_with("FEATURE_OFF"));
-        }
     }
 
     #[test]

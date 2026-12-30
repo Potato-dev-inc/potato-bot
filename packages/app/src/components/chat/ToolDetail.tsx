@@ -1,5 +1,6 @@
 // The open part of a tool row: the files it touched as chips, then an edit's diff, a command, or the input as JSON,
 // then the output. Agent text and tool output are data: shown as plain text only.
+import { t } from '../../lib/i18n';
 import type { ToolCallItem, ToolResultItem, ToolStep } from '../../lib/sessionChatModel';
 import { kindOfCall } from './chatActivity';
 import { editPairs, lineDiff, patchLines, patchOf, type DiffLine, type DiffOp } from './chatDiff';
@@ -41,7 +42,7 @@ export function DetailLabel({ children }: { children: string }) {
 /** Paths as chips: the file name shows, the full path is the tooltip. */
 export function PathChips({ paths }: { paths: readonly string[] }) {
   return (
-    <ul className="flex flex-wrap gap-1 ck-chat-chips" aria-label="Files">
+    <ul className="flex flex-wrap gap-1 ck-chat-chips" aria-label={t('Files')}>
       {paths.map((path) => (
         <li key={path} className="min-w-0">
           <span className="inline-block max-w-full truncate font-mono text-[11px] ck-chat-chip" title={path}>
@@ -85,12 +86,12 @@ export function CodeBlock({ label, text }: { label: string; text: string }) {
 export function OutputBlock({ result }: { result: ToolResultItem | null }) {
   return (
     <>
-      <DetailLabel>Output</DetailLabel>
+      <DetailLabel>{t('Output')}</DetailLabel>
       <pre
         data-testid="tool-output"
         className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-pm-border bg-pm-panel p-1.5 font-mono text-[11px] text-pm-muted ck-chat-output"
       >
-        {result ? result.output : 'No output yet.'}
+        {result ? result.output : t('No output yet.')}
       </pre>
     </>
   );
@@ -106,13 +107,13 @@ export function ToolDetail({ step }: { step: ToolStep }) {
       {paths.length > 0 && <PathChips paths={paths} />}
       {diff ? (
         <>
-          <DetailLabel>Changes</DetailLabel>
+          <DetailLabel>{t('Changes')}</DetailLabel>
           <DiffBlock lines={diff} />
         </>
       ) : command !== null ? (
-        <CodeBlock label="Command" text={command} />
+        <CodeBlock label={t('Command')} text={command} />
       ) : call.input != null ? (
-        <CodeBlock label="Input" text={jsonOf(call.input)} />
+        <CodeBlock label={t('Input')} text={jsonOf(call.input)} />
       ) : null}
       <OutputBlock result={result} />
     </div>

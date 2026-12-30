@@ -40,6 +40,11 @@ pub struct WorkStep {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,
+    /// A retry step: try `attempt` of `attempts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u64>,
 }
 
 /// Lines kept of an output tail, and the characters of the whole tail.
@@ -74,7 +79,7 @@ fn block(text: &str, lines: usize, max: usize) -> Option<String> {
 }
 
 fn new_step(id: &str, tool: &str, status: &'static str, now: i64) -> WorkStep {
-    WorkStep { id: id.into(), tool: tool.into(), status, started_ms: now, ended_ms: None, log: Vec::new(), detail: None, full: None, why: None, tail: None, error: None, exit: None }
+    WorkStep { id: id.into(), tool: tool.into(), status, started_ms: now, ended_ms: None, log: Vec::new(), detail: None, full: None, why: None, tail: None, error: None, exit: None, attempt: None, attempts: None }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -122,10 +127,17 @@ impl WorkRun {
     /// step (some providers reuse call ids from round to round): the earlier row keeps its own time.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with(&mut self, id: &str, tool: &str, phase: ProgressPhase, ok: bool, log: Option<&str>, info: &StepInfo, now: i64) {
+        // Another retry means the try before it failed: no tick for it.
+        if matches!(phase, ProgressPhase::Retry) {
+            for s in self.steps.iter_mut().filter(|s| s.status == "retry") {
+                s.status = "error";
+                s.ended_ms = Some(now);
+            }
+        }
         self.end_retries(now);
         match phase {
             ProgressPhase::Retry => {
-                self.steps.push(new_step(id, "retry", "retry", now));
+                self.steps.push(WorkStep { attempt: info.attempt, attempts: info.attempts, ..new_step(id, "retry", "retry", now) });
             }
             ProgressPhase::Start | ProgressPhase::End => {
                 let open = self.steps.iter().rposition(|s| s.id == id && s.status == "running");

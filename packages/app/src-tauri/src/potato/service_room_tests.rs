@@ -279,7 +279,7 @@ fn a_crashed_bot_leaves_a_note_and_the_room_goes_on() {
     assert!(rig.svc.room_typing(ROOM).is_empty(), "nobody is shown as typing");
     let notes: Vec<RoomLine> = lines(&rig).into_iter().filter(|l| l.hop == NOTE_HOP).collect();
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].text.contains("brain stopped before it answered"), "{}", notes[0].text);
+    assert!(notes[0].text.contains("stopped before it answered"), "{}", notes[0].text);
     // mochi is unaffected
     reply(&rig, "mochi", &l0.id, "I am here");
     assert_eq!(spoken(&rig).len(), 2);
@@ -339,8 +339,8 @@ fn a_bot_that_cannot_start_leaves_a_room_note() {
         rig.svc.tick();
     }
     let notes: Vec<RoomLine> = lines(&rig).into_iter().filter(|l| l.hop == NOTE_HOP).collect();
-    assert!(notes.iter().any(|n| n.from.id == "nimbus" && n.text.contains("brain stopped")), "{notes:?}");
-    assert!(notes.iter().any(|n| n.from.id == "mochi" && n.text.contains("brain stopped")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.from.id == "nimbus" && n.text.contains(" stopped")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.from.id == "mochi" && n.text.contains(" stopped")), "{notes:?}");
 }
 
 /// A deleted bot stays in the group; the note says it was deleted and how to fix it, not "is not running".

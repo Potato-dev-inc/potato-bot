@@ -41,7 +41,10 @@ describe('Settings > Potato Bot > Models and fallbacks', () => {
     const fake = seeded();
     const root = await mountPage(<ModelsPage transport={fake} />);
     const select = byLabel<HTMLSelectElement>(root, 'Talk brain')!;
-    expect([...select.options].map((o) => o.textContent)).toEqual(['DeepSeek', 'OpenCode Go', 'Claude (API key)', 'Claude (my plan)', 'API provider', 'My TUI agent']);
+    // The states of the welcome, after each brain's name.
+    expect([...select.options].map((o) => o.textContent!.split(' · ')[0])).toEqual(['DeepSeek', 'OpenCode Go', 'Claude (API key)', 'Claude (my plan)', 'API provider', 'Agent on this PC', 'Agy', 'ChatGPT']);
+    expect([...select.options].map((o) => o.textContent)).toContain('OpenCode Go · Not on this PC');
+    expect(fake.calls.filter((c) => c.method === 'checkGoKey' || c.method === 'checkKey')).toEqual([]);
     expect(select.value).toBe('deepseek');
     expect(hasText(root, 'Pays DeepSeek per message. Usually cents a day.')).toBe(true);
 
@@ -49,6 +52,13 @@ describe('Settings > Potato Bot > Models and fallbacks', () => {
     await settle(4);
     expect(saved(fake)).toMatchObject({ brain: 'go', dailyLimitCents: 50 });
     expect(hasText(root, 'Uses your OpenCode Go key, or the sign-in OpenCode already has on this computer.')).toBe(true);
+  });
+
+  it('opening it with a found OpenCode sign-in sends that sign-in nowhere', async () => {
+    const fake = fakePotatoTransport({ state: { settings: { v: 1, brain: 'go', defaultPersona: 'fish', dailyLimitCents: 50, fallbacks: [] } as PotatoSettings }, goPlan: { installed: true, source: 'opencode' } });
+    await mountPage(<ModelsPage transport={fake} />);
+    await settle(4);
+    expect(fake.calls.filter((c) => c.method === 'checkGoKey' || c.method === 'checkKey')).toEqual([]);
   });
 
   it('with the Go brain it offers the plan models and saves the pick; the key field is there too', async () => {

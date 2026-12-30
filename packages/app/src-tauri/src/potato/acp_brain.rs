@@ -56,6 +56,10 @@ pub trait Port: Send + Sync {
     fn from_owner(&self, bot: &str, message_id: &str) -> bool;
     /// An agent on this PC used a tool its lock should have refused: it stays off until the app restarts.
     fn lock_failed(&self, bot: &str, agent: &'static str);
+    /// The version check of an agent on this PC passed or did not.
+    fn pc_version(&self, _agent: &'static str, _version: &str) {}
+    /// The models an agent on this PC offered in the session it just opened.
+    fn pc_models(&self, _agent: &'static str, _options: &[Value]) {}
     /// A card of this bot waits for the owner's answer.
     fn card_open(&self, _bot: &str) -> bool {
         false
@@ -139,6 +143,33 @@ const RUNNING: i32 = i32::MIN;
 const SERVER: &str = "pm-bot-tools";
 /// Tool calls one run may have waiting at once.
 const MAX_OPEN_CALLS: usize = 8;
+
+/// Starts the agent as its lock says, asks only `initialize` (no prompt, no session), and ends it. The version it reports.
+/// `Err`: why it could not be started.
+pub fn ask_version(opener: &dyn Opener, wait: Duration) -> Result<String, String> {
+    let start = Start { bot: "_probe".to_string(), script: String::new(), env: Vec::new(), token: uuid::Uuid::new_v4().to_string(), tools: json!([]) };
+    let answer = opener.open(&start).and_then(|mut pipes| {
+        let silent = || "It did not answer.".to_string();
+        let sent = pipes.agent.send(&rpc(1, "initialize", handshake::initialize_params("potato-bot", "1")).to_string());
+        let deadline = Instant::now() + wait;
+        let answer = sent.map_err(|_| silent()).and_then(|_| loop {
+            match pipes.agent.recv(Duration::from_millis(200)) {
+                Ok(Some(line)) => {
+                    let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if v.get("id").and_then(Value::as_u64) == Some(1) && v.get("method").is_none() {
+                        break handshake::parse_initialize(&v["result"]).map(|caps| caps.agent_version.unwrap_or_default()).map_err(|_| silent());
+                    }
+                }
+                Err(super::sandbox::wsl::WslError::Timeout) if Instant::now() < deadline => {}
+                _ => break Err(silent()),
+            }
+        });
+        pipes.agent.stop();
+        answer
+    });
+    opener.clear();
+    answer
+}
 
 /// The running brain, as the keeper sees it.
 pub struct AcpChild {
@@ -582,7 +613,8 @@ impl<'a> Run<'a> {
             waiting.extend(self.queue.drain(..).filter_map(|i| Some((i["id"].as_str()?.to_string(), i["conversationId"].as_str()?.to_string()))));
             for (id, conversation) in waiting.drain(..) {
                 self.post(vec![
-                    json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [words] }),
+                    // `status`: a refusal is the app's notice, not an answer in the helper's name
+                    json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [words], "status": true }),
                     json!({ "v": 1, "type": "typing", "conversationId": conversation, "on": false }),
                 ]);
             }
@@ -707,7 +739,9 @@ impl<'a> Run<'a> {
         // The lock is only as good as its test: an untested version gets no session.
         if let Some(pc) = self.cfg.agent.pc.as_ref() {
             let version = caps.agent_version.unwrap_or_default();
-            if !pc.lock.versions.contains(&version.as_str()) {
+            let tested = pc.lock.versions.contains(&version.as_str());
+            self.cfg.port.pc_version(self.cfg.agent.id, &version);
+            if !tested {
                 let version: String = version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-".contains(*c)).take(20).collect();
                 self.unusable = Some(format!("{} changed (version {version}). It must be checked again before it can be used.", self.label()));
                 return Err(None);
@@ -732,6 +766,7 @@ impl<'a> Run<'a> {
         let new = self.request("session/new", params, wait)?;
         let info = handshake::parse_session_info(&new);
         self.session = info.session_id.clone().ok_or_else(|| Some(format!("{} did not open a session. Press Retry.", self.label())))?;
+        self.cfg.port.pc_models(self.cfg.agent.id, &info.config_options);
         self.pick_model(&info.config_options, wait);
         Ok(())
     }
@@ -766,6 +801,7 @@ impl<'a> Run<'a> {
         // With no model to choose it answers every prompt with an error of its own.
         let Some(session) = info.session_id.clone().filter(|_| choice::model_option_id(&info.config_options).is_some()) else { return Err(Some(none)) };
         self.session = session;
+        self.cfg.port.pc_models(self.cfg.agent.id, &info.config_options);
         let held = self.hold_asking_mode(pc.ask_mode, &info, wait);
         if held.is_ok() {
             self.pick_model(&info.config_options, wait);
@@ -879,7 +915,7 @@ impl<'a> Run<'a> {
                     if let Some(item) = self.queue.pop_front() {
                         let (id, conversation) = (&item["id"], &item["conversationId"]);
                         self.post(vec![
-                            json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [words] }),
+                            json!({ "v": 1, "type": "reply", "conversationId": conversation, "inReplyTo": id, "segments": [words], "status": true }),
                             json!({ "v": 1, "type": "typing", "conversationId": conversation, "on": false }),
                         ]);
                     }

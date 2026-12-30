@@ -1,4 +1,4 @@
-//! Starting a chat session: the gate (Labs switch, the agent's choice or an explicit ask), the session, its pane.
+//! Starting a chat session: the gate (the agent's choice or an explicit ask), the session, its pane.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -31,7 +31,7 @@ pub struct StartRequest {
     pub agent_id: String,
     /// The folder the agent works in.
     pub folder: PathBuf,
-    /// The caller asks for a chat session whatever the agent's saved choice is (the Labs switch still applies).
+    /// The caller asks for a chat session whatever the agent's saved choice is.
     pub explicit: bool,
 }
 
@@ -58,8 +58,6 @@ impl std::fmt::Display for StartError {
 /// Why the gate said no.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateError {
-    /// The Labs switch is off: nothing starts.
-    LabsOff,
     /// The agent has no ACP definition.
     NoDefinition,
     /// The agent runs in the terminal (its saved choice) and the caller did not ask for a chat session.
@@ -69,18 +67,14 @@ pub enum GateError {
 impl From<GateError> for StartError {
     fn from(error: GateError) -> Self {
         match error {
-            GateError::LabsOff => StartError::new("ACP_LABS_OFF", "Chat sessions are off. Turn on Chat (ACP) in Labs first.", true),
             GateError::NoDefinition => StartError::new("ACP_NO_DEFINITION", "This agent has no chat (ACP) way to run yet.", true),
             GateError::TerminalChosen => StartError::new("ACP_LANE_NOT_CHOSEN", "This agent runs in the terminal. Choose Chat (ACP) for it, or ask for a chat session explicitly.", true),
         }
     }
 }
 
-/// The rule: Labs on, an ACP definition, and the agent's choice is Chat or the caller asks for it.
-pub fn check_gate(labs_on: bool, has_definition: bool, chosen: RunLane, explicit: bool) -> Result<(), GateError> {
-    if !labs_on {
-        return Err(GateError::LabsOff);
-    }
+/// The rule: an ACP definition, and the agent's choice is Chat or the caller asks for it.
+pub fn check_gate(has_definition: bool, chosen: RunLane, explicit: bool) -> Result<(), GateError> {
     if !has_definition {
         return Err(GateError::NoDefinition);
     }
@@ -94,7 +88,7 @@ pub fn check_gate(labs_on: bool, has_definition: bool, chosen: RunLane, explicit
 pub fn start_gated(deps: &StartDeps, request: StartRequest) -> Result<Arc<AcpChat>, StartError> {
     let cfg = crate::acp::config::find_builtin(&request.agent_id);
     let chosen = crate::acp::lane::LaneStore::in_app_data().lane_for(&request.agent_id);
-    check_gate(crate::acp::chat_enabled(), cfg.is_some(), chosen, request.explicit)?;
+    check_gate(cfg.is_some(), chosen, request.explicit)?;
     let Some(cfg) = cfg else { return Err(GateError::NoDefinition.into()) };
     start(deps, cfg, request)
 }
@@ -173,7 +167,7 @@ pub fn start_failure_sentence(label: &str, error: &crate::acp::error::AcpError) 
 }
 
 /// After an app start: a chat pane for every conversation that came back (`Conversations::restore_lazily`). The pane
-/// is listed at once; nothing starts until a viewer reads it (`AcpChat::wake_for_reader`) or a message is sent. A
+/// is listed at once; nothing starts until the person presses Continue (`restart`) or sends a message. A
 /// conversation that is open in a terminal pane (the terminal survived) shows that. Returns the pane ids.
 pub fn restore_panes(deps: &StartDeps) -> Vec<String> {
     let Some(conversations) = &deps.conversations else { return Vec::new() };
@@ -216,12 +210,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_gate_needs_labs_a_definition_and_a_choice_or_an_explicit_ask() {
-        assert_eq!(check_gate(false, true, RunLane::Acp, true), Err(GateError::LabsOff));
-        assert_eq!(check_gate(true, false, RunLane::Acp, true), Err(GateError::NoDefinition));
-        assert_eq!(check_gate(true, true, RunLane::Terminal, false), Err(GateError::TerminalChosen));
-        assert_eq!(check_gate(true, true, RunLane::Acp, false), Ok(()));
-        assert_eq!(check_gate(true, true, RunLane::Terminal, true), Ok(()));
+    fn the_gate_needs_a_definition_and_a_choice_or_an_explicit_ask() {
+        assert_eq!(check_gate(false, RunLane::Acp, true), Err(GateError::NoDefinition));
+        assert_eq!(check_gate(true, RunLane::Terminal, false), Err(GateError::TerminalChosen));
+        assert_eq!(check_gate(true, RunLane::Acp, false), Ok(()));
+        assert_eq!(check_gate(true, RunLane::Terminal, true), Ok(()));
     }
 
     #[test]
@@ -238,7 +231,7 @@ mod tests {
 
     #[test]
     fn every_refusal_offers_the_terminal_instead() {
-        for error in [GateError::LabsOff, GateError::NoDefinition, GateError::TerminalChosen] {
+        for error in [GateError::NoDefinition, GateError::TerminalChosen] {
             let start: StartError = error.into();
             assert!(start.fallback, "{start}");
         }

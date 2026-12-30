@@ -78,7 +78,7 @@ fn answer<T: serde::Serialize>(result: Result<T, HandOverError>) -> Result<Value
 /// Every chat conversation, with its notices and who may write to it.
 #[tauri::command]
 pub fn acp_conversations_list() -> Value {
-    json!({ "labs_enabled": crate::acp::chat_enabled(), "conversations": global().list() })
+    json!({ "conversations": global().list() })
 }
 
 /// Brings back the conversations that were live (lazily: nothing starts). Called once at app start.
@@ -95,9 +95,6 @@ pub fn acp_conversations_restore(app: AppHandle, state: State<'_, AppState>) -> 
 /// Starts a new chat conversation in `cwd`. Nothing runs until the first message.
 #[tauri::command]
 pub fn acp_conversation_create(agent: String, cwd: String) -> Result<Value, String> {
-    if !crate::acp::chat_enabled() {
-        return Err("FEATURE_OFF: chat (ACP) is switched off in Labs".into());
-    }
     global().create(&agent, Path::new(&cwd)).map(|view| json!(view)).map_err(|e| e.to_string())
 }
 
